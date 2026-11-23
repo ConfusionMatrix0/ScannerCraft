@@ -2,8 +2,8 @@
 //!
 //! The Densitometer panel is gone. Its readings (R, G, B and K before → after), the loupe
 //! and the Radius live in the Loupe, a window docked at the lower left of the preview. The
-//! cursor position, the Unit and the Show black / white point buttons live in a status bar
-//! under the preview. Sharpening and the dust tools reuse the
+//! cursor position, the Unit and the Show / Set black and white point buttons live in a
+//! status bar under the preview. Sharpening and the dust tools reuse the
 //! Loupe: while one of their panels is expanded, the Loupe is switched on, enlarged and
 //! magnified at the Preferences ▸ Loupe zoom.
 
@@ -30,8 +30,8 @@ pub(super) fn enlarges_loupe(t: Tool) -> bool {
 }
 
 impl App {
-    /// The status bar under the preview: X, Y and Unit at the left; the Show black / white
-    /// point buttons at the right.
+    /// The status bar under the preview: X, Y and Unit at the left; the Show and Set
+    /// black / white point buttons at the right.
     pub(super) fn preview_status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             // cursor position, X first
@@ -127,7 +127,42 @@ impl App {
                     .inner;
                 self.base_mark = r.is_pointer_button_down_on() || r.dragged();
                 ui.separator();
-                // laid out right to left: Show white, Show black
+                // laid out right to left: Set white, Set black | Show white, Show black.
+                // Set arms the Histogram's Highlight / Shadow pipette: the next click on the
+                // preview picks the pixel to use, for when the automatic point is wrong
+                // (a scratch read as the lightest point, say).
+                for (icon, mode, tip, what) in [
+                    (
+                        Icon::SetWhitePoint,
+                        super::Pipette::Highlight,
+                        "Set the white point by hand: click the pixel to use as white",
+                        "white",
+                    ),
+                    (
+                        Icon::SetBlackPoint,
+                        super::Pipette::Shadow,
+                        "Set the black point by hand: click the pixel to use as black",
+                        "black",
+                    ),
+                ] {
+                    let armed = self.pipette == mode;
+                    let r = ui
+                        .add_enabled_ui(can, |ui| icon_toggle(ui, icon, armed, tip))
+                        .inner;
+                    if r.clicked() {
+                        if armed {
+                            self.pipette = super::Pipette::None;
+                        } else {
+                            self.cancel_interactive_modes();
+                            self.pipette = mode;
+                            self.loupe_on = true;
+                            self.status = format!(
+                                "Click the pixel to use as the {what} point (Esc or right-click cancels)."
+                            );
+                        }
+                    }
+                }
+                ui.separator();
                 let mut held = None;
                 for (icon, lightest, tip) in [
                     (
@@ -166,6 +201,7 @@ impl App {
                     Some(_) => {}
                     None => self.extreme_mark = None,
                 }
+
             });
         });
     }

@@ -49,6 +49,9 @@ pub enum Icon {
     /// Show the darkest / lightest point while pressed: an eye with a dark / light pupil.
     ShowBlackPoint,
     ShowWhitePoint,
+    /// Set the black / white point by hand: a crosshair with a dark / light dot.
+    SetBlackPoint,
+    SetWhitePoint,
     /// The measuring Loupe: a circle with a crosshair running through and past it.
     Densitometer,
     Expand,
@@ -332,6 +335,21 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             };
             p.circle_filled(at(12.0, 12.0), 3.6 * k, tone);
             p.circle_stroke(at(12.0, 12.0), 3.6 * k, Stroke::new((1.2 * k).max(1.0), c));
+        }
+        Icon::SetBlackPoint | Icon::SetWhitePoint => {
+            // A measurement crosshair with the tone it is placed on.
+            line(&[(10.0, 2.5), (10.0, 6.5)]);
+            line(&[(10.0, 13.5), (10.0, 17.5)]);
+            line(&[(2.5, 10.0), (6.5, 10.0)]);
+            line(&[(13.5, 10.0), (17.5, 10.0)]);
+            p.circle_stroke(at(10.0, 10.0), 4.5 * k, st);
+            let tone = if icon == Icon::SetBlackPoint {
+                Color32::from_gray(18)
+            } else {
+                Color32::WHITE
+            };
+            p.circle_filled(at(17.5, 17.5), 3.6 * k, tone);
+            p.circle_stroke(at(17.5, 17.5), 3.6 * k, Stroke::new((1.2 * k).max(1.0), c));
         }
         Icon::Densitometer => {
             p.circle_stroke(at(12.0, 12.0), 6.5 * k, st);
