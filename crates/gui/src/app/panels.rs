@@ -2790,10 +2790,37 @@ impl App {
                             });
                             ui.end_row();
                         }
+                        // each file is named from its frame's Name (Scan Dimensions); show
+                        // those, not the app-wide fallback, which only names unnamed frames
                         ui.label("File Name");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.output.name).desired_width(220.0),
-                        );
+                        let names: Vec<String> = self
+                            .frames
+                            .iter()
+                            .filter(|f| f.queued)
+                            .map(|f| {
+                                let n = f.name.trim();
+                                if n.is_empty() {
+                                    self.output.name.clone()
+                                } else {
+                                    n.to_string()
+                                }
+                            })
+                            .collect();
+                        let shown = match names.as_slice() {
+                            [] => "–".to_string(),
+                            [one] => one.clone(),
+                            [a, b] => format!("{a}, {b}"),
+                            [first, .., last] => format!("{first} … {last} ({})", names.len()),
+                        };
+                        ui.add_sized([220.0, 18.0], egui::Label::new(shown).truncate())
+                            .on_hover_text(format!(
+                                "Each file takes its frame's Name from Scan Dimensions:
+{}",
+                                names.join(
+                                    "
+"
+                                )
+                            ));
                         ui.end_row();
                         ui.label("Export To");
                         ui.horizontal(|ui| {
