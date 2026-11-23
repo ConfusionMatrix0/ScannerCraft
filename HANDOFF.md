@@ -428,8 +428,7 @@ Profile, Find Frames, Batch export), and a real touchscreen.
 
 ## Open items (not hardware)
 
-- **JPEG 8-bit reduction:** JPEG still uses `v >> 8`; file output spec §5a says rounding
-  [I]. Unresolved.
+- *Done (2026-11-22):* **JPEG 8-bit reduction** now rounds (file output spec §5a).
 - **JPEG 2000 quality mapping** is our own (PSNR target 20 + 0.3·q dB) [I].
 - **The original's UI placement of Info** is the tool strip; ours is the Scan Dimensions
   header, at the user's request.

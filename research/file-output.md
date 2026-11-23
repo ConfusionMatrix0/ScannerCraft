@@ -294,7 +294,8 @@ and then:
     differs from the DNG specification's (Q1).
 - **Metadata:** IPTC/XMP fields are embedded in TIFF (tag 700), PNG and JPEG.
 - **8-bit output in every format** except JPEG uses the §1.1 truncation
-  `trunc(v·255/65535)`; JPEG keeps `v >> 8` (§5a says rounding [I]; unresolved).
+  `trunc(v·255/65535)`; JPEG rounds, as §5a says [I]: `round(v·255/65535)`, computed as
+  `(v·255 + 32767) div 65535` in integers (no exact ties, since 65535 is odd).
 - **JPEG 2000 (§5a):** `fileout::jp2`, over the `openjp2` crate (a Rust port of OpenJPEG,
   BSD-2-Clause) through its safe API. Lossless = reversible 5/3; lossy = irreversible 9/7
   by ratio, by target size (ratio = raw bytes / target), or by quality q as a PSNR target of

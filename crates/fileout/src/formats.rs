@@ -113,7 +113,7 @@ pub fn save_jpeg(
         enc.add_icc_profile(profile)
             .map_err(|_| Error::Unsupported("failed to embed ICC profile in JPEG"))?;
     }
-    let bytes: Vec<u8> = image.data().iter().map(|&v| (v >> 8) as u8).collect();
+    let bytes: Vec<u8> = image.data().iter().map(|&v| to8_round(v)).collect();
     let color = if ch == 3 {
         jpeg_encoder::ColorType::Rgb
     } else {
@@ -236,9 +236,29 @@ fn push_psd_resource(dst: &mut Vec<u8>, id: u16, data: &[u8]) {
     }
 }
 
+/// 16 → 8 bit with rounding for JPEG: `round(v · 255 / 65535)` in integers (file output
+/// spec §5a [I]). 65535 is odd, so no value lies exactly half-way.
+fn to8_round(v: u16) -> u8 {
+    ((u32::from(v) * 255 + 32_767) / 65_535) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jpeg_reduction_rounds() {
+        assert_eq!(to8_round(0), 0);
+        assert_eq!(to8_round(65_535), 255);
+        // each 8-bit level k sits at 257·k; the boundary half-way to the next is 257·k + 128.5
+        for k in 0..255u16 {
+            assert_eq!(to8_round(257 * k + 128), k as u8);
+            assert_eq!(to8_round(257 * k + 129), k as u8 + 1);
+        }
+        // truncation would give 127 here
+        assert_eq!(to8_round(32_767), 127);
+        assert_eq!(to8_round(32_768), 128);
+    }
     use std::io::BufReader;
 
     fn sample_rgb() -> Image16 {
