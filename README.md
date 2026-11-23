@@ -106,14 +106,15 @@ CI (run by hand) but have seen less time on hardware.
 | Reflective (flatbed) scanning | 🚧 |
 | Find Frames: 35 mm and 120 strips, mixed negative / slide holders, sheet film | ✅ · holder slot templates 🚧 |
 | Negative inversion with film profiles, B&W negatives | ✅ |
-| IR Dust, Software Dust, Exposure Merge | ✅ |
+| IR Dust, Exposure Merge | ✅ |
+| Software Dust (without infrared) | 🚧 B&W detector being reworked |
 | Picture Settings, Histogram, B&W Mix | ✅ |
 | Sharpening, Grain, Spot Retouch | ✅ |
 | Color management, IT8 calibration | ✅ |
 | Output: TIFF, DNG, JPEG, JPEG 2000, PNG, PSD, PDF; second file format | ✅ |
 | Undo / Redo, presets, frame sets | ✅ |
 | Command-line tool (`scannercraft-cli`) | ✅ |
-| Touchscreen layout | 🚧 |
+| Touchscreen layout | ✅ |
 | Other scanner models | ⬜ |
 | Installers and release builds | ⬜ · Flatpak bundle builds in CI |
 
