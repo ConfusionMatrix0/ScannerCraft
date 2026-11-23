@@ -330,6 +330,32 @@ fn strips_along_y(
                 (fx0, a, fx1, b)
             })
             .collect();
+        // 5b. Length check at the strip's ends: an end frame longer than the reference
+        // length by more than the tolerance has taken in unexposed or light-struck leader
+        // [HW: a 645 strip's first frame came out 51.3 mm instead of 42]; it is trimmed
+        // back from its outer end, keeping the edge it shares with its neighbour. Shorter
+        // end frames are left alone: a picture cut off by the holder is real.
+        if let Some(rl) = along_reference(&found, o.nominal_mm.map(|n| n * mm)) {
+            let n = found.len();
+            for (i, f) in found.iter_mut().enumerate() {
+                let len = (f.3 - f.1) as f32;
+                if len / rl - 1.0 <= o.aspect_tolerance {
+                    continue;
+                }
+                let trim_start = match (i == 0, i + 1 == n) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    // a lone frame: trim the end nearer the strip's end
+                    (true, true) => f.1 - strip.y0 < strip.y1.saturating_sub(f.3),
+                    (false, false) => continue,
+                };
+                if trim_start {
+                    f.1 = (f.3 as f32 - rl).round().max(f.1 as f32) as usize;
+                } else {
+                    f.3 = (f.1 as f32 + rl).round().min(f.3 as f32) as usize;
+                }
+            }
+        }
         // 5a. Aspect-ratio check: frames on one strip share their size across it, set by
         // the film format. A frame whose size across differs from the reference by more
         // than the tolerance (a dense slide with little visible content, a frame edge lost
@@ -674,6 +700,23 @@ const GAP_MM: f32 = 1.0;
 /// on: the strip's median frame size when there are at least three frames and it agrees
 /// with the format's size within 10 % (or no format is given), else the format's size.
 /// `None` when there is neither a format nor enough frames.
+/// Reference frame length along a strip for step 5b, in work pixels: the strip's median
+/// length when it has at least three frames and agrees with the format's within 10 % (or
+/// no format is chosen), else the format's; none with no format and fewer than three
+/// frames.
+fn along_reference(found: &[Rect], format_px: Option<f32>) -> Option<f32> {
+    let med = (found.len() >= 3).then(|| {
+        let mut v: Vec<f32> = found.iter().map(|f| (f.3 - f.1) as f32).collect();
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    });
+    match (format_px, med) {
+        (Some(fmt), Some(m)) if (m / fmt - 1.0).abs() <= 0.10 => Some(m),
+        (Some(fmt), _) => Some(fmt),
+        (None, m) => m,
+    }
+}
+
 fn across_reference(found: &[Rect], format_px: Option<f32>, tol: f32) -> Option<(f32, f32)> {
     let median = |mut v: Vec<f32>| {
         v.sort_by(f32::total_cmp);
@@ -1522,6 +1565,45 @@ mod tests {
         for fr in &f {
             assert!((mm(fr.h) - 36.0).abs() < 2.0, "{}", mm(fr.h));
             assert!((mm(fr.w) - 24.0).abs() < 2.0, "{}", mm(fr.w));
+        }
+    }
+
+    #[test]
+    fn end_frame_with_leader_is_trimmed_to_the_frame_length() {
+        // 6 x 4.5: four 41.5 mm frames; the film's first 11 mm before frame 1 (the opening's
+        // open light and the first gap) is light-struck leader that reads as content
+        let mut im = strip(4, 41.5, 2.0, 61.5, 56.0);
+        let px = |mm: f32| (mm / 25.4 * 300.0).round() as u32;
+        let base = [31000u16, 14000, 7000];
+        for y in px(21.0)..px(32.0) {
+            for x in px(30.0) + px(2.75)..px(30.0) + px(61.5 - 2.75) {
+                let o = (x * 3) as usize;
+                let k = 0.3 + 0.3 * (((x * 5 + y * 11) % 89) as f32 / 89.0);
+                im.row_mut(y)[o..o + 3].copy_from_slice(&base.map(|b| (b as f32 * k) as u16));
+            }
+        }
+        let mm = |p: u32| p as f32 / 300.0 * 25.4;
+        for nominal in [Some(41.5), None] {
+            let f = find_frames(
+                &im,
+                &FindOptions {
+                    nominal_mm: nominal,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(f.len(), 4, "{f:?}");
+            let first = f.iter().min_by_key(|r| r.y).unwrap();
+            assert!(
+                (mm(first.h) - 41.5).abs() < 2.0,
+                "first frame {} mm long (nominal {nominal:?})",
+                mm(first.h)
+            );
+            // its edge towards frame 2 stays where the gap is (32 + 41.5 mm from the top)
+            assert!(
+                (mm(first.y + first.h) - 73.5).abs() < 1.5,
+                "{}",
+                mm(first.y + first.h)
+            );
         }
     }
 

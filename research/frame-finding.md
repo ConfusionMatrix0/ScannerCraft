@@ -198,9 +198,21 @@ to open light:
    A frame whose size across differs from the reference by more than the tolerance gets
    the reference size, centred on the median centre line of the strip's frames that are
    within the tolerance (all frames if none are), clipped to the strip. Only the size
-   across is corrected: the length along the strip legitimately varies at the film's
-   ends. [HW: in the app, the third E100 frame came out about 10 % short across, its
+   across is corrected here; the length along the strip is step 5b. [HW: in the app, the third E100 frame came out about 10 % short across, its
    lower edge lost in a dark picture; the check restores it.]
+
+   5b. **Length check at the strip's ends** (our addition; same tolerance; runs before
+   5a). The reference length along the strip is the strip's median frame length when
+   it has at least three frames and agrees with the format's length within 10 % (or no
+   format is chosen), else the format's length; none with no format and fewer than
+   three frames. The first or last frame of a strip that is **longer** than the
+   reference by more than the tolerance has taken in unexposed or light-struck leader:
+   it is cut to the reference length from its outer end, keeping the edge it shares
+   with its neighbour (a strip's only frame: the end nearer the strip's end). A
+   **shorter** end frame is left alone, since a picture cut off by the holder is real;
+   middle frames are not changed. [HW 2026-11-22: on a 645 strip with a fogged leader
+   the first frame came out 51.3 mm long; with 5b it is 42.4 mm and starts at the
+   picture's edge, with or without the 6 × 4.5 format chosen.]
 
 **Result on the 120 test strip [HW]:** three frames of 56.6–56.9 × 56.1–56.4 mm, matching
 the hand-measured gaps, in about 15 ms. The same strip scanned at a different origin gave
