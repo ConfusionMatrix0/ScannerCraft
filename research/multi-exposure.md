@@ -117,7 +117,7 @@ The merge writes into the **normal** image in place.
 - **Factor:** a setting, or **measured from the passes** (our addition): the median of
   long ÷ normal over every 7th sample where normal ≥ 1024 and long < 60000. A synthetic
   ×4 pass measured 4.000 and merged back to the normal pass bit for bit.
-- **Scanning:** `scannercraft-cli scan --multi-exposure G` makes the second colour pass with gain G
+- **Scanning:** `scannercraft-cli scan --multi-exposure G` makes the second color pass with gain G
   on the linear tables and saves it as "<name>-long.tif". Not yet run on the scanner.
 - **On the scanner, desktop app, 2026-11-21 [HW]:** "Scan ME Preview" on a dense frame of
   Ektachrome E100 pushed two stops (1600 ppi zoom preview, gain 4). The normal pass, then
@@ -161,7 +161,7 @@ programs (`Desktop\Slide Test\E100_ME_Test_1_SC.tif` / `_SF.tif`).
   three.
 - A grey image repeats its one factor.
 - When the channels' gains are equal this gives the same result as before. When they
-  differ, the long pass now matches the normal pass in colour.
+  differ, the long pass now matches the normal pass in color.
 - The debug log line reads: `multi-exposure: factor F (per channel R G B), long-pass offset
   …, blend band …`.
 

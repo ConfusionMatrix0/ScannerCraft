@@ -271,7 +271,7 @@ the pipeline has it, the raw scan of the same frame at the same size, plus wheth
 tone input inverts a negative. Detection uses the raw scan if given, else the image.
 
 **1. Detection domain.** `L = log2(Y + 1)`, `Y` = the sample (grey) or the mean of the
-three samples (colour); `Ls` = 3 × 3 box mean of `L` (edges replicated).
+three samples (color); `Ls` = 3 × 3 box mean of `L` (edges replicated).
 
 **2. Which features.** "Dark" = darker than the surroundings in `Ls`. Dust, hairs and
 fibres block light, so on a raw transmission scan they are always dark.
@@ -328,7 +328,7 @@ cost wins (the first found on ties, `dy` then `dx` ascending). Each channel of t
 area becomes the source plus the difference of the two rings' means in that channel,
 rounded and clamped to 0–65535. Later pieces see earlier repairs.
 
-**10. Mark.** Kept pixels are painted (grey 65535; colour 65535, 0, 16384).
+**10. Mark.** Kept pixels are painted (grey 65535; color 65535, 0, 16384).
 
 ## 4e. Stability findings, 2026-11-22 [HW] — work shelved
 

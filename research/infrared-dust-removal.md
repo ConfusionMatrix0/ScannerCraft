@@ -137,12 +137,12 @@ The picture therefore shows in the infrared plane, and every dark edge in it rea
 defect. In Kodachrome mode, after registration (§1) and before detection (§4), the picture
 is divided out of the registered infrared:
 
-1. **Inputs.** Linear raw RGB (65535 = clear film). It is the scan before any colour stage
-   when the pipeline has one (our slide film colour, colour adjust spec §3b); otherwise it is
+1. **Inputs.** Linear raw RGB (65535 = clear film). It is the scan before any color stage
+   when the pipeline has one (our slide film color, color adjust spec §3b); otherwise it is
    the image mapped back through the to-linear tables. Registration uses the same RGB and the
    infrared as scanned, because the picture it matches on is gone afterwards.
-2. **Densities.** D_c = −log10(max(v_c, 16)/65535) per colour channel, clamped at 3.0
-   (below that the colour channels are mostly dark noise). D_ir = −log10(max(ir, 16)/ir_ref),
+2. **Densities.** D_c = −log10(max(v_c, 16)/65535) per color channel, clamped at 3.0
+   (below that the color channels are mostly dark noise). D_ir = −log10(max(ir, 16)/ir_ref),
    where ir_ref is the 99.5th percentile of the registered infrared (16-bit histogram:
    the smallest value whose cumulative count reaches ⌈0.995·n⌉).
 3. **Fit.** Samples: every 2nd pixel in x and y, leaving out a border of 5 % of each side.
@@ -172,9 +172,9 @@ is divided out of the registered infrared:
 - Fitted on that slide: a = 0.1335, b = −0.0320, c = 0.0039, k = −0.0498. The residual
   σ dropped from 0.040 (raw infrared) to 0.0044 density. As expected, the red (cyan dye)
   term dominates.
-- The infrared is as sharp as the colour, so blurring the colour before the fit brings
+- The infrared is as sharp as the color, so blurring the color before the fit brings
   edge marks back.
-- The deepest shadows keep a light scatter of marks. There, both the colour and the
+- The deepest shadows keep a light scatter of marks. There, both the color and the
   infrared are noisy, and the correction raises the infrared noise by up to about 2×.
 
 ## 3. Parameters
@@ -184,7 +184,7 @@ is divided out of the registered infrared:
 - `z` = defect-size slider, clamped to 1..10.
 - `dpi` = scan resolution.
 - `bits` = channel bit depth.
-- `mode`: colour slide, negative [I], Kodachrome, or B&W.
+- `mode`: color slide, negative [I], Kodachrome, or B&W.
 
 **Derived parameters [V]:**
 
@@ -232,7 +232,7 @@ There are two per-channel 65 536-entry lookup tables:
 - **to-linear** maps output-encoded 16-bit values to linear light,
 - **to-output** is its inverse.
 
-They come from the active colour pipeline, or from a plain gamma curve when that is not
+They come from the active color pipeline, or from a plain gamma curve when that is not
 available [V]. All gain maths in §5 is done in linear space. The green channel's to-linear
 table also produces the `G_lin` values used in §4.
 
@@ -475,7 +475,7 @@ if user_region: RGB[outside region] = RGB_original[outside region]
 - ~~**Q7.** Whether inpainting is in-place or double-buffered.~~ Resolved: in place (§6.3).
 - **Q8.** The format of manual mask edits, and the meaning of labels 2, 8 and 0x14–0x17.
 - **Q9.** Whether the dilation in §5.5 overwrites non-zero labels (5, 0x18) inside the disc.
-- **Q10.** Why high-contrast edges are marked on a colour negative (§10, 2026-11-21):
+- **Q10.** Why high-contrast edges are marked on a color negative (§10, 2026-11-21):
   sub-pixel IR registration, which §1 does not cover, or dye crosstalk in the IR channel.
   Test: compare the registration offset at 1200 and 2400 ppi, and whether the marked
   band sits on one side of every edge (registration) or on both (crosstalk).
@@ -490,7 +490,7 @@ Running this on the GT-X980 needs an IR plane, which comes from a scan with sour
 
 ## 10. Implementation status and choices (Rust `imgproc::dust`)
 
-**Status [HW].** Implemented in `crates/imgproc/src/dust/` and run on a real colour negative:
+**Status [HW].** Implemented in `crates/imgproc/src/dust/` and run on a real color negative:
 - input: 2400 ppi, 16-bit, with the infrared pass from our own driver;
 - registration found a (0, +1) px offset;
 - dust specks, a large particle and hair-like fibres were removed, and image detail was

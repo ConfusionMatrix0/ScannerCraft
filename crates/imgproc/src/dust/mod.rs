@@ -73,9 +73,9 @@ pub fn remove(
     remove_with_scan(rgb, None, ir, set, curves, region)
 }
 
-/// As [`remove`], with the raw scan before any colour stage (linear, 65535 = clear film).
+/// As [`remove`], with the raw scan before any color stage (linear, 65535 = clear film).
 /// When given, it is used for registration (§1) and the Kodachrome fit (§2a) instead of
-/// `rgb` mapped back through `curves`; a colour stage between them (our slide film colour)
+/// `rgb` mapped back through `curves`; a color stage between them (our slide film color)
 /// would otherwise shift both.
 pub fn remove_with_scan(
     rgb: &Image16,

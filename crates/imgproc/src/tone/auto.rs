@@ -1,4 +1,4 @@
-//! Automatics: black/white points, colour-cast coupling and midtone from the histogram
+//! Automatics: black/white points, color-cast coupling and midtone from the histogram
 //! (tone spec §2.8 steps 1–5). The options below are ours.
 
 use super::N;
@@ -15,7 +15,7 @@ pub struct AutoOptions {
     /// Use level mode instead of pixel-count mode.
     pub black_use_levels: bool,
     pub white_use_levels: bool,
-    /// Colour-cast removal degree 0..1: 1 stretches each channel on its own (removes a
+    /// Color-cast removal degree 0..1: 1 stretches each channel on its own (removes a
     /// cast), 0 uses one common black and white (keeps it).
     pub cast_removal: f64,
     /// Midtone factors for images brighter / darker than the middle of their range.

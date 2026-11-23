@@ -29,13 +29,13 @@ impl Source {
     }
 }
 
-/// Colour mode byte at offset 0x18.
+/// Color mode byte at offset 0x18.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode {
     Mono,
-    /// `0x12`: colour, used in film modes.
+    /// `0x12`: color, used in film modes.
     Color,
-    /// `0x13`: colour in GT-X980 reflective modes.
+    /// `0x13`: color in GT-X980 reflective modes.
     ColorReflective,
 }
 
@@ -56,7 +56,7 @@ impl ColorMode {
         }
     }
 
-    /// The colour code the reference software uses for this source on the GT-X980.
+    /// The color code for this source on the GT-X980.
     pub fn color_for(source: Source) -> Self {
         if source.is_film() {
             ColorMode::Color
@@ -149,7 +149,7 @@ impl ScanSettings {
         b[0x1C] = self.lines_per_block;
         b[0x1D] = self.gamma.byte();
         b[0x1E] = 0; // brightness [I]
-        b[0x1F] = 0; // colour correction [I]
+        b[0x1F] = 0; // color correction [I]
         b[0x20] = 1; // halftone [I]
         b[0x21] = 0x80; // threshold [I]
         b[0x26] = if self.is_infrared() { 2 } else { 0 }; // lamp mode [I]

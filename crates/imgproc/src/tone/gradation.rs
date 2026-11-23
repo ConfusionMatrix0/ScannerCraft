@@ -31,7 +31,7 @@ pub struct ChannelTone {
     /// Tail values below the black limit / above the white limit, 0..1 [I: tone spec Q2].
     pub range_black: f32,
     pub range_white: f32,
-    /// Three-zone colour correction: shadow, mid, highlight (before the global strength).
+    /// Three-zone color correction: shadow, mid, highlight (before the global strength).
     pub zone_cc: [f32; 3],
     /// Up to four anchors (x, v): the tone at input level v is moved to position x.
     pub anchors: [(f32, f32); 4],
@@ -100,7 +100,7 @@ pub struct Gradation {
     pub tone_on: bool,
     /// Levels (limits, targets, ranges).
     pub levels_on: bool,
-    /// Three-zone colour correction.
+    /// Three-zone color correction.
     pub zone_cc_on: bool,
     /// Anchor remapping.
     pub anchors_on: bool,

@@ -2,7 +2,7 @@
 //! "frames spec" §3).
 //!
 //! Works on the raw (not inverted) prescan, in scanner orientation. Four levels are told
-//! apart [HW: measured on a 120 colour-negative strip in the GT-X980 holder]:
+//! apart [HW: measured on a 120 color-negative strip in the GT-X980 holder]:
 //! - the holder: opaque, near 0;
 //! - open light where there is no film (holder openings, strip ends): the brightest;
 //! - film base between frames: for a negative, the brightest film; for a positive, dark;
@@ -13,7 +13,7 @@
 //! 2. Strips: runs of columns (or rows) that are mostly lit, or whose 90th percentile is
 //!    lit (dense slide film), at least 15 mm wide.
 //! 3. Per strip, a row is a negative gap when at least 97 % of the central 20–80 % of its
-//!    width is film base or open light. The base colour is the per-channel 99.5th
+//!    width is film base or open light. The base color is the per-channel 99.5th
 //!    percentile of the film pixels; a pixel is base-like when every channel is above 88 %
 //!    of it [HW: gap rows score ≥ 0.99, image rows ≤ 0.9 on the test strip]. A row is a
 //!    slide gap candidate when 97 % of it is below 2.5 × the strip's dark floor.
@@ -34,7 +34,7 @@ use crate::Image16;
 /// Film polarity of the raw scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Polarity {
-    /// Colour or B&W negative: unexposed film between frames is the brightest film.
+    /// Color or B&W negative: unexposed film between frames is the brightest film.
     Negative,
     /// Slide film in strips: unexposed film between frames is dark [HW: E100 gaps ≈ 0.0012
     /// of open light].

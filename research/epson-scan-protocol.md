@@ -139,13 +139,13 @@ Observed on the user's GT-X980 over USB with our own implementation (WinUSB, 202
   2 bytes per sample, in both film and reflective modes. (Resolves Q2.)
 - **16-bit samples are little-endian** [HW]: the high byte of a 16-bit scan equals the 8-bit
   scan of the same area (correlation 1.00).
-- **Film colour (`0x12`) is line-sequential** [HW]: each image row is sent as a full red
+- **Film color (`0x12`) is line-sequential** [HW]: each image row is sent as a full red
   line, then a full green line, then a full blue line (`width` samples each). The channel
-  order R, G, B is confirmed by the orange mask of a colour negative (mean R > G > B).
-  - A block holds `lines per block` **colour lines**, not rows: at 100 ppi, 590 px wide,
+  order R, G, B is confirmed by the orange mask of a color negative (mean R > G > B).
+  - A block holds `lines per block` **color lines**, not rows: at 100 ppi, 590 px wide,
     8-bit, a block was 18 880 bytes = 32 × 590, i.e. 10⅔ rows. Blocks therefore do not end
     on row boundaries; concatenate before unpacking.
-- **Reflective colour (`0x13`) is pixel-interleaved** [HW]: `R G B` per pixel, 6 bytes per
+- **Reflective color (`0x13`) is pixel-interleaved** [HW]: `R G B` per pixel, 6 bytes per
   pixel at 16-bit; a block holds `lines per block` full rows (81 600 = 32 × 425 × 6).
 - **Widening 8-bit data to the internal 16-bit format:** `value << 8` (the reference software's film path)
   [V]; `×0x101` is the general path [V].
@@ -156,24 +156,24 @@ Observed on the user's GT-X980 over USB with our own implementation (WinUSB, 202
 
 **Sequence [V].** When infrared is requested, the reference software runs two passes over the same area,
 in this order:
-1. the normal colour pass (source 1);
+1. the normal color pass (source 1);
 2. the infrared pass: identical settings except source byte 3 and byte 0x26 = 2.
 
-Both use the same resolution, area, depth, colour code `0x12` and gamma tables.
+Both use the same resolution, area, depth, color code `0x12` and gamma tables.
 
 **Data [HW].**
-- The block layout matches a film colour pass: same block sizes and line-sequential rows of
+- The block layout matches a film color pass: same block sizes and line-sequential rows of
   three lines.
 - The three lines of each row are near-identical infrared readings: mean difference 0.6/255
   at 8-bit, about 0.5–1 % at 16-bit.
-  - [I] These are the three colour sensor rows reading under the infrared lamp.
+  - [I] These are the three color sensor rows reading under the infrared lamp.
   - Our implementation averages them into one 16-bit channel, rounded to nearest. Which
     plane the reference software keeps is open question Q8.
 - The film base is close to transparent in infrared. Dust, fibres and scratches show as dark
   marks; the dye image shows only faintly.
 
 **Registration [HW].**
-- At 300 ppi the colour and infrared passes of one session were aligned to the pixel:
+- At 300 ppi the color and infrared passes of one session were aligned to the pixel:
   phase correlation found a (0, 0) shift, and the holder edges coincided.
 - Sub-pixel alignment is still done image-side (infrared dust removal spec §1).
 
@@ -185,8 +185,8 @@ Both use the same resolution, area, depth, colour code `0x12` and gamma tables.
 
 ### 2.3 Post-cancel exchange (`FS S` / `ESC #`) [V]
 
-- **When it runs:** The reference software runs this exchange only after the user cancels a colour pass
-  that was the first half of a colour + infrared scan. It never runs it before or during a
+- **When it runs:** The reference software runs this exchange only after the user cancels a color pass
+  that was the first half of a color + infrared scan. It never runs it before or during a
   normal infrared scan. The steps:
   1. Send `CAN` and expect `ACK`.
   2. Send `FS S` (`1C 53`) and read a 64-byte reply.
@@ -195,7 +195,7 @@ Both use the same resolution, area, depth, colour code `0x12` and gamma tables.
   4. Send the result with `ESC #` (`1B 23`) as a "set 32 bytes" command (`ACK` after the
      command, `ACK` after the data).
 - **Purpose [I]:** probably to put the scanner back in a defined state after an aborted
-  colour + infrared sequence.
+  color + infrared sequence.
 - **Our implementation:** our tests found it unnecessary for infrared scanning. Nothing
   here depends on it, and the transform constants are not recorded. If a need is found,
   revisit it (open question Q9).
@@ -210,14 +210,14 @@ Both use the same resolution, area, depth, colour code `0x12` and gamma tables.
 | 0x0C | u32 | px | Scan area top [V] |
 | 0x10 | u32 | px | Width; rounded to a multiple of 8 on some models [V] |
 | 0x14 | u32 | lines | Height [V] |
-| 0x18 | u8 | 0 / `0x12` / `0x13` | Colour mode [V]:<br>• 0 = mono<br>• `0x12` = colour<br>• `0x13` = colour in GT-X980 reflective modes |
+| 0x18 | u8 | 0 / `0x12` / `0x13` | Color mode [V]:<br>• 0 = mono<br>• `0x12` = color<br>• `0x13` = color in GT-X980 reflective modes |
 | 0x19 | u8 | 8 or 16 | Bit depth, ≤ the probed maximum [V] |
 | 0x1A | u8 | 0 / 1 / 5 / 3 | Source [V] (matches SANE):<br>• 0 = flatbed<br>• 1 = TPU<br>• 5 = TPU2<br>• **3 = infrared on TPU** |
 | 0x1B | u8 | user | Scan speed, normal or high [V] |
 | 0x1C | u8 | n | Lines per block (§2 step 6) [V] |
 | 0x1D | u8 | 3 or 4 | Gamma mode [V]:<br>• 3 = user table at gamma 1.0<br>• 4 = user table at gamma 1.8, only on devices whose maximum is 8 bits |
 | 0x1E | u8 | 0 | Brightness [I] |
-| 0x1F | u8 | 0 | Colour correction [I] |
+| 0x1F | u8 | 0 | Color correction [I] |
 | 0x20 | u8 | 1 | Halftone [I] |
 | 0x21 | u8 | `0x80` | Threshold [I] |
 | 0x22–0x25 | — | 0 | Unused [V] |
@@ -243,8 +243,8 @@ Both use the same resolution, area, depth, colour code `0x12` and gamma tables.
      - send `FS W` with a strip-sized settings block,
      - send `FS G`,
      - read one block, with a 120 s limit.
-     - In reflective modes, use colour `0x13` and source 0.
-     - Otherwise, use colour `0x12` and source 1 (film area 1) or 5.
+     - In reflective modes, use color `0x13` and source 0.
+     - Otherwise, use color `0x12` and source 1 (film area 1) or 5.
   2. Send `ESC p`, expect `ACK`, send `0xFF` (autofocus), expect `ACK`.
   3. Wait 2 s.
   4. Send `ESC q` (`1B 71`) and read a 4-byte header plus `[status, position]`. Status bit 0 means
@@ -277,7 +277,7 @@ These were observed through SANE `epson2` in WSL:
 ### 6.1 Native USB observations (our implementation, WinUSB on Windows) [HW]
 
 - Infrared passes (source 3, byte 0x26 = 2) work at 8 and 16 bits with no handshake. A normal
-  colour pass straight after an infrared pass is normal (§2.2).
+  color pass straight after an infrared pass is normal (§2.2).
 
 - `FS F`: lamp not busy, TPU present, TPU2 present.
 - `FS I`: base resolution **4800**; areas in base pixels: flatbed 40 800 × 56 160 (8.5 ×
@@ -322,7 +322,7 @@ Observed 2026-11-18 with the scanner on Epson's normal driver installation (serv
   (Q10).
 - **Full scans [HW]:**
   - Film area 1 at 300 ppi: 1760 × 2906 px, 30 687 360 bytes, 74 s.
-  - One frame at 600 ppi, colour then infrared (source 3): 2 × 11 443 692 bytes, 47 s,
+  - One frame at 600 ppi, color then infrared (source 3): 2 × 11 443 692 bytes, 47 s,
     saved as one RAW + IR file. Infrared dust removal on it found zero offset between the
     passes.
   - Data match the WinUSB path's layout exactly (same sizes and line-sequential order); a
@@ -355,7 +355,7 @@ Observed 2026-11-18 with the scanner on Epson's normal driver installation (serv
 
 ### 6.2 Hardware test batch, 2026-11-18 [HW]
 
-All tests used our own driver (WinUSB) on the user's GT-X980, with a 6×6 colour-negative
+All tests used our own driver (WinUSB) on the user's GT-X980, with a 6×6 color-negative
 strip in film area 1. The tool is `crates/app/src/bin/hwtest.rs`.
 
 | Test | Result |
@@ -385,7 +385,7 @@ E100). Times are from pressing the button to "Finished", read off the app, so ±
 |---|---|
 | Prescan, whole holder, 160 ppi (automatic resolution) | ≈ 55 s, live preview filling top to bottom |
 | Zoom prescan, one 35 mm frame, 1600 ppi | ≈ 40 s |
-| HQ preview with infrared, one frame, 1200 ppi (colour pass + IR pass) | ≈ 60 s |
+| HQ preview with infrared, one frame, 1200 ppi (color pass + IR pass) | ≈ 60 s |
 | Exposure-merge preview, one frame, 1600 ppi (normal pass + long pass) | ≈ 105 s; measured factor 4.10 for gain 4 |
 | Scan 2400 ppi, 48-bit + infrared, one frame | ≈ 100 s |
 | Batch Scan, 3 frames at 2400 ppi (TIFF 48-bit + IR; JPEG 2000 16-bit grey; PDF 48-bit + long pass) | ≈ 4 min 45 s in all |
@@ -418,15 +418,15 @@ scanner's buttons through the Windows still-image (WIA) service), passes failed
 intermittently:
 - transport time-outs (Windows error 121) at 1600 and 2400 ppi;
 - a data block whose trailing flag byte was 0xBE;
-- the infrared pass (source 3) returning the visible colour pass instead of infrared.
-  The three sensor lines carried the slide's colours (medians 220 / 114 / 127, the same
-  as the colour pass) instead of near-equal infrared levels. A power cycle did not clear
+- the infrared pass (source 3) returning the visible color pass instead of infrared.
+  The three sensor lines carried the slide's colors (medians 220 / 114 / 127, the same
+  as the color pass) instead of near-equal infrared levels. A power cycle did not clear
   this; a scan in Epson Scan with its infrared cleaning did. Afterwards the infrared lines
   agreed within 1 %, at about 76 % of full scale on E-6 film.
 
-With Event Manager closed, three colour + infrared passes at 2400 ppi in a row ran clean
+With Event Manager closed, three color + infrared passes at 2400 ppi in a row ran clean
 with real infrared. [I] Event Manager polling the scanner mid-pass is the likely cause. An
-aborted colour + infrared pass without the post-cancel exchange (§2.3, Q9) is not ruled
+aborted color + infrared pass without the post-cancel exchange (§2.3, Q9) is not ruled
 out for the infrared lock-up.
 
 **What the original does [V].** It does not lock the scanner or close Event Manager while
@@ -448,21 +448,21 @@ agree within a few percent. If they don't, report it rather than using the data.
 ## 7. Open questions
 
 - **Q12.** Which of Event Manager's requests break a running pass, and whether stopping
-  only Event Manager (not the WIA service) is enough; whether an aborted colour +
+  only Event Manager (not the WIA service) is enough; whether an aborted color +
   infrared pass alone causes the infrared lock-up (§6.4).
 - **Q1.** The mapping of the reference software's internal model ids to model names, beyond those listed in
   the appendix.
 - **Q2.** *Resolved [HW]:* 16-bit film scans arrive as 16-bit little-endian samples,
   line-sequential (§2.1).
 - **Q3.** The meaning of settings offsets 0x1E–0x21 and 0x26.
-- **Q4.** A colour-correction matrix for the GT-X980. SANE has one only for the GT-X970.
+- **Q4.** A color-correction matrix for the GT-X980. SANE has one only for the GT-X970.
 - **Q5.** The causes of the [HW] position jump and striping.
 - **Q6.** *Resolved [HW] (§6.2).* How to recover cleanly after an aborted pass (drain the remaining blocks, send
   `CAN`, or a USB reset), §6.1.
 - **Q8.** Which of the three near-identical infrared lines per row the reference software keeps (one,
   or a mean), §2.2.
 - **Q9.** The purpose of the post-cancel `FS S` / `ESC #` exchange, and whether a
-  re-implementation needs it after cancelling a colour + infrared scan, §2.3.
+  re-implementation needs it after cancelling a color + infrared scan, §2.3.
 - **Q7.** *Resolved:* there is no fixed scanner-to-preview transform. Orientation comes
   from how the film is loaded plus the user's persistent Rot/Flip setting (§6.1).
 

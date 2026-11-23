@@ -11,7 +11,7 @@ use imgproc::Image16;
 use serde::{Deserialize, Serialize};
 
 /// Image type menu: Positive Ctrl+1, Negative Ctrl+3 (Ctrl+2 stays free). Kodachrome is a film in the Slide Film
-/// panel instead (colour adjust spec §3b); frames saved with the old Kodachrome type load
+/// panel instead (color adjust spec §3b); frames saved with the old Kodachrome type load
 /// as Positive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ImageType {
@@ -30,7 +30,7 @@ impl ImageType {
     }
 }
 
-/// Slide film colour from the film's dye spectra (colour adjust spec §3b).
+/// Slide film color from the film's dye spectra (color adjust spec §3b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SlideFilm {
     #[default]
@@ -54,7 +54,7 @@ impl SlideFilm {
     }
 }
 
-/// Colour depth menu (the entries our app supports).
+/// Color depth menu (the entries our app supports).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Depth {
     /// 16-bit processing, 8-bit RGB output.
@@ -65,13 +65,13 @@ pub enum Depth {
     Gray8,
     /// 16-bit grayscale output.
     Gray16,
-    /// Raw 16-bit colour, no processing.
+    /// Raw 16-bit color, no processing.
     #[serde(alias = "HdrRaw48")]
     Raw48,
     /// Raw 16-bit grayscale, no processing.
     #[serde(alias = "GrayHdrRaw16")]
     GrayRaw16,
-    /// Raw 16-bit colour plus a separate 16-bit infrared scan (`_ir.tif`).
+    /// Raw 16-bit color plus a separate 16-bit infrared scan (`_ir.tif`).
     Raw48Ir,
 }
 
@@ -413,8 +413,8 @@ pub fn usm_preset_name(power: f32, radius: f32, threshold: f32) -> &'static str 
         .map_or("Custom", |(name, _, _)| *name)
 }
 
-/// Built-in darkroom filter presets for Colour-to-Grey `[R, Y, G, C, B, M]` (our own values).
-/// Each unit moves a pixel's grey by 3 % of its amount of that colour (colour spec §3).
+/// Built-in darkroom filter presets for Color-to-Grey `[R, Y, G, C, B, M]` (our own values).
+/// Each unit moves a pixel's grey by 3 % of its amount of that color (color spec §3).
 pub const C2G_PRESETS: &[(&str, [f32; 6])] = &[
     ("Normal", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     ("Red 25A", [20.0, 8.0, -5.0, -15.0, -20.0, 5.0]),
@@ -636,7 +636,7 @@ impl MetadataFields {
 #[serde(default)]
 pub struct FrameSettings {
     pub image_type: ImageType,
-    /// Per-frame output file format, JPEG quality, and colour depth.
+    /// Per-frame output file format, JPEG quality, and color depth.
     pub file_type: FileType,
     /// A second file format to save the same processed image in (our addition; `None`:
     /// off). The image is not scanned again and keeps the same bit depth, except that
@@ -659,7 +659,7 @@ pub struct FrameSettings {
     pub neg_levels: Option<NegLevels>,
     /// The film base from the bare film around the frame (negative spec §5.4b).
     pub neg_base: FilmBase,
-    /// Slide film colour for Positive frames (colour adjust spec §3b).
+    /// Slide film color for Positive frames (color adjust spec §3b).
     pub slide_film: SlideFilm,
     /// Its strength in percent (0..100).
     pub slide_film_strength: f32,
@@ -689,13 +689,13 @@ pub struct FrameSettings {
     /// Up to 4 neutral pipette points: `([r, g, b], target_y)` in pre-gradation `0..1` space
     /// (they become the tone filter's anchors, tone spec §2.5).
     pub neutral_points: Vec<([f32; 3], f32)>,
-    // colour-to-grey (B&W channel mixer + darkroom toning)
+    // color-to-grey (B&W channel mixer + darkroom toning)
     pub c2g_on: bool,
     pub c2g_preset: String,
     pub c2g_weights: [f32; 6],
     pub c2g_tint_hue: f32,
     pub c2g_tint_strength: f32,
-    /// The colour depth in use before B&W Mix switched the output to grey; restored when
+    /// The color depth in use before B&W Mix switched the output to grey; restored when
     /// B&W Mix is turned off (see [`FrameSettings::sync_gray_output`]).
     pub c2g_prev_depth: Option<Depth>,
     // sharpening
@@ -1000,7 +1000,7 @@ impl FrameSettings {
         self.basic_blacks = d.basic_blacks;
     }
 
-    /// Change this frame's output file type while keeping its colour depth compatible
+    /// Change this frame's output file type while keeping its color depth compatible
     ///:
     /// - JPEG is always 8-bit rendered (never HDR RAW / 16-bit).
     /// - PNG and PSD are rendered formats (never HDR RAW / RAW with infrared).
@@ -1020,7 +1020,7 @@ impl FrameSettings {
         self.depth != old
     }
 
-    /// Change this frame's colour depth while keeping its file type compatible:
+    /// Change this frame's color depth while keeping its file type compatible:
     /// - RAW modes (including 48 Bit RAW + IR) require TIFF or DNG.
     /// - 16-bit modes cannot write JPEG (switches to TIFF).
     pub fn set_depth(&mut self, d: Depth) {
@@ -1035,14 +1035,14 @@ impl FrameSettings {
         }
     }
 
-    /// Keep the output grey while B&W Mix is in use (colour spec §3: the reference software's
-    /// colour-to-grey filter requires grey output). Returns `true` if the depth changed.
+    /// Keep the output grey while B&W Mix is in use (color spec §3: the
+    /// color-to-grey filter requires grey output). Returns `true` if the depth changed.
     ///
-    /// - Turned on with a colour depth: remember it and switch to "16 Bit" grey ("16 → 8
+    /// - Turned on with a color depth: remember it and switch to "16 Bit" grey ("16 → 8
     ///   Bit" for JPEG, which is 8-bit only).
-    /// - Turned off after such a switch: put the remembered colour depth back, unless the
+    /// - Turned off after such a switch: put the remembered color depth back, unless the
     ///   user has changed the depth in the meantime.
-    /// - A colour depth chosen by hand while B&W Mix is on (e.g. for toning) is kept.
+    /// - A color depth chosen by hand while B&W Mix is on (e.g. for toning) is kept.
     pub fn sync_gray_output(&mut self) -> bool {
         let on = self.active(Tool::ColorToGray);
         match (on, self.c2g_prev_depth) {
@@ -1442,7 +1442,7 @@ impl FrameNumberCorners {
 }
 
 /// Shared output settings (Scan Dimensions panel); per-frame file format, JPEG quality,
-/// and colour depth live on [`FrameSettings`] so each frame can export in its own format.
+/// and color depth live on [`FrameSettings`] so each frame can export in its own format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Output {
@@ -1580,17 +1580,17 @@ mod tests {
     }
 
     #[test]
-    fn bw_mix_keeps_jpeg_and_a_hand_picked_colour_depth() {
+    fn bw_mix_keeps_jpeg_and_a_hand_picked_color_depth() {
         let mut s = FrameSettings::default();
         assert!(s.set_file_type(FileType::Jpeg));
         s.open(Tool::ColorToGray);
         s.sync_gray_output();
         assert_eq!((s.depth, s.file_type), (Depth::Gray8, FileType::Jpeg));
-        // the user picks colour again for toning: kept while B&W Mix stays on
+        // the user picks color again for toning: kept while B&W Mix stays on
         s.set_depth(Depth::To24);
         assert!(!s.sync_gray_output());
         assert_eq!(s.depth, Depth::To24);
-        // turning it off leaves the hand-picked colour depth alone
+        // turning it off leaves the hand-picked color depth alone
         s.set_enabled(Tool::ColorToGray, false);
         assert!(!s.sync_gray_output());
         assert_eq!(s.depth, Depth::To24);

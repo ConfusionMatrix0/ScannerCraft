@@ -8,7 +8,7 @@
 //! magnified at the Preferences ▸ Loupe zoom.
 
 use super::panels::{
-    CHANNEL_COLOURS, UNITS, icon_small, icon_toggle, icon_toggle_sense, radius_label,
+    CHANNEL_COLORS, UNITS, icon_small, icon_toggle, icon_toggle_sense, radius_label,
 };
 use super::*;
 
@@ -18,7 +18,7 @@ const LOUPE_SMALL: f32 = 144.0;
 const LOUPE_LARGE: f32 = 260.0;
 /// Magnified pixels across the measuring view (odd, so one sits in the centre).
 const LOUPE_CELLS: i64 = 11;
-/// One readings row: colour, channel letter, and (before, after) text if measured.
+/// One readings row: color, channel letter, and (before, after) text if measured.
 type ReadingRow<'a> = (Color32, &'a str, Option<(String, String)>);
 /// Width of the readings column beside the view, and the gap between them.
 const READINGS_W: f32 = 112.0;
@@ -247,7 +247,7 @@ impl App {
     }
 
     /// The Loupe, embedded in the lower-left corner of `preview` (the preview area above
-    /// the status bar, right of the tool strip): flush against both, in the panel colours,
+    /// the status bar, right of the tool strip): flush against both, in the panel colors,
     /// with a fixed size, so it neither floats nor stretches across the window.
     pub(super) fn loupe_window(&mut self, ui: &egui::Ui, preview: Rect) {
         if !self.loupe_on {
@@ -358,17 +358,17 @@ impl App {
         };
         let rows: [ReadingRow; 4] = [
             (
-                CHANNEL_COLOURS[1],
+                CHANNEL_COLORS[1],
                 "R",
                 reading.map(|(b, a, _)| (format!("{:>4}", b[0] >> 8), format!("{:>4}", a[0] >> 8))),
             ),
             (
-                CHANNEL_COLOURS[2],
+                CHANNEL_COLORS[2],
                 "G",
                 reading.map(|(b, a, _)| (format!("{:>4}", b[1] >> 8), format!("{:>4}", a[1] >> 8))),
             ),
             (
-                CHANNEL_COLOURS[3],
+                CHANNEL_COLORS[3],
                 "B",
                 reading.map(|(b, a, _)| (format!("{:>4}", b[2] >> 8), format!("{:>4}", a[2] >> 8))),
             ),
@@ -517,7 +517,7 @@ impl App {
                 ui.label(
                     egui::RichText::new(name)
                         .monospace()
-                        .color(CHANNEL_COLOURS[c]),
+                        .color(CHANNEL_COLORS[c]),
                 );
                 ui.label(egui::RichText::new(format!(" {val}")).monospace());
             });

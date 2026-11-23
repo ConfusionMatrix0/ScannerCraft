@@ -18,7 +18,7 @@ not film. It is included for completeness.
 | `DescreeningRaster` | preset raster class (newspaper / magazine / art print) |
 | `DescreeningThreshold` | "Retain text" threshold, 0–100. Higher keeps more text sharp but descreens less (UI tooltip) |
 | `DescreeningMulti` / `DescreeningTextSmoothness` | size of the smoothing window applied to the text map (clamped to 1…20) |
-| `DescreeningSaturation` | [I] a colour/saturation option of the descreened result (Q3) |
+| `DescreeningSaturation` | [I] a color/saturation option of the descreened result (Q3) |
 | `DescreeningHighRes` | high-resolution mode (Q3) |
 | `DescreeningMaskID`, `DescreeningUseMaskID`, `Descreening_MaskOp` | restrict the filter to a user mask |
 

@@ -3,12 +3,12 @@
 //!
 //! Kodachrome's dyes, the cyan dye most, absorb some infrared, so the picture shows in the
 //! infrared plane and its dark shapes read as defects. Per frame, the infrared density is
-//! fitted as a linear function of the three colour densities (robust least squares), and
+//! fitted as a linear function of the three color densities (robust least squares), and
 //! the infrared is divided by the fitted picture part. What remains is flat apart from
 //! dust and scratches. All arithmetic is f64; the result is rounded to 16 bits.
 
-/// Colour densities above this are clamped before fitting and correcting: deeper than
-/// this the scanner's colour channels are mostly dark noise [I: chosen on a Kodachrome 64
+/// Color densities above this are clamped before fitting and correcting: deeper than
+/// this the scanner's color channels are mostly dark noise [I: chosen on a Kodachrome 64
 /// test slide; 2.5 and 9 (no clamp) both left more false marks].
 pub const DENSITY_CLAMP: f64 = 3.0;
 /// Values below this are floored before taking densities (keeps log10 finite).
@@ -23,7 +23,7 @@ const MARGIN: f64 = 0.05;
 const ROUNDS: usize = 5;
 const CUT: f64 = 3.0;
 
-/// Fitted infrared density = `coef · clamp(colour density) + offset`.
+/// Fitted infrared density = `coef · clamp(color density) + offset`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LeakFit {
     pub coef: [f64; 3],
@@ -36,7 +36,7 @@ fn density(v: u16, reference: f64) -> f64 {
     -(f64::from(v).max(FLOOR) / reference).log10()
 }
 
-fn colour_density(px: &[u16]) -> [f64; 3] {
+fn color_density(px: &[u16]) -> [f64; 3] {
     std::array::from_fn(|c| density(px[c], 65535.0).min(DENSITY_CLAMP))
 }
 
@@ -93,7 +93,7 @@ pub fn fit(rgb: &[u16], ir: &[u16], w: usize, h: usize) -> Option<LeakFit> {
     for y in (my..h.saturating_sub(my)).step_by(STEP) {
         for x in (mx..w.saturating_sub(mx)).step_by(STEP) {
             let i = y * w + x;
-            xs.push(colour_density(&rgb[3 * i..3 * i + 3]));
+            xs.push(color_density(&rgb[3 * i..3 * i + 3]));
             ys.push(density(ir[i], ir_ref));
         }
     }
@@ -151,7 +151,7 @@ pub fn correct(rgb: &[u16], ir: &[u16], fit: &LeakFit) -> Vec<u16> {
         .0
         .iter()
         .map(|px| {
-            let d = colour_density(px);
+            let d = color_density(px);
             10f64.powf(fit.coef[0] * d[0] + fit.coef[1] * d[1] + fit.coef[2] * d[2])
         })
         .collect();

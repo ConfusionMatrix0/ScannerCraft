@@ -104,7 +104,7 @@ else:
   zero after adding 0.5 for negative values.
 - The arithmetic is float.
 - The filter does nothing when P = 0 and the dark-mode flag is off.
-- Alpha is sharpened along with the colour channels in RGBA [V]. A Rust implementation should
+- Alpha is sharpened along with the color channels in RGBA [V]. A Rust implementation should
   skip alpha.
 
 ## 4. Auto presets [V]/[I]

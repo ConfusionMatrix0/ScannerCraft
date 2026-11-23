@@ -20,7 +20,7 @@ Delete or update it when the work below is done.
   `slide-2026-11-22/` (Kodachrome 64 RAW, RAW + IR and the reference software's output, with a
   README giving the commands and expected numbers).
 - **Next, in rough order** (details further down):
-  1. *Done (user tested 2026-11-22):* real colour negative scan with the current build.
+  1. *Done (user tested 2026-11-22):* real color negative scan with the current build.
   2. Slide automatics: *done in code (2026-11-22)*. Slides now use the scanner's saved
      automatics like negatives (tone spec §2.8a; the reference software's saved slide frames carry
      the same 0.02 / 0.98 targets). Still to do: compare one E100 frame with the reference software's
@@ -53,10 +53,10 @@ All merged to `main`. The user hand-tested the first two in the app.
 | Work | Where | State |
 |---|---|---|
 | Find Frames ▸ Mounted slides 35 mm, and "All frames" switching to it on a slide holder; each mount's edges fitted on their own | frame-finding spec §3c, `imgproc::frames::find_slides`, `fit_mount_edges`, `prefer_slides` | Done; user confirmed 9 mounts found after the edge fit |
-| Slide film colour from dye spectra (Kodachrome 64, Ektachrome 100D): scanner RGB → dye amounts → viewed spectrum → linear sRGB, as a 33³ density table; scanner greys kept neutral | colour adjust spec §3b, `imgproc::slidefilm`, generated `slidefilm_dyes.rs` (MIT data, THIRD-PARTY-NOTICES) | Done. Kodachrome sky matches the reference software's depth of blue (b* −30.8 vs −30.2) |
+| Slide film color from dye spectra (Kodachrome 64, Ektachrome 100D): scanner RGB → dye amounts → viewed spectrum → linear sRGB, as a 33³ density table; scanner greys kept neutral | color adjust spec §3b, `imgproc::slidefilm`, generated `slidefilm_dyes.rs` (MIT data, THIRD-PARTY-NOTICES) | Done. Kodachrome sky matches the reference software's depth of blue (b* −30.8 vs −30.2) |
 | Slide Film panel (Film, Strength) above Picture Settings; hidden for Negative frames and RAW output | `gui/src/app/panels.rs` `slide_film_panel`, `state.rs` `SlideFilm` | Done; the user prefers it to the old Kodachrome image type |
 | Image Type menu is Positive (Ctrl+1) and Negative (Ctrl+3) only; Kodachrome is a film in the panel. Old frames saved as Kodachrome load as Positive with no film | ui-layout spec, `state.rs` `ImageType` | Done |
-| Kodachrome infrared dust removal: per frame, infrared density fitted against colour densities (clamped at 3.0) and the picture divided out before detection; registration and the fit use the scan before the colour stage | infrared dust removal spec §2a, `imgproc::dust::leak`, `dust::remove_with_scan` | Done; checked with the CLI on `testdata/slide-2026-11-22`. **Not yet checked by the user in the app** |
+| Kodachrome infrared dust removal: per frame, infrared density fitted against color densities (clamped at 3.0) and the picture divided out before detection; registration and the fit use the scan before the color stage | infrared dust removal spec §2a, `imgproc::dust::leak`, `dust::remove_with_scan` | Done; checked with the CLI on `testdata/slide-2026-11-22`. **Not yet checked by the user in the app** |
 
 **Still open from this work:**
 - The user should look at the dust marks in the app on a Kodachrome frame with Kodachrome 64
@@ -64,9 +64,9 @@ All merged to `main`. The user hand-tested the first two in the app.
   Optional next step, recorded as dust spec Q2: raise the detection tolerance locally by the
   correction gain.
 - The scanner channel width of the dye model (70 nm) is [I], chosen on one Kodachrome slide
-  (colour adjust Q4). Ektachrome 100D has not been compared on a real E-6 slide.
+  (color adjust Q4). Ektachrome 100D has not been compared on a real E-6 slide.
 - More stocks from the same dataset (Velvia 50, Provia 100F, …) could be added through
-  `tools/import_slide_dyes.py` (colour adjust Q5).
+  `tools/import_slide_dyes.py` (color adjust Q5).
 - The CLI still has `--film kodachrome` (dust mode plus Kodachrome 64 by default).
 
 ## Hardware test on the GT-X980, 2026-11-21 (done, from the desktop app)
@@ -163,7 +163,7 @@ checks".
    is dust actually removed with the fallback, and is any detail wrongly filled in?
    (Claude can diff them: keep both files.)
 
-### 5. IR Dust edge marks on colour negative — infrared dust removal spec Q10
+### 5. IR Dust edge marks on color negative — infrared dust removal spec Q10
 
 1. Portra frame 1 (the bridge and glass canopy), IR Dust in **Mark** mode.
 2. Scan IR Preview at **1200 ppi**, then zoom to the canopy edge; then the same at
@@ -212,7 +212,7 @@ those files afterwards.
    1200 ppi and compare sharpness with a holder scan; record whether the glass needs a
    different focus.
 2. Reflective: "Reflective" mode, a print on the glass. Prescan and Scan at 600 ppi;
-   record that both work and the colours look sensible.
+   record that both work and the colors look sensible.
 
 ### After the session
 
@@ -252,11 +252,11 @@ fallback comparison, and decides whether the Software Dust defaults change.
 - **Other programs interrupt scans; infrared request ignored** (found 2026-11-21; removed
   from the list by the user 2026-11-22, reference only).
   Symptoms: transport time-outs (os error 121) at 1600–2400 ppi, "block N ended with error
-  flag 0xbe", and the infrared pass returning a copy of the colour pass, so the IR Dust
+  flag 0xbe", and the infrared pass returning a copy of the color pass, so the IR Dust
   mask is solid red. The last cleared only after a scan in Epson Scan. With Epson Event
-  Manager (`EEventManager.exe`) closed, three colour + infrared passes at 2400 ppi in a row
+  Manager (`EEventManager.exe`) closed, three color + infrared passes at 2400 ppi in a row
   ran clean with real infrared. The likely cause is Event Manager polling the scanner
-  through the WIA service mid-pass; a cancelled colour + infrared pass without the
+  through the WIA service mid-pass; a cancelled color + infrared pass without the
   post-cancel exchange is not ruled out. The reference software does not block Event Manager while it
   scans. When it cannot connect because of WIA, it asks permission, stops the WIA service
   (`sc.exe stop stisvc`, elevated) and restarts itself, and it never starts the service
@@ -279,12 +279,12 @@ fallback comparison, and decides whether the Software Dust defaults change.
   stage mapped the white point to 1.0. B&W negatives now use the reference software's saved automatics
   for this scanner: targets 0.02 / 0.98, thresholds 0 / 0.02, no automatic midtone (tone
   spec §2.8a); sky 0.935, 0 % clipped. The user approved the B&W result.
-- **Colour negatives: dark mid-tones, clipped sky** (2026-11-21, Portra 400 test; both
+- **Color negatives: dark mid-tones, clipped sky** (2026-11-21, Portra 400 test; both
   programs' raws identical). *Generic profile done:* per-channel fitted range with an
   S-curve (a = 1.4), the reference software's automatics for all negatives, and auto-neutralise using
   the fitted curve (negative spec §5.2b). Concrete wall L* 55 → 75 (the reference software 75), sky
-  clipping 61 % → 0 %, colour within a few a*/b* of the reference software's Portra output. **Still to
-  do:** the user checks a real colour scan; the same automatics for slides, tested on E100
+  clipping 61 % → 0 %, color within a few a*/b* of the reference software's Portra output. **Still to
+  do:** the user checks a real color scan; the same automatics for slides, tested on E100
   (tone Q8). *Named stocks done (user chose "keep the stock's character"):* the importer
   now writes each layer's density span (`SPAN` line; source data re-downloaded to
   `testdata/spectral_film_lut`, commit a15043f), and stock profiles take each channel's
@@ -292,7 +292,7 @@ fallback comparison, and decides whether the Software Dust defaults change.
   green shift gone, neutral wall within 1 a*/b* of the reference software's; about 3 L* light in the
   lower mid-tones on this overexposed frame. Next idea: measure the true film base on the
   rebate between frames (negative Q9). Test files: `Desktop\Colour Test\
-  P400_Test_1_*.tif`; diagnostic: the ignored `gui` test `colour_raw_compare`
+  P400_Test_1_*.tif`; diagnostic: the ignored `gui` test `color_raw_compare`
   (`SCANNERCRAFT_COL_RAW`, `SCANNERCRAFT_COL_OUT`, and `SCANNERCRAFT_FILMDB` pointing at
   `profiles.filmdb`, since tests otherwise load no film database).
 - *Done:* **Second file dropdown shrinks the Name field.** The second format's dropdown
@@ -314,7 +314,7 @@ fallback comparison, and decides whether the Software Dust defaults change.
 
 - *Done (2026-11-21):* second output file, the six Picture Settings controls, the Shadows
   tool removed, a preliminary README. Details below; the specs are file output §5c,
-  colour adjust §3a and pipeline order step 11a.
+  color adjust §3a and pipeline order step 11a.
 - **Second output file.** In Scan Dimensions, a checkbox turns on a second file format;
   a second file-type dropdown appears next to the current one. The scan is not repeated:
   the same processed image is saved in both formats, at the same bit depth (no separate

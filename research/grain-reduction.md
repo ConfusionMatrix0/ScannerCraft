@@ -122,7 +122,7 @@ else:
 - The tone limit keeps changes to pixels at or below D. With the default D = 1, all tones are
   affected. The UI tooltip describes the slider as excluding darker tones as its value rises,
   so the UI may store `1 − slider` (Q3).
-- Alpha is changed along with the colour channels in RGBA [V]. A Rust implementation should
+- Alpha is changed along with the color channels in RGBA [V]. A Rust implementation should
   skip alpha.
 - Processing is row-parallel with no cross-row dependency, so the output is deterministic.
 

@@ -365,7 +365,7 @@ impl App {
                 let (dx, dy) = o.to_display(u, v);
                 to_screen(Pos2::new(dx, dy))
             };
-            // 12 colour rows + 22 columns
+            // 12 color rows + 22 columns
             for r in 0..=12 {
                 let y = fy0 + r as f32 * row_h;
                 painter.line_segment([map(fx0, y), map(fx1, y)], st);
@@ -505,7 +505,7 @@ impl App {
 
         // While Show film base is held, mark every strip (or the picked square) the base was
         // read from (negative §5.4b): a dark pass a pixel wider, then the strips in the
-        // film-base colour, so overlapping strips read as one area with a dark edge.
+        // film-base color, so overlapping strips read as one area with a dark edge.
         if self.base_mark {
             let used = self.settings().neg_base.used.clone();
             let corners = |q: &[f32; 4]| -> Vec<Pos2> {
@@ -1161,9 +1161,9 @@ impl App {
 
     /// The image the Loupe's "before" reading and left swatch come from: the whole
     /// preview after the active frame's tone input (negative inversion for negatives,
-    /// gamma for positives) and before any of the user's tone or colour adjustments.
-    /// The reference software reads its Densitometer's input value from the image straight after the
-    /// inversion and input colour management (ui spec §4.2b). Cached per source and
+    /// gamma for positives) and before any of the user's tone or color adjustments.
+    /// The Densitometer's input value is read from the image straight after the
+    /// inversion and input color management (ui spec §4.2b). Cached per source and
     /// tone-input settings, like the Input Histogram.
     fn densito_before_image(&mut self) -> Option<Arc<Image16>> {
         let src = self.source.as_ref()?;
@@ -1188,7 +1188,7 @@ impl App {
             tone_input: build::tone_input(s, &self.film_db),
             ..Default::default()
         };
-        // [I] our chain has no stage that matches the reference software's input colour management at
+        // [I] our chain has no input color management stage at
         // this point, and dust removal is left out so hovering stays fast
         let img = Arc::new(
             chain
@@ -1241,7 +1241,7 @@ impl App {
     }
 }
 
-/// The dust brush overlay colour (ui spec §5f): green for Clean here, red for Ignore
+/// The dust brush overlay color (ui spec §5f): green for Clean here, red for Ignore
 /// here, at 25 % opacity.
 pub(super) fn brush_tint(mode: crate::state::BrushMode) -> Color32 {
     match mode {

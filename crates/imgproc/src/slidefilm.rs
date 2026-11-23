@@ -1,6 +1,6 @@
-//! Slide film colour from the film's dye spectra (colour adjust spec §3b).
+//! Slide film color from the film's dye spectra (color adjust spec §3b).
 //!
-//! A scanner sees a slide through three broad colour channels; the eye sees the same slide
+//! A scanner sees a slide through three broad color channels; the eye sees the same slide
 //! as a full spectrum. For a film whose three dyes are known, each scanned pixel is turned
 //! back into dye amounts, the light those dyes pass is rebuilt wavelength by wavelength,
 //! and that spectrum is seen through the CIE 1931 observer. The result is linear sRGB
@@ -60,7 +60,7 @@ fn wavelengths() -> [f64; dyes::N] {
     std::array::from_fn(|i| dyes::LAMBDA0 + dyes::LAMBDA_STEP * i as f64)
 }
 
-/// CIE 1931 2° colour matching functions, multi-lobe fit of Wyman, Sloan & Shirley (2013).
+/// CIE 1931 2° color matching functions, multi-lobe fit of Wyman, Sloan & Shirley (2013).
 fn cmf(l: f64) -> [f64; 3] {
     let g = |mu: f64, s1: f64, s2: f64| {
         let s = if l < mu { s1 } else { s2 };
@@ -327,7 +327,7 @@ impl DyeLut {
     }
 
     /// Apply to linear 16-bit RGB (65535 = clear film), mixing `strength` (0..1) of the
-    /// film colour with the input; rounded and clamped to 0..65535. Grey images are
+    /// film color with the input; rounded and clamped to 0..65535. Grey images are
     /// returned unchanged.
     pub fn apply(&self, img: &Image16, strength: f32) -> Image16 {
         use rayon::prelude::*;
@@ -388,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blue_sky_gets_more_colour() {
+    fn a_blue_sky_gets_more_color() {
         let lut = DyeLut::cached(SlideFilm::Kodachrome64, DEFAULT_CHANNEL_FWHM_NM);
         let t = [0.10, 0.18, 0.40];
         let o = lut.lookup(t);

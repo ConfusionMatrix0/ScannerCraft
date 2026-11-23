@@ -812,7 +812,7 @@ mod tiff_dpi {
     }
 }
 
-/// Load a raw colour scan with its infrared (inside the file or "<name>-ir") and long
+/// Load a raw color scan with its infrared (inside the file or "<name>-ir") and long
 /// exposure ("<name>-long"), if present.
 fn load(path: &std::path::Path) -> Result<Source> {
     let (full, mut ir) =
@@ -953,7 +953,7 @@ fn zoom_prescan(
         &mut |r| rep.block(r, 0.0, span, "Zoom Prescan"),
     )?;
     let ir = if do_ir {
-        // Don't overwrite the visible colour preview or status thumb with raw IR strips.
+        // Don't overwrite the visible color preview or status thumb with raw IR strips.
         rep.main = false;
         rep.emit_live = false;
         rep.filter = None;
@@ -1008,7 +1008,7 @@ const ME_GAIN: f64 = 4.0;
 enum ExtraPass {
     /// The infrared plane (IR Dust Removal preview).
     Infrared,
-    /// A colour pass at [`ME_GAIN`] (Exposure Merge preview).
+    /// A color pass at [`ME_GAIN`] (Exposure Merge preview).
     Long,
 }
 
@@ -1192,7 +1192,7 @@ fn export(
                 stop,
                 &mut |r| rep.block(r, base, part, "Scanning Image"),
             )?;
-            // Keep the filtered colour thumbnail in Scanner Status during IR / long passes.
+            // Keep the filtered color thumbnail in Scanner Status during IR / long passes.
             rep.emit_live = false;
             rep.filter = None;
             let ir = if want_ir {

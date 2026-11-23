@@ -12,7 +12,7 @@ Shadow recovery is a **shadow-recovery** filter. Pixels whose grey value is in t
 three treatments:
 - a gamma lift;
 - a small local contrast stretch, using the neighbourhood min/max;
-- optionally, partial desaturation of the lifted colour.
+- optionally, partial desaturation of the lifted color.
 
 The result is blended back into the original with a weight that falls smoothly to zero at
 the top of the shadow range. Midtones and highlights are unchanged.
@@ -66,7 +66,7 @@ c1_i = clamp( c_i + 0.1·((c_i − lo)·k − c_i), 0, 65535 )     # 10 % toward
 f    = L[min(g, 65535)] / g                                  # float32 gain from the grey lift
 c2_i = c1_i · f
 Y2   = 0.299·c2₀ + 0.587·c2₁ + 0.114·c2₂                     # double
-c3_i = clamp( c2_i + (Y2 − c2_i)·(100 − sa)/100, 0, 65535 )  # the saturation slider keeps sa % of colour
+c3_i = clamp( c2_i + (Y2 − c2_i)·(100 − sa)/100, 0, 65535 )  # the saturation slider keeps sa % of color
 out_i = (int)( (c3_i − c_i)·Wt[g] + c_i + 0.5 )
 ```
 
@@ -78,7 +78,7 @@ out_i = (int)( (c3_i − c_i)·Wt[g] + c_i + 0.5 )
 - g = 0 gives a division by zero in the original (f = ∞, so c3 is clamped to 65535 or NaN).
   Wt[0] = 1, so this matters. A re-implementation should define f = 1 when g = 0 (Q2).
 - With sa = 0, the lifted shadows become fully grey before blending; sa = 100 keeps the
-  full colour.
+  full color.
 
 ## 4. Open questions
 

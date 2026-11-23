@@ -1,4 +1,4 @@
-# Spec: colour management (CMS)
+# Spec: color management (CMS)
 
 **Status:** behavioural specification for the implementation.
 
@@ -8,15 +8,15 @@
 
 ## 0. Key finding [V]
 
-The reference software's colour management is a thin layer over **LittleCMS 2**:
+The reference software's color management is a thin layer over **LittleCMS 2**:
 - The profile wrapper and converter classes are built on it.
 - Transforms are created with LittleCMS's standard multi-profile and proofing transform calls,
   using standard LittleCMS pixel-format and flag values.
-- Colour management runs in **three distinct stages** (§4):
+- Color management runs in **three distinct stages** (§4):
   1. **Input → Internal** (pipeline filter),
   2. **Internal → Monitor** (preview rendering only), and
   3. **Internal → Output** (appended dynamically at export time when enabled).
-- **Negative mode (negative conversion) interaction:** when scanning colour negatives, the reference software ignores
+- **Negative mode (negative conversion) interaction:** when scanning color negatives, the reference software ignores
   and disables the scanner's input ICC profile and instead treats negative conversion's output as
   **Adobe RGB (1998)** before converting into the user's `Internal` working space (§4.1).
 
@@ -34,8 +34,8 @@ The original validates these and resets invalid values to the defaults:
 |---|---|---|---|
 | input profile | ICC profile | the configured default input profile; if that is invalid, `StdInputRGB` (or `Adobe1998` in negative mode) | "No valid input profile available, trying to use default RGB profile" |
 | output profile | ICC profile | `StdOutputRGB` (working-space profile) | |
-| target colour mode | enum 0–7 | the output profile's colour mode | `0` = Undefined/Any, `1` = Gray, `2` = Two-channel, `3` = RGB (3-ch), `4` = CMY, `5` = CIELab, `6` = CMYK (4-ch, min-is-white), `7` = RGBA / RGB+extra. Compatible pairs accepted without reset: `3 ↔ 7` and `4 ↔ 6`; `0` accepts anything [V] |
-| output pixel type (`FilterNewPixelType`) | enum 0–9 (10 = invalid) | 4 (RGB16); reset to 4 if > 9 | `0` = RGBA8, `1` = Gray8, `3` = RGBA16/CMYK16, `4` = RGB16, `5` = Gray16, `6` = RGBAf32, `7` = Grayf32. Recomputed during `prepare` from the output profile's colour mode and input bitmap bit depth (8 vs 16) [V] |
+| target color mode | enum 0–7 | the output profile's color mode | `0` = Undefined/Any, `1` = Gray, `2` = Two-channel, `3` = RGB (3-ch), `4` = CMY, `5` = CIELab, `6` = CMYK (4-ch, min-is-white), `7` = RGBA / RGB+extra. Compatible pairs accepted without reset: `3 ↔ 7` and `4 ↔ 6`; `0` accepts anything [V] |
+| output pixel type (`FilterNewPixelType`) | enum 0–9 (10 = invalid) | 4 (RGB16); reset to 4 if > 9 | `0` = RGBA8, `1` = Gray8, `3` = RGBA16/CMYK16, `4` = RGB16, `5` = Gray16, `6` = RGBAf32, `7` = Grayf32. Recomputed during `prepare` from the output profile's color mode and input bitmap bit depth (8 vs 16) [V] |
 | rendering intent | 0–3 | 0 (perceptual) | 0 perceptual, 1 relative colorimetric, 2 saturation, 3 absolute colorimetric; passed through unchanged as the LittleCMS intent |
 | rendering quality | 0–3 | 2 | Selects the LittleCMS precalculation resolution (§2): `2` = high-res (`HIGHRESPRECALC`, `0x0400`); any other value (`0`, `1`, `3`) = low-res (`LOWRESPRECALC`, `0x0800`) [V] |
 | black-point compensation | bool | false | Key `BlackPoint` (also `BlackPointC`). Effective only when `quality == 2` or soft-proofing is active (§2) [V] |
@@ -91,8 +91,8 @@ if BPC enabled and (quality-mode == 2 or soft-proofing):
 - `cmsFLAGS_COPY_ALPHA` is **never set** during transform construction, and the 4-channel
   16-bit matcher (`RGBA16 → RGBA16`) does not copy alpha manually [V].
 - After transforming all scanlines, the bitmap matcher attaches the output profile to the
-  destination bitmap and sets its colour mode to the output profile's colour mode — except that
-  an input bitmap with colour mode `7` (RGBA / RGB+extra) keeps mode `7` when the output
+  destination bitmap and sets its color mode to the output profile's color mode — except that
+  an input bitmap with color mode `7` (RGBA / RGB+extra) keeps mode `7` when the output
   profile is mode `3` (RGB) [V].
 
 **Calls:**
@@ -105,7 +105,7 @@ if BPC enabled and (quality-mode == 2 or soft-proofing):
 
 ### 2.1 Pixel formats [V]
 
-Bitmap types map to LittleCMS format words (standard bit layout: colour space << 16,
+Bitmap types map to LittleCMS format words (standard bit layout: color space << 16,
 float << 22, extra channels << 7, channels << 3, bytes per sample):
 
 | Bitmap type (`FilterNewPixelType`) | Samples | Format |
@@ -118,7 +118,7 @@ float << 22, extra channels << 7, channels << 3, bytes per sample):
 | `6`: RGBA, float32 | 3 + 1 extra, float | RGB, extra 1, float, bytes 4 |
 | `7`: grey, float32 | 1, float | grey, float, bytes 4 |
 
-- Colour space comes from the profile's `EsfColorMode`: `1` = grey (`PT_GRAY`, `0x30000`),
+- Color space comes from the profile's `EsfColorMode`: `1` = grey (`PT_GRAY`, `0x30000`),
   `3`/`7`/default = RGB (`PT_RGB`, `0x40000`), `4` = CMY (`PT_CMY`, `0x50000`), `5` = Lab
   (`PT_Lab`, `0xa0000`), `6` = CMYK (`PT_CMYK | FLAVOR(1)`, `0x62000`).
 - CMYK uses the "min-is-white" flavour with 4 channels and no extra channel.
@@ -141,7 +141,7 @@ Supported bitmap-to-bitmap conversions (from the template instances present) [V]
 On startup, the profile handler scans two directory roots recursively for ICC files:
 1. The application's user profile folder: `<AppData>/<application>/Profiles`
    (Windows: `CSIDL_APPDATA`).
-2. The operating system colour directory (Windows: `MSCMS.DLL::GetColorDirectoryW`, typically
+2. The operating system color directory (Windows: `MSCMS.DLL::GetColorDirectoryW`, typically
    `C:\Windows\System32\spool\drivers\color`).
 
 Discovery rules [V]:
@@ -166,7 +166,7 @@ to short internal keys:
 
 Eight default role slots are populated as profiles are registered, matching each profile's
 description against configured default names (defaulting to `sRGB IEC61966-2.1` for RGB) and
-filtering by compatible colour mode:
+filtering by compatible color mode:
 - `StdInputRGB` / `StdOutputRGB` (modes `0`, `3`, `7`)
 - `StdInputLab` / `StdOutputLab` (modes `0`, `5`)
 - `StdInputGrey` / `StdOutputGrey` (modes `0`, `1`)
@@ -203,7 +203,7 @@ raw/HDR scan modes.
    **ignored** (and disabled in the CMS UI with the tooltip *"Previously chosen input profile
    is ignored because of negative conversion"*). Instead, the filter looks up **`Adobe1998`**
    (`Adobe RGB (1998)`) from the profile handler as the input profile. Because negative conversion runs
-   *before* the module, negative conversion's built-in film curves produce positive colours calibrated
+   *before* the module, negative conversion's built-in film curves produce positive colors calibrated
    to Adobe RGB (1998), and the module converts from Adobe RGB (1998) to the user's
    selected `Internal` working space (e.g. sRGB).
 3. **Otherwise (Positive, Kodachrome, File):** use the active scan-mode input profile slot
@@ -224,12 +224,12 @@ to the OS monitor profile (fallback `"sRGB"`). Does not affect saved file output
 Appended dynamically at the end of the pipeline when exporting a non-raw RGB image (`mode == 3`,
 not raw/HDR) and `Internal -> Output == LittleCMS` (`1`):
 - Converts from `Internal RGB` to `Output / Printer` (`CMSOutputProfile`).
-- If the output profile's colour mode is CIELab (`5`), the rendering intent is forced to
+- If the output profile's color mode is CIELab (`5`), the rendering intent is forced to
   **Relative Colorimetric (`1`)** [V].
 
 ### 4.4 ICC profile embedding in saved files [V]
 
-When `Embed ICC profile` is enabled, the embedded profile is selected by colour mode, bit
+When `Embed ICC profile` is enabled, the embedded profile is selected by color mode, bit
 depth, raw/HDR flag, film type and active CMS stages:
 
 1. **Bit depth < 8** (1-bit line art): embed nothing.
@@ -251,10 +251,10 @@ depth, raw/HDR flag, film type and active CMS stages:
    - Else if the active **Input profile** is valid: embed **Input profile** (data was not
      converted to Internal, so it remains in scanner space).
    - Else: embed **Internal RGB** profile if valid.
-5. **Any other colour mode:** embed nothing.
+5. **Any other color mode:** embed nothing.
 
 **Ours:** rule 3 is followed with our own profile as the input profile.
-A positive colour RAW file embeds linear sRGB (gamma 1.0); a negative embeds nothing (file
+A positive color RAW file embeds linear sRGB (gamma 1.0); a negative embeds nothing (file
 output spec §5d).
 
 ## 5. Open questions
@@ -262,7 +262,7 @@ output spec §5d).
 - ~~**Q1.** How the 0–3 "rendering quality" setting maps to the internal precalculation
   mode.~~ **Resolved [V]** (§1.1, §2): `2` → `HIGHRESPRECALC` (`0x0400`) with BPC permitted;
   `0`, `1` and `3` → `LOWRESPRECALC` (`0x0800`) with BPC suppressed unless soft-proofing.
-- ~~**Q2.** The colour-mode enum values.~~ **Resolved [V]** (§1.1, §2.1): `0` = Undefined/Any,
+- ~~**Q2.** The color-mode enum values.~~ **Resolved [V]** (§1.1, §2.1): `0` = Undefined/Any,
   `1` = Gray, `2` = Two-channel, `3` = RGB (3-ch), `4` = CMY, `5` = CIELab, `6` = CMYK
   (4-ch min-is-white), `7` = RGBA / RGB+extra.
 - ~~**Q3.** The meaning of the 0–9 setting (default 4).~~ **Resolved [V]** (§1.1, §2.1):

@@ -1,16 +1,16 @@
-//! Saturation and selective colour correction (`research/color-adjust.md`,
-//! "colour spec" §1–§2).
+//! Saturation and selective color correction (`research/color-adjust.md`,
+//! "color spec" §1–§2).
 
 use rayon::prelude::*;
 
 use crate::Image16;
 use crate::local::LUMA;
 
-/// Saturation (colour spec §1.1–§1.2): 0..4, 1 = unchanged, 0 = grey.
+/// Saturation (color spec §1.1–§1.2): 0..4, 1 = unchanged, 0 = grey.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Saturation {
     pub amount: f64,
-    /// Boost already-saturated colours less (only when `amount > 1`).
+    /// Boost already-saturated colors less (only when `amount > 1`).
     pub protect: bool,
 }
 
@@ -55,13 +55,13 @@ impl Saturation {
     }
 }
 
-/// Selective colour correction (colour spec §2): ink corrections in CMY space for six or
-/// twelve source colours. Matrix values are percentages −200..200.
+/// Selective color correction (color spec §2): ink corrections in CMY space for six or
+/// twelve source colors. Matrix values are percentages −200..200.
 ///
 /// Rows: 0 red (adds to M and Y), 1 green (C, Y), 2 blue (C, M), 3 cyan (C),
 /// 4 magenta (M), 5 yellow (Y).
-/// Six-colour columns: red, yellow, green, cyan, blue, magenta.
-/// Twelve-colour columns: hue sectors 0..11.
+/// Six-color columns: red, yellow, green, cyan, blue, magenta.
+/// Twelve-color columns: hue sectors 0..11.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectiveColor {
     Six([[i16; 6]; 6]),
@@ -78,7 +78,7 @@ const ROW_INKS: [[bool; 3]; 6] = [
     [false, false, true],
 ];
 
-/// 16-bit noise threshold of twelve-colour mode (colour spec §2.3 step 4).
+/// 16-bit noise threshold of twelve-color mode (color spec §2.3 step 4).
 const T12: i64 = 0x0F00;
 
 fn add_row(ink: &mut [i64; 3], row: usize, d: i64) {
@@ -149,7 +149,7 @@ fn six(cmy: &[i64; 3], m: &[[i16; 6]; 6], ink: &mut [i64; 3]) {
     }
 }
 
-/// Hue of a CMY triple on 0..6 (colour spec §2.3 step 1).
+/// Hue of a CMY triple on 0..6 (color spec §2.3 step 1).
 fn hue(cmy: &[i64; 3]) -> f64 {
     let [c, m, y] = cmy.map(|v| v as f64);
     let mut mx = if c < m { 1 } else { 0 };
@@ -176,7 +176,7 @@ fn hue(cmy: &[i64; 3]) -> f64 {
     }
 }
 
-/// Amount of sector `i` (colour spec §2.3 step 3).
+/// Amount of sector `i` (color spec §2.3 step 3).
 fn sector_amount(i: usize, c: i64, m: i64, y: i64) -> i64 {
     match i {
         0 => {
@@ -255,19 +255,19 @@ fn twelve(cmy: &[i64; 3], m: &[[i16; 12]; 6], ink: &mut [i64; 3]) {
     }
 }
 
-/// Colour-to-grey (B&W channel mixer), colour spec §3 (SC2G) plus optional toning.
+/// Color-to-grey (B&W channel mixer), color spec §3 (SC2G) plus optional toning.
 ///
-/// Per the spec: when any per-colour value is non-zero, a 6-colour Selective Colour matrix
+/// Per the spec: when any per-color value is non-zero, a 6-color Selective Color matrix
 /// whose every row of column `i` is `L_i` runs on the RGB image (§2.2, exact integer CMY
-/// arithmetic), so a pixel's amount `a_i` of colour `i` adds `3·a_i·L_i/100` to C, M and Y.
+/// arithmetic), so a pixel's amount `a_i` of color `i` adds `3·a_i·L_i/100` to C, M and Y.
 /// Grey is then `(int)(wR·R + wG·G + wB·B)` in `f32`, **truncated**, clamped to `0..=65535`.
 ///
 /// The result is returned as 3-channel RGB with equal channels so downstream stages work
 /// unchanged. Toning (`tint_*`) is our addition and runs after the spec's grey conversion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColorToGray {
-    /// Per-colour lightness in the UI's sense, `[R, Y, G, C, B, M]` in `-100.0..=100.0`:
-    /// positive brightens that colour. The spec's internal value darkens for positive
+    /// Per-color lightness in the UI's sense, `[R, Y, G, C, B, M]` in `-100.0..=100.0`:
+    /// positive brightens that color. The spec's internal value darkens for positive
     /// numbers, so `L_i = -weights[i]` [I: the UI's sign is our choice, §3].
     pub weights: [f32; 6],
     /// Grey weights `(wR, wG, wB)`; reset to Rec. 601 unless they sum to 1 within 1e-5
@@ -293,7 +293,7 @@ impl Default for ColorToGray {
 }
 
 impl ColorToGray {
-    /// The 6-colour matrix of §3 step 2: every row of column `i` is `L_i`.
+    /// The 6-color matrix of §3 step 2: every row of column `i` is `L_i`.
     fn matrix(&self) -> [[i16; 6]; 6] {
         let l: [i16; 6] = self
             .weights
@@ -315,7 +315,7 @@ impl ColorToGray {
         if img.channels() < 3 {
             return img.clone();
         }
-        // §3 step 2: per-colour lightness through the 6-colour SCC renderer
+        // §3 step 2: per-color lightness through the 6-color SCC renderer
         let mixed = SelectiveColor::Six(self.matrix()).apply(img, None);
         let [wr, wg, wb] = self.grey_weights();
 
@@ -434,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn six_colour_more_cyan_in_reds() {
+    fn six_color_more_cyan_in_reds() {
         // red pixel: C low, M and Y high → red amount > 0
         let im = Image16::from_vec(1, 1, 3, vec![60000, 10000, 10000]).unwrap();
         let mut m = [[0i16; 6]; 6];
@@ -463,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn twelve_colour_hue_sectors() {
+    fn twelve_color_hue_sectors() {
         // pure CMY primaries land in predictable sectors
         assert_eq!(hue(&[0, 0, 0]), 0.0);
         let red = [0i64, 50000, 50000]; // R high → C low

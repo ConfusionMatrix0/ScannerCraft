@@ -1,6 +1,6 @@
 [package]
 name = "colormgmt"
-description = "Colour management over LittleCMS 2 (spec: research/color-management.md)"
+description = "Color management over LittleCMS 2 (spec: research/color-management.md)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

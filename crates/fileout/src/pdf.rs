@@ -4,7 +4,7 @@
 //! Our own minimal writer (PDF 1.5, which allows 16 bits per component):
 //! - one page per image, sized to the image at its resolution (1 px = 72/dpi pt);
 //! - the image as a Flate-compressed XObject, samples big-endian, rows top to bottom;
-//! - colour space `/ICCBased` when an ICC profile is given, else `/DeviceRGB` or
+//! - color space `/ICCBased` when an ICC profile is given, else `/DeviceRGB` or
 //!   `/DeviceGray`;
 //! - 8-bit output uses the 24-bit reduction `trunc(v·255/65535)` (§1.1).
 
@@ -51,7 +51,7 @@ pub fn encode_pdf(
             return Err(Error::Unsupported("empty image"));
         }
     }
-    // An ICC profile describes one colour space, so it is used only when every page has
+    // An ICC profile describes one color space, so it is used only when every page has
     // the matching channel count.
     let channels = pages[0].image.channels();
     let icc = icc.filter(|_| pages.iter().all(|p| p.image.channels() == channels));

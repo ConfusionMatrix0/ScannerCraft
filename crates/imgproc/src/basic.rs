@@ -10,7 +10,7 @@
 //! Per pixel, in this order:
 //! 1. **Exposure** `e` (EV, −5..+5): linear light × 2^e, per channel.
 //! 2. **Highlights** `h` and **Shadows** `s` (−100..+100): a *local* gain in linear light,
-//!    the same for R, G and B so colour is kept. The weight comes from the neighbourhood
+//!    the same for R, G and B so color is kept. The weight comes from the neighbourhood
 //!    brightness L = 0.6 · blur(Y) + 0.4 · Y, where Y is the encoded luma (Rec. 709
 //!    weights) and blur is a three-pass box blur with radius 2 % of the shorter image side
 //!    (at least 2 px), so a preview and a full-size scan behave alike:
@@ -234,8 +234,8 @@ mod tests {
     }
 
     #[test]
-    fn shadows_lift_dark_areas_more_than_bright_and_keep_colour() {
-        // left half dark, right half bright, coloured
+    fn shadows_lift_dark_areas_more_than_bright_and_keep_color() {
+        // left half dark, right half bright, colored
         let (w, h) = (80u32, 20u32);
         let mut d = Vec::new();
         for _y in 0..h {
@@ -266,7 +266,7 @@ mod tests {
             "bright almost unchanged {}",
             lift(b0, b1)
         );
-        // colour kept: the R/B ratio in linear light is unchanged
+        // color kept: the R/B ratio in linear light is unchanged
         let lin = |v: u16| (f32::from(v) / 65535.0).powf(2.2);
         let ratio = |p: [u16; 3]| lin(p[0]) / lin(p[2]);
         assert!((ratio(d1) / ratio(d0) - 1.0).abs() < 0.02);

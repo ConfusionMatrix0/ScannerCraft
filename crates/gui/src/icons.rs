@@ -65,7 +65,7 @@ pub enum Icon {
     FilmBaseAuto,
 }
 
-/// The film-base accent in the base icons (an orange-mask colour; any base colour works).
+/// The film-base accent in the base icons (an orange-mask color; any base color works).
 pub const FILM_BASE_TONE: Color32 = Color32::from_rgb(214, 128, 66);
 
 /// Paint `icon` centred in `r` (a square works best).
@@ -407,7 +407,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             line(&[(9.2, 8.2), (13.8, 8.2)]);
         }
         Icon::ColorToGray => {
-            // Split circle: warm colour half -> monochrome grey half.
+            // Split circle: warm color half -> monochrome grey half.
             p.circle_stroke(at(12.0, 12.0), 8.0 * k, st);
             line(&[(12.0, 4.0), (12.0, 20.0)]);
             p.circle_filled(at(8.5, 12.0), 2.5 * k, Color32::from_rgb(230, 120, 70));

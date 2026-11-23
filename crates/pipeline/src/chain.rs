@@ -2,11 +2,11 @@
 //! "order spec" §1, §1.2):
 //!
 //! tone input (negative inversion, or gamma for positives) → infrared dust removal →
-//! software dust removal → input colour management → colour-to-grey → gradation (with
+//! software dust removal → input color management → color-to-grey → gradation (with
 //! the automatics) → gamma correction → basic tone (our addition: exposure, contrast,
-//! highlights, shadows, whites, blacks) → shadow recovery → saturation → selective colour
+//! highlights, shadows, whites, blacks) → shadow recovery → saturation → selective color
 //! (up to 4 layers) → sharpening → classic grain reduction → clone tool (spot retouch) →
-//! output colour management.
+//! output color management.
 //!
 //! Run-time stages around the chain (order spec §1.1): scaling to the wanted pixel size
 //! first, then final scaling to a fixed output size and rotation last. Both scalings use
@@ -42,7 +42,7 @@ use log::info;
 pub enum ChainError {
     #[error("dust removal: {0}")]
     Dust(#[from] dust::Error),
-    #[error("colour management: {0}")]
+    #[error("color management: {0}")]
     Cms(#[from] colormgmt::Error),
     #[error("{0}")]
     Input(&'static str),
@@ -51,7 +51,7 @@ pub enum ChainError {
 /// The tone stage that turns raw scanner data into an encoded image (order spec step 3).
 #[derive(Debug, Clone)]
 pub enum ToneInput {
-    /// Colour-negative inversion with orange-mask removal.
+    /// Color-negative inversion with orange-mask removal.
     Negative {
         settings: negative::Settings,
         profile: Box<negative::Profile>,
@@ -74,8 +74,8 @@ pub struct Chain {
     /// Merge a long-exposure pass into the scan (needs the long pass).
     pub multi_exposure: Option<MultiExposure>,
     pub tone_input: ToneInput,
-    /// Slide film colour from the film's dye spectra, on the linear raw data just before
-    /// the tone input (colour adjust spec §3b). Scanner greys stay grey.
+    /// Slide film color from the film's dye spectra, on the linear raw data just before
+    /// the tone input (color adjust spec §3b). Scanner greys stay grey.
     pub film_color: Option<FilmColor>,
     /// Needs the infrared plane.
     pub dust: Option<dust::Settings>,
@@ -104,7 +104,7 @@ pub struct Chain {
     pub selective: Vec<(SelectiveColor, Option<Vec<u8>>)>,
     /// Up to four layers with parametric normalised region masks `(shape, [x0,y0,x1,y1], invert)`.
     pub selective_regions: Vec<(SelectiveColor, Option<RegionMaskSpec>)>,
-    /// Colour-to-grey B&W channel mixer (step 8a: after input colour management, before
+    /// Color-to-grey B&W channel mixer (step 8a: after input color management, before
     /// gradation; order spec §1).
     pub color_to_gray: Option<ColorToGray>,
     pub sharpen: Option<Sharpen>,
@@ -121,11 +121,11 @@ pub struct Chain {
 /// Interpolation used by the run-time scaling stages (order spec §1.1: mode 4).
 pub const RUNTIME_KERNEL: Kernel = Kernel::Lanczos3;
 
-/// Slide film colour (colour adjust spec §3b).
+/// Slide film color (color adjust spec §3b).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FilmColor {
     pub film: imgproc::slidefilm::SlideFilm,
-    /// Mix of film colour and input, 0..1.
+    /// Mix of film color and input, 0..1.
     pub strength: f32,
     /// Width of the modelled scanner channels in nm.
     pub channel_fwhm_nm: f64,
@@ -283,18 +283,18 @@ impl Chain {
             None => raw,
         };
 
-        // the scan before the colour stage: dust removal aligns and fits on it
+        // the scan before the color stage: dust removal aligns and fits on it
         let scan_raw = raw;
 
-        // step 2b (ours): slide film colour on linear data (colour adjust spec §3b)
-        let film_coloured;
+        // step 2b (ours): slide film color on linear data (color adjust spec §3b)
+        let film_colored;
         let raw = match &self.film_color {
             Some(fc) => {
-                film_coloured = timed(&mut rep, "film colour", || {
+                film_colored = timed(&mut rep, "film color", || {
                     imgproc::slidefilm::DyeLut::cached(fc.film, fc.channel_fwhm_nm)
                         .apply(raw, fc.strength)
                 });
-                &film_coloured
+                &film_colored
             }
             None => raw,
         };
@@ -402,15 +402,15 @@ impl Chain {
             img = c.image;
         }
 
-        // step 6: input colour management
+        // step 6: input color management
         if let Some(cms) = &self.cms_in {
-            img = timed(&mut rep, "input colour management", || cms.apply(&img))?;
+            img = timed(&mut rep, "input color management", || cms.apply(&img))?;
         }
 
-        // step 8a: colour-to-grey, before gradation (order spec §1, [V] canonical order),
+        // step 8a: color-to-grey, before gradation (order spec §1, [V] canonical order),
         // so the gradation and the automatics work on the grey image
         if let Some(c2g) = &self.color_to_gray {
-            img = timed(&mut rep, "colour to grey", || c2g.apply(&img));
+            img = timed(&mut rep, "color to grey", || c2g.apply(&img));
         }
 
         // step 9: gradation, with the automatics folded in first
@@ -447,7 +447,7 @@ impl Chain {
             img = timed(&mut rep, "saturation", || s.apply(&img));
         }
         for (layer, mask) in self.selective.iter().take(4) {
-            img = timed(&mut rep, "selective colour", || {
+            img = timed(&mut rep, "selective color", || {
                 layer.apply(&img, mask.as_deref())
             });
         }
@@ -455,7 +455,7 @@ impl Chain {
             let mask = region.map(|(shape, rect, invert)| {
                 rasterize_mask(img.width(), img.height(), shape, rect, invert)
             });
-            img = timed(&mut rep, "selective colour", || {
+            img = timed(&mut rep, "selective color", || {
                 layer.apply(&img, mask.as_deref())
             });
         }
@@ -471,9 +471,9 @@ impl Chain {
             });
         }
 
-        // step 16: output colour management
+        // step 16: output color management
         if let Some(cms) = &self.cms_out {
-            img = timed(&mut rep, "output colour management", || cms.apply(&img))?;
+            img = timed(&mut rep, "output color management", || cms.apply(&img))?;
         }
 
         // final scaling and rotation, last
@@ -560,12 +560,12 @@ mod tests {
         };
         let (_, rep) = chain.run(&im, None).unwrap();
         let names: Vec<_> = rep.stages.iter().map(|s| s.0).collect();
-        // colour-to-grey is step 8a, before gradation (order spec §1)
+        // color-to-grey is step 8a, before gradation (order spec §1)
         assert_eq!(
             names,
             [
                 "gamma",
-                "colour to grey",
+                "color to grey",
                 "gradation",
                 "saturation",
                 "sharpening"

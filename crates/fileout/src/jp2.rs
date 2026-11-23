@@ -12,8 +12,8 @@
 //!   - By quality `q` (5–100): a PSNR target of `20 + 0.3·q` dB, so 100 → 50 dB.
 //!     [I: this quality-to-codec mapping is our own.]
 //! - 8-bit output uses the 24-bit reduction `trunc(v·255/65535)` (§1.1).
-//! - RGB data uses the codec's colour transform (RCT/ICT), as OpenJPEG's own tools do.
-//! - An ICC profile, if given, is embedded in the JP2 colour box.
+//! - RGB data uses the codec's color transform (RCT/ICT), as OpenJPEG's own tools do.
+//! - An ICC profile, if given, is embedded in the JP2 color box.
 
 use std::path::Path;
 

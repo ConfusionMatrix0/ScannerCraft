@@ -1,6 +1,6 @@
 //! `scannercraft-cli`: command-line front end.
 //!
-//! List the scanner, show its identity, scan colour (+ infrared) to 16-bit TIFF, and
+//! List the scanner, show its identity, scan color (+ infrared) to 16-bit TIFF, and
 //! remove dust from a scan using its infrared plane, invert negatives, and run the whole
 //! filter chain.
 
@@ -34,12 +34,12 @@ enum Cmd {
     Info,
     /// Make one scan pass and save it as a 16-bit TIFF.
     Scan(ScanArgs),
-    /// Remove dust and scratches from a colour scan using its infrared scan.
+    /// Remove dust and scratches from a color scan using its infrared scan.
     Clean(CleanArgs),
-    /// Turn a raw colour-negative scan into a positive (orange mask removed).
+    /// Turn a raw color-negative scan into a positive (orange mask removed).
     Invert(InvertArgs),
     /// Run the whole filter chain on a raw scan: inversion or gamma, dust removal,
-    /// levels and curves, shadows, saturation, sharpening, grain, colour management.
+    /// levels and curves, shadows, saturation, sharpening, grain, color management.
     Process(process::ProcessArgs),
     /// Find the frames on a raw film prescan and list them (mm from the top-left).
     Frames(FramesArgs),
@@ -95,7 +95,7 @@ struct FramesArgs {
 
 #[derive(clap::Args)]
 struct InvertArgs {
-    /// Output sample depth: 16 (48-bit colour) or 8 (24-bit colour, reduced like the original).
+    /// Output sample depth: 16 (48-bit color) or 8 (24-bit color).
     #[arg(long, default_value_t = 16, value_parser = parse_depth)]
     bits: u8,
     /// Raw negative scan (16-bit RGB TIFF, optionally already cleaned).
@@ -109,7 +109,7 @@ struct InvertArgs {
     /// Ignore this fraction of the frame around the edges when measuring levels.
     #[arg(long, default_value_t = 0.1)]
     margin: f64,
-    /// Balance the colours automatically (grey-world).
+    /// Balance the colors automatically (grey-world).
     #[arg(long)]
     neutralize: bool,
     /// Output gamma.
@@ -141,7 +141,7 @@ pub(crate) enum FilmArg {
     Kodachrome,
 }
 
-/// Slide film colour (colour adjust spec §3b).
+/// Slide film color (color adjust spec §3b).
 #[derive(Clone, Copy, ValueEnum)]
 pub(crate) enum SlideFilmArg {
     None,
@@ -151,12 +151,12 @@ pub(crate) enum SlideFilmArg {
 
 #[derive(clap::Args)]
 struct CleanArgs {
-    /// Output sample depth: 16 (48-bit colour) or 8 (24-bit colour, reduced like the original).
+    /// Output sample depth: 16 (48-bit color) or 8 (24-bit color).
     #[arg(long, default_value_t = 16, value_parser = parse_depth)]
     bits: u8,
-    /// Colour scan (16-bit RGB TIFF, raw — before inversion).
+    /// Color scan (16-bit RGB TIFF, raw — before inversion).
     rgb: PathBuf,
-    /// Infrared scan of the same area (default: the colour file name with "-ir").
+    /// Infrared scan of the same area (default: the color file name with "-ir").
     #[arg(long)]
     ir: Option<PathBuf>,
     /// Output file.
@@ -205,7 +205,7 @@ enum SourceArg {
 
 #[derive(clap::Args)]
 struct ScanArgs {
-    /// Output sample depth: 16 (48-bit colour) or 8 (24-bit colour, reduced like the original).
+    /// Output sample depth: 16 (48-bit color) or 8 (24-bit color).
     #[arg(long, default_value_t = 16, value_parser = parse_depth)]
     bits: u8,
     #[arg(long, value_enum, default_value_t = SourceArg::Film)]
@@ -234,15 +234,15 @@ struct ScanArgs {
     /// Also save the bytes exactly as received from the scanner (diagnostics).
     #[arg(long)]
     raw: Option<PathBuf>,
-    /// After the colour pass, make an infrared pass of the same area (film area 1 only)
+    /// After the color pass, make an infrared pass of the same area (film area 1 only)
     /// and save it as a 16-bit greyscale TIFF next to the output, with "-ir" added.
     #[arg(long)]
     infrared: bool,
-    /// With --infrared: save colour and infrared in one multi-page TIFF instead of a
+    /// With --infrared: save color and infrared in one multi-page TIFF instead of a
     /// separate "_ir" file.
     #[arg(long, requires = "infrared")]
     raw_ir: bool,
-    /// Also make a long-exposure colour pass with this gain (e.g. 4) for multi-exposure,
+    /// Also make a long-exposure color pass with this gain (e.g. 4) for multi-exposure,
     /// saved next to the output with "-long" added.
     #[arg(long)]
     multi_exposure: Option<f64>,
@@ -340,9 +340,9 @@ fn scan(a: ScanArgs) -> Result<()> {
     );
 
     let mut session = open()?;
-    let colour = run_pass(&mut session, &settings, a.raw.as_deref())?;
+    let color = run_pass(&mut session, &settings, a.raw.as_deref())?;
     if !a.raw_ir {
-        fileout::save_tiff(&a.out, &colour, settings.x_dpi, out_depth(a.bits))?;
+        fileout::save_tiff(&a.out, &color, settings.x_dpi, out_depth(a.bits))?;
         println!("saved {}", a.out.display());
     }
 
@@ -375,8 +375,8 @@ fn scan(a: ScanArgs) -> Result<()> {
                 infrared: Some(&infrared),
                 ..fileout::TiffOptions::new(settings.x_dpi)
             };
-            fileout::save(&a.out, &colour, &opts)?;
-            println!("saved {} (colour + infrared)", a.out.display());
+            fileout::save(&a.out, &color, &opts)?;
+            println!("saved {} (color + infrared)", a.out.display());
         } else {
             let out = with_suffix(&a.out, "-ir");
             fileout::save_tiff16(&out, &infrared, settings.x_dpi)?;

@@ -137,8 +137,8 @@ pub fn negative_profile(db: &FilmProfileDb, s: &FrameSettings) -> Profile {
 
 /// The profile the inversion uses: the generic B&W profile is fitted to the frame's measured
 /// density range (densest ÷ film-base level), so a thin negative is not stretched as if it
-/// spanned 1.9 D (negative spec §5.2a). Colour and named-stock profiles are used as stored
-/// [I: colour to follow after more tests].
+/// spanned 1.9 D (negative spec §5.2a). Color and named-stock profiles are used as stored
+/// [I: color to follow after more tests].
 fn inversion_profile(db: &FilmProfileDb, s: &FrameSettings) -> Profile {
     let profile = negative_profile(db, s);
     match &s.neg_levels {
@@ -284,7 +284,7 @@ fn frame_automatics(s: &FrameSettings) -> AutoOptions {
 }
 
 /// The frame's processing chain, without the final orientation (see [`rotation`]).
-/// Slide film colour for Positive frames (colour adjust spec §3b).
+/// Slide film color for Positive frames (color adjust spec §3b).
 pub fn film_color(s: &FrameSettings) -> Option<pipeline::chain::FilmColor> {
     use crate::state::SlideFilm;
     use imgproc::slidefilm::SlideFilm as Film;
@@ -505,7 +505,7 @@ pub fn output_profile() -> Option<Vec<u8>> {
     ProfileSource::Srgb.icc_bytes().ok()
 }
 
-/// The profile embedded in a colour RAW file (CMS spec §4.4 rule 3, file output spec §5d).
+/// The profile embedded in a color RAW file (CMS spec §4.4 rule 3, file output spec §5d).
 /// Raw scanner RGB is linear, so a positive RAW file carries a linear-light profile and
 /// viewers show it at its true brightness; without one they read the linear values as
 /// sRGB and the scan looks far too dark. The profile
@@ -537,7 +537,7 @@ pub fn raw_display_cms(s: &FrameSettings) -> Option<CmsSettings> {
     })
 }
 
-/// Colour-to-grey mixer settings when the tool is on (order spec step 8a).
+/// Color-to-grey mixer settings when the tool is on (order spec step 8a).
 fn color_to_gray(s: &FrameSettings) -> Option<ColorToGray> {
     s.active(Tool::ColorToGray).then_some(ColorToGray {
         weights: s.c2g_weights,
@@ -565,11 +565,11 @@ pub fn cms_in(s: &FrameSettings, db: &FilmProfileDb) -> Option<CmsSettings> {
 }
 
 /// Evaluate a single raw scanner RGB pixel through the pre-gradation stages (tone input,
-/// negative input CMS and colour-to-grey) so Shadow, Highlight, and Neutral pipettes
+/// negative input CMS and color-to-grey) so Shadow, Highlight, and Neutral pipettes
 /// sample in the exact `0..1` input space seen by Histogram and Gradation.
 pub fn pre_gradation_rgb(raw: [u16; 3], s: &FrameSettings, db: &FilmProfileDb) -> [f32; 3] {
     // The stages before gradation, decided exactly as in [`chain`]: tone input, input
-    // colour management and colour-to-grey (order spec steps 3, 6 and 8a).
+    // color management and color-to-grey (order spec steps 3, 6 and 8a).
     let c = Chain {
         film_color: film_color(s),
         tone_input: tone_input(s, db),
@@ -618,12 +618,12 @@ mod tests {
 
     /// Diagnostic on a real raw negative (not run by default):
     /// `SCANNERCRAFT_BW_RAW=<16-bit grey raw TIFF> cargo test -p gui bw_raw -- --ignored --nocapture`
-    /// Colour-negative diagnostic: run the app's chain on a raw 48-bit scan with the generic
+    /// Color-negative diagnostic: run the app's chain on a raw 48-bit scan with the generic
     /// and the Kodak Portra 400 profiles and save 8-bit TIFFs for comparison
     /// (`SCANNERCRAFT_COL_RAW`, `SCANNERCRAFT_COL_OUT`).
     #[test]
     #[ignore]
-    fn colour_raw_compare() {
+    fn color_raw_compare() {
         let (Ok(path), Ok(dir)) = (
             std::env::var("SCANNERCRAFT_COL_RAW"),
             std::env::var("SCANNERCRAFT_COL_OUT"),

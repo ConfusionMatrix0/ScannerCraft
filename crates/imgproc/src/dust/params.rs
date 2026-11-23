@@ -3,9 +3,9 @@
 /// The kind of film being cleaned. Changes several thresholds (§3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilmMode {
-    /// Colour slide (positive).
+    /// Color slide (positive).
     Slide,
-    /// Colour negative.
+    /// Color negative.
     #[default]
     Negative,
     /// Kodachrome (dyes absorb IR). The IR regression of §2 is not implemented (spec Q2),

@@ -16,7 +16,7 @@ const OUTPUT_PPI: &[u32] = &[
 /// Densitometer units: label and pixels → unit factor given the resolution.
 pub(super) const UNITS: &[&str] = &["inch", "mm", "cm", "pixel"];
 
-pub(super) const CHANNEL_COLOURS: [Color32; 4] = [
+pub(super) const CHANNEL_COLORS: [Color32; 4] = [
     Color32::from_gray(150),
     Color32::from_rgb(220, 50, 50),
     Color32::from_rgb(50, 190, 60),
@@ -164,7 +164,7 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 /// When `All` (`0`) is selected, all four buttons highlight in blue (TC-08, screenshot 15).
 fn channel_buttons(ui: &mut egui::Ui, sel: &mut usize) {
     ui.horizontal(|ui| {
-        for (i, c) in CHANNEL_COLOURS.iter().enumerate() {
+        for (i, c) in CHANNEL_COLORS.iter().enumerate() {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::click());
             ui.painter()
                 .rect_filled(rect.shrink(3.0), CornerRadius::same(2), *c);
@@ -374,7 +374,7 @@ impl App {
     }
 
     pub(super) fn left_column(&mut self, ui: &mut egui::Ui) {
-        // four drop-down buttons: Holder, image type, colour depth, Frame
+        // four drop-down buttons: Holder, image type, color depth, Frame
         ui.horizontal(|ui| {
             let sp = ui.spacing().item_spacing.x;
             let w = ((ui.available_width() - 3.0 * sp) / 4.0).max(52.0);
@@ -1249,7 +1249,7 @@ impl App {
         self.zoom_to_active_frame();
     }
 
-    /// Slide film colour from the film's dye spectra (colour adjust spec §3b).
+    /// Slide film color from the film's dye spectra (color adjust spec §3b).
     fn slide_film_panel(&mut self, ui: &mut egui::Ui) {
         use crate::state::SlideFilm;
         self.edit_settings(|s| {
@@ -1282,8 +1282,8 @@ impl App {
         let db = self.film_db.clone();
         self.edit_settings(|s| {
             let src = build::SCANNER_SOURCE;
-            // Filter film profiles by B&W vs Colour based on the selected bit depth:
-            // 16-bit / 8-bit greyscale depths show B&W profiles only; 64/48/24-bit show colour only.
+            // Filter film profiles by B&W vs Color based on the selected bit depth:
+            // 16-bit / 8-bit greyscale depths show B&W profiles only; 64/48/24-bit show color only.
             let want_mono = s.depth.is_gray();
             let matches_cat = |v: &str, b: &str, t: &str| {
                 db.get(src, v, b, t)
@@ -1947,7 +1947,7 @@ impl App {
                         .map(|i| chans.iter().map(|&c| hist[c][i] as f32).sum::<f32>())
                         .collect();
                     let peak = bins.iter().copied().fold(1.0, f32::max);
-                    let col = CHANNEL_COLOURS[sel].gamma_multiply(0.85);
+                    let col = CHANNEL_COLORS[sel].gamma_multiply(0.85);
                     for (i, v) in bins.iter().enumerate() {
                         let hgt = ((v / peak).sqrt() * self.hist_scale).min(1.0) * rect.height();
                         let x = rect.left() + i as f32 / 256.0 * rect.width();
@@ -2384,7 +2384,7 @@ impl App {
             let neg = self.settings().image_type == ImageType::Negative;
             ui.add_enabled_ui(!neg, |ui| {
                 ui.label("Input Profile:");
-                // the same rule the chain uses: grey output has no colour conversion
+                // the same rule the chain uses: grey output has no color conversion
                 let mut p = if !neg {
                     String::from("Scanner RGB")
                 } else if build::cms_in(self.settings(), &self.film_db).is_some() {
@@ -2571,7 +2571,7 @@ impl App {
                 }
             }
         }
-        let _ = writeln!(r, "\nColour management");
+        let _ = writeln!(r, "\nColor management");
         let _ = writeln!(r, "  Input: scanner RGB → working: linear → output: sRGB");
         let _ = writeln!(r, "  Embed profile: {}", on(self.output.embed_profile));
         r

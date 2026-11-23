@@ -104,7 +104,7 @@ pub struct ShadowRecovery {
     pub strength: u8,
     /// Width of the shadow range in % of full scale.
     pub width: u8,
-    /// Colour kept in the lifted shadows, %.
+    /// Color kept in the lifted shadows, %.
     pub saturation: u8,
 }
 

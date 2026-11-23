@@ -1,6 +1,6 @@
 //! Helper images shared by sharpening, classic grain reduction and shadow recovery:
 //! the grey image, the Gaussian blur of it, and the local min/max image
-//! (USM spec §2, grain reduction spec §3, shadow recovery spec §0, colour-adjust spec §1.4).
+//! (USM spec §2, grain reduction spec §3, shadow recovery spec §0, color-adjust spec §1.4).
 //!
 //! Edges: samples outside the image are clamped to the nearest edge
 //! pixel [I].
@@ -9,11 +9,11 @@ use rayon::prelude::*;
 
 use crate::Image16;
 
-/// Rec. 601 weights (colour-adjust spec §1.1).
+/// Rec. 601 weights (color-adjust spec §1.1).
 pub const LUMA: [f32; 3] = [0.299, 0.587, 0.114];
 
 /// Grey image: `(int)(0.299·R + 0.587·G + 0.114·B + 0.5)` in float32, clamped
-/// (colour-adjust spec §1.4). Grey input is copied.
+/// (color-adjust spec §1.4). Grey input is copied.
 pub fn grey(img: &Image16) -> Vec<u16> {
     if img.channels() == 1 {
         return img.data().to_vec();

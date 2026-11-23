@@ -23,12 +23,12 @@ use crate::{FilmArg, SlideFilmArg, out_depth, parse_depth, with_suffix};
 
 #[derive(clap::Args)]
 pub struct ProcessArgs {
-    /// Raw colour scan (16-bit RGB TIFF from `scannercraft-cli scan`).
+    /// Raw color scan (16-bit RGB TIFF from `scannercraft-cli scan`).
     input: PathBuf,
     /// Output file.
     #[arg(short, long, default_value = "processed.tif")]
     out: PathBuf,
-    /// Output sample depth: 16 (48-bit colour) or 8 (24-bit colour).
+    /// Output sample depth: 16 (48-bit color) or 8 (24-bit color).
     #[arg(long, default_value_t = 16, value_parser = parse_depth)]
     bits: u8,
     /// Scan resolution in ppi.
@@ -36,14 +36,14 @@ pub struct ProcessArgs {
     dpi: u32,
     #[arg(long, value_enum, default_value_t = FilmArg::Negative)]
     film: FilmArg,
-    /// Slide film colour from the film's dye spectra (colour adjust spec §3b). Defaults to
+    /// Slide film color from the film's dye spectra (color adjust spec §3b). Defaults to
     /// Kodachrome 64 with `--film kodachrome` and to none otherwise.
     #[arg(long, value_enum)]
     slide_film: Option<SlideFilmArg>,
-    /// Strength of the slide film colour in percent.
+    /// Strength of the slide film color in percent.
     #[arg(long, default_value_t = 100.0)]
     film_strength: f32,
-    /// Width of the modelled scanner colour channels in nm (slide film colour).
+    /// Width of the modelled scanner color channels in nm (slide film color).
     #[arg(long, default_value_t = imgproc::slidefilm::DEFAULT_CHANNEL_FWHM_NM)]
     channel_width: f64,
 
@@ -59,7 +59,7 @@ pub struct ProcessArgs {
     /// Negatives: ignore this fraction of the frame edges when measuring levels.
     #[arg(long, default_value_t = 0.1)]
     margin: f64,
-    /// Negatives: balance the colours automatically (grey-world).
+    /// Negatives: balance the colors automatically (grey-world).
     #[arg(long)]
     neutralize: bool,
     /// Output gamma of the tone input stage.
@@ -108,7 +108,7 @@ pub struct ProcessArgs {
     /// is not moved.
     #[arg(long)]
     auto: bool,
-    /// Automatics: colour-cast removal 0–1 (1 = remove casts fully).
+    /// Automatics: color-cast removal 0–1 (1 = remove casts fully).
     #[arg(long, default_value_t = 1.0)]
     cast: f64,
     /// Brightness −1..1.
@@ -158,7 +158,7 @@ pub struct ProcessArgs {
     #[arg(long)]
     smooth_rotation: bool,
 
-    // --- colour management
+    // --- color management
     /// ICC profile of the scanner data (converted to sRGB as the working space).
     #[arg(long)]
     input_profile: Option<PathBuf>,
@@ -167,7 +167,7 @@ pub struct ProcessArgs {
     output_profile: Option<PathBuf>,
 
     // --- output
-    /// Embed the output colour profile in the file (the output profile if given,
+    /// Embed the output color profile in the file (the output profile if given,
     /// otherwise sRGB).
     #[arg(long)]
     embed_profile: bool,
@@ -346,7 +346,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
         },
         size: None,
     };
-    // slide film colour on the linear data (colour adjust spec §3b)
+    // slide film color on the linear data (color adjust spec §3b)
     let slide_film = match (a.slide_film, a.film) {
         (Some(SlideFilmArg::None), _) => None,
         (Some(SlideFilmArg::Kodachrome64), _) | (None, FilmArg::Kodachrome) => {

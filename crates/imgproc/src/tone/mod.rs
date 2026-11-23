@@ -1,5 +1,5 @@
 //! Tone stages: the Gamma filter and the Gradation filter (levels, curve, brightness,
-//! contrast, midtone, three-zone colour correction, anchors), plus the automatics.
+//! contrast, midtone, three-zone color correction, anchors), plus the automatics.
 //!
 //! Implements `research/tone-gamma.md` ("tone spec" below). Every stage is
 //! baked into per-channel 65 536-entry tables and rendered per pixel (§0).

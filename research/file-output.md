@@ -31,7 +31,7 @@ The TIFF writer is instantiated for six bitmap types:
 
 | Bitmap type | Samples × bits | Typical use |
 |---|---|---|
-| RGB, 16-bit | 3 × 16 | 48-bit colour, HDR raw |
+| RGB, 16-bit | 3 × 16 | 48-bit color, HDR raw |
 | RGBA-shaped, 16-bit | 4 × 16 | 64-bit: CMYK 16-bit |
 | RGBA-shaped, 8-bit | 4 × 8 | CMYK 8-bit [I] |
 | grey, 16-bit | 1 × 16 | 16-bit grey; the IR plane |
@@ -40,7 +40,7 @@ The TIFF writer is instantiated for six bitmap types:
 
 **8-bit RGB is carried in the 4-channel 8-bit type [V].**
 - The 4th byte is filler. When converting from RGB16 it is a copy of the blue sample.
-- The TIFF writer stores the three colour samples [I: the RGBA8 writer path is not established
+- The TIFF writer stores the three color samples [I: the RGBA8 writer path is not established
   byte by byte].
 
 ### 1.1 Output bit depth: 48-bit or 24-bit [V]
@@ -63,13 +63,13 @@ The TIFF writer is instantiated for six bitmap types:
 - **Implementation:** offer both depths. For identical 24-bit output use the
   truncating formula above. Integer equivalent: `(v × 255) / 65535` with integer division,
   which matches the double-precision result for every 16-bit value.
-- **Editions:** The reference software's colour-depth menu varies by edition. That gating is licensing
+- **Editions:** The reference software's color-depth menu varies by edition. That gating is licensing
   and out of scope. The conversion and writers themselves are ordinary code paths.
 
-**Photometric interpretation** comes from the image's colour mode. This also settles the
-colour-mode enum left open in the CMS spec (Q2 there):
+**Photometric interpretation** comes from the image's color mode. This also settles the
+color-mode enum left open in the CMS spec (Q2 there):
 
-| Colour mode | Meaning | TIFF Photometric |
+| Color mode | Meaning | TIFF Photometric |
 |---|---|---|
 | 1 | grey | 1 (min-is-black) |
 | 3, 7 | RGB (two variants) | 2 (RGB) |
@@ -206,8 +206,8 @@ A DNG is written by the same writer with these overrides.
 | DNGVersion (50706) | 1.4.0.0 |
 | DNGBackwardVersion (50707) | 1.0.0.0 |
 | UniqueCameraModel (50708) | an application-supplied model string [I: scanner name] |
-| ColorMatrix1 (50721) | colour images only: the standard XYZ(D65) → linear sRGB matrix, as rationals over 10⁷ (below) |
-| AsShotWhiteXY (50729) | colour images only: 0.3127, 0.3290 (D65) |
+| ColorMatrix1 (50721) | color images only: the standard XYZ(D65) → linear sRGB matrix, as rationals over 10⁷ (below) |
+| AsShotWhiteXY (50729) | color images only: 0.3127, 0.3290 (D65) |
 | MakerNoteSafety (50741) | written; value [I] 0 |
 | NewRawImageDigest (51100) | MD5 (below) |
 
@@ -277,7 +277,7 @@ and then:
   BYTE. libtiff and common readers accept BYTE in place of UNDEFINED.
 - **RAW + IR raw:** the infrared plane is a 16-bit grey directory with NewSubfileType 4 after
   the main image. The reader looks for that bit. Processing an RAW + IR file gave a
-  bit-identical result to processing the same colour and infrared data from separate
+  bit-identical result to processing the same color and infrared data from separate
   files.
 - **BigTIFF:** chosen automatically when the pixel data would pass 0xF0000000 bytes
   (our rule; Q2).
@@ -299,11 +299,11 @@ and then:
 - **JPEG 2000 (§5a):** `fileout::jp2`, over the `openjp2` crate (a Rust port of OpenJPEG,
   BSD-2-Clause) through its safe API. Lossless = reversible 5/3; lossy = irreversible 9/7
   by ratio, by target size (ratio = raw bytes / target), or by quality q as a PSNR target of
-  20 + 0.3·q dB [I: our mapping; the reference software's is not established]. RGB uses the codec's colour
-  transform; ICC profiles go in the JP2 colour box; 1024 × 1024 tiles. Lossless output
+  20 + 0.3·q dB [I: our mapping; the reference software's is not established]. RGB uses the codec's color
+  transform; ICC profiles go in the JP2 color box; 1024 × 1024 tiles. Lossless output
   decodes bit-exact with the C OpenJPEG library at 8 and 16 bits.
 - **PDF (§5a):** `fileout::pdf`, our own writer (PDF 1.5 for 16 bits per component): one
-  page per image sized by its resolution, Flate-compressed samples, `/ICCBased` colour
+  page per image sized by its resolution, Flate-compressed samples, `/ICCBased` color
   space when a profile is given, multi-page capable. Checked with qpdf and rendered by
   poppler.
 - **Not written:** the private tags 35243/35244 and the HiRePP preview.
@@ -322,7 +322,7 @@ processed image is written twice. Rules:
   (default on). The subfolder's name is the one set, or else the format's name (e.g.
   `JPEG`). This applies to Scan and Batch Scan alike;
 - the Job Manager shows both formats, e.g. "(TIFF, JPEG, 48 Bit)".
-## 5d. Colour profile in RAW files (ours, 2026-11-22)
+## 5d. Color profile in RAW files (ours, 2026-11-22)
 
 **Problem [HW, 2026-11-22].** The user scanned an E100 slide as 48 Bit RAW in both
 programs (`E100_Test_1_RAW_SC.tif` / `_RAW_SF.tif`). The ScannerCraft file looked much
@@ -334,11 +334,11 @@ darker, but the pixel data matched the reference software's to within a few leve
 - ScannerCraft embedded none. Viewers then read the linear raw values as sRGB, so mid-tones
   show far too dark.
 
-**Rule (ours).** With "Embed color profile" on, a colour RAW file of a positive (slide,
+**Rule (ours).** With "Embed color profile" on, a color RAW file of a positive (slide,
 reflective) embeds a linear-light RGB profile:
 - sRGB primaries, D65 white, gamma 1.0 (built by LittleCMS);
 - raw scanner RGB is linear (CMS spec §3.4), so viewers then show the true brightness;
-- [I] the scanner's own primaries differ a little, so colours are approximate. An IT8
+- [I] the scanner's own primaries differ a little, so colors are approximate. An IT8
   profile of the scanner would be exact (CMS spec §3.4).
 
 Other cases:

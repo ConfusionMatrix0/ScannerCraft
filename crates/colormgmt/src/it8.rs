@@ -235,7 +235,7 @@ pub fn parse_cgats(text: &str) -> Result<ReferenceData, It8Error> {
 // ---------------------------------------------------------------------------
 
 /// Normalised patch-grid layout for a standard IT8.7/1 or IT8.7/2 target:
-/// - 12 colour rows (`A`..`L`) × 22 columns (`1`..`22`), occupying the upper `12/13.5` of the grid
+/// - 12 color rows (`A`..`L`) × 22 columns (`1`..`22`), occupying the upper `12/13.5` of the grid
 /// - 24-step greyscale strip (`GS0`..`GS23`, or `Dmin`..`Dmax`), occupying the bottom `1.5/13.5`
 ///
 /// `grid_rect` is `[x0, y0, x1, y1]` in normalised `0.0..=1.0` image coordinates.
@@ -259,7 +259,7 @@ pub fn measure_it8_grid(
         ));
     }
 
-    // Standard IT8.7 proportions: 12 colour rows (each height H_row) + 1 greyscale row (1.5 H_row)
+    // Standard IT8.7 proportions: 12 color rows (each height H_row) + 1 greyscale row (1.5 H_row)
     let row_h = gh / 13.5;
     let col_w = gw / 22.0;
     let gs_w = gw / 24.0;
@@ -927,7 +927,7 @@ fn build_icc_v2(
     out[0..4].copy_from_slice(&total_size.to_be_bytes());
     out[8..12].copy_from_slice(&0x0240_0000u32.to_be_bytes()); // ICC v2.4.0
     out[12..16].copy_from_slice(b"scnr"); // Input device class
-    out[16..20].copy_from_slice(b"RGB "); // Data colour space
+    out[16..20].copy_from_slice(b"RGB "); // Data color space
     out[20..24].copy_from_slice(b"XYZ "); // PCS
     out[36..40].copy_from_slice(b"acsp"); // Profile file signature
     // PCS illuminant D50 (s15Fixed16Number)
@@ -1028,7 +1028,7 @@ fn tag_mft2(input_luts: &[[u16; 256]; 3], grid: u8, clut: &[u16]) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Colour-space helpers: D50 XYZ <-> CIELab and CIEDE2000 (ΔE00)
+// 5. Color-space helpers: D50 XYZ <-> CIELab and CIEDE2000 (ΔE00)
 // ---------------------------------------------------------------------------
 
 fn xyz100_to_lab_d50(xyz: [f64; 3]) -> [f64; 3] {
@@ -1064,7 +1064,7 @@ fn lab_d50_to_xyz100(lab: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// CIEDE2000 colour difference (Sharma, Wu, Dalal 2005).
+/// CIEDE2000 color difference (Sharma, Wu, Dalal 2005).
 pub fn ciede2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     let (l1, a1, b1) = (lab1[0], lab1[1], lab1[2]);
     let (l2, a2, b2) = (lab2[0], lab2[1], lab2[2]);
@@ -1138,7 +1138,7 @@ mod tests {
     use super::*;
 
     /// Build a synthetic CGATS reference + matching scanned IT8 target image through a known
-    /// non-linear scanner colour matrix & per-channel tone curve.
+    /// non-linear scanner color matrix & per-channel tone curve.
     fn synthetic_it8() -> (ReferenceData, Image16) {
         // Simple D50 sRGB-like matrix: linear RGB -> XYZ (0..100)
         let to_xyz = |rgb: [f64; 3]| -> [f64; 3] {
@@ -1180,7 +1180,7 @@ mod tests {
             }
         };
 
-        // 12x22 colour patches spanning the gamut
+        // 12x22 color patches spanning the gamut
         for r_idx in 0..12usize {
             let row_ch = (b'A' + r_idx as u8) as char;
             for c_idx in 0..22usize {

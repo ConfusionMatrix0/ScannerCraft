@@ -36,7 +36,7 @@ pub enum Error {
     Encode(String),
 }
 
-/// Output sample depth: 16 bits ("48-bit" colour) or 8 bits ("24-bit" colour).
+/// Output sample depth: 16 bits ("48-bit" color) or 8 bits ("24-bit" color).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputDepth {
     #[default]

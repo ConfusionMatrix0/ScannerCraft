@@ -13,7 +13,7 @@ Two filters reshape tone with per-channel lookup tables (LUTs):
 | Filter | Purpose | Section |
 |---|---|---|
 | **Gamma** (and a GammaCorrection variant) | Pure power-law re-encoding between two gamma values | §1 |
-| **Gradation** | The main tone tool: curve, brightness, contrast, midtone, highlight, shadow, three-zone colour correction, levels (black/white limits and targets), anchor remapping, black/white extreme pinning | §2 |
+| **Gradation** | The main tone tool: curve, brightness, contrast, midtone, highlight, shadow, three-zone color correction, levels (black/white limits and targets), anchor remapping, black/white extreme pinning | §2 |
 
 **Shared conventions [V]:**
 - Table length `N = 2^bits` of the input image: 256 for 8-bit, 65536 for 16-bit. The output
@@ -70,8 +70,8 @@ There are four channel slots (Q1). Validation ranges, with values outside them r
 | black / white limit | 0..1 | input levels |
 | target black / white | 0..1 | output levels |
 | black / white range | 0..1 | tail values outside the levels (Q2) |
-| global colour correction: shadow / mid / highlight | per channel | three-zone bells, scaled by one global strength |
-| colour-cast removal value, automatics type and subtype | — | auto modes (not established, Q3) |
+| global color correction: shadow / mid / highlight | per channel | three-zone bells, scaled by one global strength |
+| color-cast removal value, automatics type and subtype | — | auto modes (not established, Q3) |
 
 When the endpoints of the curve's enable bitmask are switched off, validation switches them back
 on [V].
@@ -88,7 +88,7 @@ when their enable flag is off:
 |---|---|
 | F1 (tone, and also enables the user curve points) | brightness. Contrast is zeroed unless F5 is on. Highlight and shadow are always zeroed. Midtone is zeroed unless F2 or F5 is on |
 | F2 (levels) | limits → (0, 1), targets → (0, 1), ranges → (0, 1) |
-| F3 (colour correction) | the three zone values |
+| F3 (color correction) | the three zone values |
 | F4 (anchors) | all four anchor pairs |
 | F5 | none of its own; it only keeps contrast and midtone alive when F1 is off |
 
@@ -106,7 +106,7 @@ For each kept point, compute a new y from `x = x_k` and the starting `y = y_k`. 
 float32:
 
 ```
-# three-zone colour correction (shadow s, mid m, highlight h; each already × global strength)
+# three-zone color correction (shadow s, mid m, highlight h; each already × global strength)
 w(v) = (|v|·0.75 + 0.5) · v · 0.63
 if s ≈ m ≈ h  (pairwise relative difference ≤ 1e-5, which includes all zero):
     if 0 < x < 1:  y += w(h) · (0.25 − (x − 0.5)²)
@@ -233,11 +233,11 @@ construction above. Established so far:
   |---|---|---|
   | extreme black/white input positions per channel | `ExtremeBlack{Red,Green,Blue,Gray}`, `ExtremeWhite{…}` | extreme pinning, §2.4 |
   | neutral points | `neutralPoints` (list of source and destination values) | anchor pairs, §2.5 [I] |
-  | colour-cast removal degree, as a percentage | `ColorCastRemoval`, `…IsActive`; default from `AutoColorCastRemoval` | scales the neutral-point correction [I] |
+  | color-cast removal degree, as a percentage | `ColorCastRemoval`, `…IsActive`; default from `AutoColorCastRemoval` | scales the neutral-point correction [I] |
   | midtone extension factors | `AutoMidtoneFactorToLight` / `…ToShadow` ("Auto Adjust Brighter/Darker", by midtone curve) | midtone `M` [I] |
   | black/white point offset in percent, plus "clip to black/white within threshold" | options UI | limits `bl`/`wl` and extremes [I] |
 
-- **Automatics types [V]:** none, standard, with colour-cast removal, and scene presets
+- **Automatics types [V]:** none, standard, with color-cast removal, and scene presets
   (Landscape, Portrait, Snow, Evening, Gold, Night, Skin, Technic, Newspaper,
   Highlight/Shadow-cast, strong red cast). **Do not copy these tunings**;
   define our own.
@@ -284,7 +284,7 @@ construction above. Established so far:
        peak and differs by less than 25 from the next lower bin.
     3. Use that bin, scaled back to N bins.
 - **Step 2 — normalise [V]:** b_c = black_c/(N−1) and w_c = white_c/(N−1), in float.
-- **Step 3 — colour-cast coupling [V].** Let k be the cast-removal degree (0…1;
+- **Step 3 — color-cast coupling [V].** Let k be the cast-removal degree (0…1;
   `ColorCastRemoval`/100, stored as a rounded percent). With lo = min_c b_c and
   hi = max_c w_c:
   - b_c ← lo + (b_c − lo)·k
@@ -349,7 +349,7 @@ point) and its deepest shadows sit slightly above black.
 
 **Our use [I]:** every frame uses these values: targets 0.02 / 0.98, thresholds
 0 / 0.02, and midtone factors 0. This covers slides and other positives since 2026-11-22,
-B&W negatives since the K400 test and colour negatives since the Portra 400 test
+B&W negatives since the K400 test and color negatives since the Portra 400 test
 (negative spec §5.2b).
 On the Kentmere 400 test frame (negative spec §5.2a) this changes our output as follows:
 - sky tone 0.956 → 0.935 (the reference software 0.923);
@@ -367,14 +367,14 @@ side-by-side comparison with the reference software on the same E100 frame has n
 
 - Gamma is where linear scanner data gets its encoding gamma. The infrared dust removal linearisation tables
   (Infrared dust removal spec) are the inverse operation.
-- Gradation runs after negative conversion in the colour-negative path. Its tables are composed and applied
+- Gradation runs after negative conversion in the color-negative path. Its tables are composed and applied
   per channel.
 
 ## 3a. Implementation notes (Rust `imgproc::tone`)
 
 - The Gamma table, the Gradation builder (§2.3–§2.5), the renderer (§2.7) and the
   automatics (§2.8 steps 1–5) are implemented as specified.
-- **Feature gating:** our settings use four switches (tone, levels, three-zone colour
+- **Feature gating:** our settings use four switches (tone, levels, three-zone color
   correction, anchors). They zero the same groups as F1–F4 in §2.2. F5 is not modelled.
 - **Automatic midtone sign [I]:** we use the light factor for d ≥ 0 and the shadow factor
   for d < 0, both positive. A bright median then gives a positive (darkening) midtone and a

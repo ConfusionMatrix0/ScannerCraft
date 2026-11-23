@@ -1,10 +1,10 @@
-//! Colour management over LittleCMS 2 (`research/color-management.md`, "CMS spec").
+//! Color management over LittleCMS 2 (`research/color-management.md`, "CMS spec").
 //!
 //! With the same profiles, intent and flags the output matches other LittleCMS programs
 //! up to the library version (CMS spec §0, Q5).
 //!
 //! No vendor profiles are used (CMS spec §3): profiles come from the user (ICC files,
-//! e.g. our own IT8-built scanner profile) or are built here from published colour-space
+//! e.g. our own IT8-built scanner profile) or are built here from published color-space
 //! definitions.
 
 use std::path::Path;
@@ -31,7 +31,7 @@ pub enum ProfileSource {
     Srgb,
     /// Adobe RGB (1998) built from the published specification (D65 white,
     /// primaries R(0.64, 0.33), G(0.21, 0.71), B(0.15, 0.06), gamma 563/256 ≈ 2.19921875).
-    /// Used as the input colour space after negative inversion (CMS spec §4.1).
+    /// Used as the input color space after negative inversion (CMS spec §4.1).
     AdobeRgb1998,
     /// sRGB primaries and D65 white with a linear (gamma 1.0) response.
     LinearSrgb,

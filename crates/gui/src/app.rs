@@ -393,7 +393,7 @@ pub struct App {
     status: String,
     progress: Option<f32>,
     busy: bool,
-    /// The running task is a zoom prescan (colour or infrared); frame jumps wait for it.
+    /// The running task is a zoom prescan (color or infrared); frame jumps wait for it.
     busy_zoom: bool,
     /// True while a Prescan or ZoomPrescan is streaming `Msg::Live` frames to the main
     /// preview canvas; suppresses stale `Msg::Preview` overwrites until the scan finishes.

@@ -1,4 +1,4 @@
-# Spec: colour-negative inversion (negative-conversion-equivalent)
+# Spec: color-negative inversion (negative-conversion-equivalent)
 
 **Status:** behavioural specification for the implementation.
 
@@ -13,7 +13,7 @@
 
 ## 0. Scope and conventions
 
-**What it does:** turns a linear RGB scan of a colour (or B&W) negative into a positive image.
+**What it does:** turns a linear RGB scan of a color (or B&W) negative into a positive image.
 It removes the orange mask and applies a film-specific tone response.
 
 **Input:** linear scanner RGB, 16-bit, normalised here to [0, 1]. The scanner gamma tables are
@@ -22,7 +22,7 @@ linear (see the protocol spec §2 step 7).
 **Output:** positive RGB, 16-bit.
 
 **HDR RAW output [HW, user observation 2026-11-21]:** with a 48-bit (or 16-bit) HDR RAW
-colour depth, the original still shows the negative controls as active and inverts the
+color depth, the original still shows the negative controls as active and inverts the
 preview. The saved RAW file is not inverted, though: it holds the raw negative, like the
 other un-rendered RAW data. Our rule: RAW output skips the negative inversion and the rest
 of the filter chain. Inversion applies only to rendered output.
@@ -64,7 +64,7 @@ and targets as they are.
 
 **Observation [V]:** in a shipped default preset, `OrangeMaskHigh` = (0.357, 0.115, 0.077) and
 `OrangeMaskShad` = (0.019, 0.011, 0.009) for R, G, B, while Black/White stay at their defaults
-(0 and 1). Red > green > blue at the high end is the colour of an orange film base, which fits
+(0 and 1). Red > green > blue at the high end is the color of an orange film base, which fits
 §5.4's description of Shad/High as clipped histogram levels of the raw scan.
 
 ## 2. Basic inversion [V]
@@ -97,7 +97,7 @@ A film profile contains **N tone curves**, N ≥ 1, ordered by exposure or densi
   - Each curve begins with a 16-bit signed integer `num_points`, followed immediately by
     `num_points` × 12-byte records of six 16-bit signed integers:
     `(R_x, R_y, G_x, G_y, B_x, B_y)`.
-  - There is **no colour matrix, 3D LUT, or other cross-channel transform** inside a film
+  - There is **no color matrix, 3D LUT, or other cross-channel transform** inside a film
     profile — only the `N` per-channel 1D RGB curve sets [V].
 - Each curve holds, per channel, an ordered list of integer points (x, y).
 - The **last point gives the scale**: every point is normalised by the last point's x and y.
@@ -140,7 +140,7 @@ a reference only; parity of the editing feel is not required.
 
 ## 4. Film profiles
 
-### 4.1 Catalogue, scanner aliasing, and CMS colour space [V]
+### 4.1 Catalogue, scanner aliasing, and CMS color space [V]
 
 - Profiles are grouped by **source** (scanner family), then vendor, brand and film type.
 - **GT-X980 source mapping and aliasing [V]:**
@@ -272,8 +272,8 @@ For the selected curve (or the two neighbouring curves blended as in §3.2):
 ### 5.2a Generic monochrome curve fitted to the frame (our addition) [I]
 
 Applies only to our generic `Other / Other / <Monochrome>` profile, and only once the frame's
-levels are known. Named film profiles and colour negatives are unchanged (colour is planned
-after a test on a colour stock).
+levels are known. Named film profiles and color negatives are unchanged (color is planned
+after a test on a color stock).
 
 **Curve family.** Our generic profiles are log curves. For a range `R` (the transmission of
 the densest level relative to the film base, 0 < R < 1) and a contrast exponent `k`, curve
@@ -318,7 +318,7 @@ those settings for B&W negatives (tone spec §2.8a), the frame measures sky 0.93
 clipped, and quantiles 0.080 0.174 0.264 0.386 0.916, within 0.02 of the reference software's except
 the deepest 5 %.
 
-### 5.2b Generic colour curve fitted to the frame (our addition) [I]
+### 5.2b Generic color curve fitted to the frame (our addition) [I]
 
 Applies to our generic `Other / Other / <Standard>` profile once the frame's levels are
 known. Named film profiles are unchanged for now (see below).
@@ -367,7 +367,7 @@ Remaining differences:
 - no cream tint in the sky.
 
 The original's generic profile output has a strong magenta cast (mean a* +7.5), so it was
-not used as the colour target.
+not used as the color target.
 
 Named stock profiles are fitted differently (§5.2c).
 
@@ -397,7 +397,7 @@ curve, so the toe correction lifts it too much (see the result below).
 
 **What it keeps.** A layer whose curve is a straight line in density gives exactly the
 generic result of §5.2b (unit test). The stock's character lies in how each layer's toe and
-shoulder bend, which differs per layer. It sets the colour balance through the mid-tones
+shoulder bend, which differs per layer. It sets the color balance through the mid-tones
 while black and white stay neutral.
 
 **Result [HW, 2026-11-21]** on the Portra 400 frame, against the reference software's Portra 400 output
@@ -455,7 +455,7 @@ region has changed.
    - The pixel with the highest mean `t` supplies `OrangeMaskWhite`.
    - [I] The assignment of the four arrays to Shad/High and Black/White is read from the order
      of the update loops.
-4. **Auto-neutralise** (`IsNeutralizeMode`, colour only — skipped for single-channel / B&W
+4. **Auto-neutralise** (`IsNeutralizeMode`, color only — skipped for single-channel / B&W
    negatives [V]):
    1. Build the tables with the new endpoints.
    2. Convert the region to a positive.
@@ -512,9 +512,9 @@ almost bare. Several cases break it:
 - **Frames are estimated separately,** so frames of one roll can drift apart.
 
 The unexposed film outside the picture is bare film, so it gives the true base for any
-stock. That covers orange-masked colour film, clear or lightly tinted bases (B&W, Harman
+stock. That covers orange-masked color film, clear or lightly tinted bases (B&W, Harman
 Phoenix and other weak-mask films) and grey bases alike. Nothing assumes an orange mask.
-[I] A weak-mask film still needs a colour correction for its dye crosstalk; the base only
+[I] A weak-mask film still needs a color correction for its dye crosstalk; the base only
 fixes the black point and the neutral balance.
 
 **Where it is measured.**
@@ -601,10 +601,10 @@ tuned on real scans.
 
 | Where | Control | Behaviour |
 |---|---|---|
-| Status bar under the preview, right end, beside the black and white point buttons | **Show film base** | while held, fills **every strip the base was read from** (or the picked square) in the film-base colour with a dark edge, so it shows on both sides that contributed and, zoomed in, the strips inside the frame edge are in view (like Show black / white point, ui spec §4.2a) |
+| Status bar under the preview, right end, beside the black and white point buttons | **Show film base** | while held, fills **every strip the base was read from** (or the picked square) in the film-base color with a dark edge, so it shows on both sides that contributed and, zoomed in, the strips inside the frame edge are in view (like Show black / white point, ui spec §4.2a) |
 | same | **Pick film base** | a pipette. While it is active the Loupe shows its film-base view (below); a click on the preview reads the bare film around the point the way Auto does (below), from the prescan, for that frame only |
 | same | **Film base: Auto** | discards a picked or copied base and searches again |
-| Negative panel | readout | the base swatch (raw colour), raw R, G, B in percent of full scale, and the source: "Auto (N readings, S sides)" (the number of strips the median was taken from and the sides they lie on), "Picked" or "Not found: using the frame". Amber when Not found |
+| Negative panel | readout | the base swatch (raw color), raw R, G, B in percent of full scale, and the source: "Auto (N readings, S sides)" (the number of strips the median was taken from and the sides they lie on), "Picked" or "Not found: using the frame". Amber when Not found |
 | Preview | active frame outline | **dashed** instead of solid while Auto found no base for the active frame, so a failed search shows without opening the Negative panel |
 
 - **Availability.** The status-bar buttons are greyed out unless the active frame is a
@@ -625,7 +625,7 @@ tuned on real scans.
 **Loupe film-base view (while Pick is active).**
 - **View:** the **raw, uninverted** film around the pointer, magnified and lifted with a
   2.2 gamma so dense film is visible, with the 1 mm sampling square drawn on it.
-- **Readings:** the square's mean raw R, G, B, a swatch of that raw colour, and its flatness
+- **Readings:** the square's mean raw R, G, B, a swatch of that raw color, and its flatness
   (`max s_c` in percent).
 - **Verdict** from the rules in step 5, one line so the Loupe keeps its size: "Bare
   film", "No film", "Uneven" or "Picture or fog". The meaning shows on hover.
@@ -750,11 +750,11 @@ non-decreasing (running max) only when building the inverse, never in the forwar
 ### 5.6 Implementation status and choices (Rust `imgproc::negative`)
 
 **Status [HW].** The table construction (§5.1–§5.3), the spline (§5.5) and auto mode
-(§5.4) are implemented. They were run on a real 600 ppi colour negative from our driver,
+(§5.4) are implemented. They were run on a real 600 ppi color negative from our driver,
 after infrared dust removal.
 - Auto mode found the film base (white) at (0.453, 0.186, 0.100) and the densest point
   (black) at (0.085, 0.019, 0.006). This orange base fits the shipped preset noted in §1.
-- With the Linear profile and γ 2.2, the positive had natural colours. Contrast was a
+- With the Linear profile and γ 2.2, the positive had natural colors. Contrast was a
   little flat, as expected without a film curve.
 - Auto-neutralise gains were (1.00, 0.94, 1.02).
 
@@ -798,7 +798,7 @@ after infrared dust removal.
   generic monochrome curve now takes its range from the measured levels with a contrast
   exponent of 1.5, which matches the reference software's sky grain and mid-tones on that frame. Still
   open: how the reference software's own profile curves behave on such a frame; the reference software's lighter
-  deep shadows. The colour version is done for the generic profile (§5.2b, per-channel
+  deep shadows. The color version is done for the generic profile (§5.2b, per-channel
   ranges, S-curve).
 - **Q9.** *Mostly resolved (§5.2c):* stock profiles store each layer's density span. Each
   channel's frame density is taken back through that layer's curve. Still open:

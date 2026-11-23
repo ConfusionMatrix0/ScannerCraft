@@ -26,7 +26,7 @@ continues or sets an error ("Error in Measurement", "Error in Patch Homogeneity"
 6. **Measure:** average every patch, then check homogeneity (§2).
 7. **Create ICC:** fit the scanner profile from (measured RGB, reference Lab/XYZ) pairs.
 8. **Average ΔE:** convert the measured patches through the new profile and report the mean
-   and maximum colour difference against the reference ("Measured maximum deviations").
+   and maximum color difference against the reference ("Measured maximum deviations").
 
 **Debug output files:** `referenceDataXYZ.txt`, `referenceDataLab.txt`, `measuredData.txt`,
 `deviationData.txt`, and `calibrationLog.txt`.
@@ -91,7 +91,7 @@ populating the 3D CLUT, evaluation at any pre-linearised RGB combines `F_3` and 
 1. Evaluate `XYZ_3 = F_3(rgb)` and `XYZ_2 = F_2(rgb)`.
 2. Convert both `XYZ_3` and `XYZ_2` to D50 CIELab (`(L*_3, a*_3, b*_3)` and
    `(L*_2, a*_2, b*_2)`).
-3. Compute the Euclidean colour difference `ΔE = ||Lab_3 − Lab_2||` and cubic chroma
+3. Compute the Euclidean color difference `ΔE = ||Lab_3 − Lab_2||` and cubic chroma
    `C* = sqrt(a*_3^2 + b*_3^2)`.
 4. Compute blend weight `t` toward the quadratic model:
    - If `ΔE ≤ 6.0`: `t = 0.0` (100 % cubic).

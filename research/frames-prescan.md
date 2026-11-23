@@ -159,7 +159,7 @@ Every frame carries a **complete, independent copy** of the scan settings. This 
 | Geometry | rectangle + angle (§1); per-frame flip H / flip V and a rotation state (quarter turns, 0 here) |
 | Resolution | output resolution (`OutResDPI`, e.g. 300) and **scale** (x, y, e.g. 8 × 8). Scan resolution = output resolution × scale (300 × 8 = 2400 ppi). Locks: keep x/y scale equal; lock output width; lock output height; print resolution |
 | Units | display unit for frame dimensions (2 = mm here [I]: the UI showed mm) |
-| Image mode | original material, scan mode (2 = film area 1, matching the driver's mode numbers), positive/negative mode (3 = negative; the image-type menu order is Positive 1, Kodachrome 2, Negative 3), colour mode, bit depth, HDR flag, scanner model id (525088 = 0x80320, the GT-X980) |
+| Image mode | original material, scan mode (2 = film area 1, matching the driver's mode numbers), positive/negative mode (3 = negative; the image-type menu order is Positive 1, Kodachrome 2, Negative 3), color mode, bit depth, HDR flag, scanner model id (525088 = 0x80320, the GT-X980) |
 | Scan options | with-IR flag, multi-exposure flag, focus type, fixed focus value, autofocus point (x, y in inches) |
 | Output | name ("Image 1", …), directory, file format code, input file name (for file-based sources) |
 | Filters | the ordered filter list, each with its full settings (dust removal, inversion, USM, …) and active state |
@@ -474,7 +474,7 @@ An interrupted run can be resumed ("Continuing last archive run").
   whole-number request is chosen (266 for a 243.1 target).
 - **Q4.** How a fine-rotated frame is scanned: its bounding box, or a larger area for
   rotating afterwards.
-- **Q5.** *Mostly resolved:* output colour management, final scaling and rotation (fine angle,
+- **Q5.** *Mostly resolved:* output color management, final scaling and rotation (fine angle,
   quarter turns, flips) run last, after all filters (pipeline-order spec §1.1).
 - **Q6.** The reflective prescan sub-area (offset 27/44 px at 120 ppi): its source and
   exact limits.

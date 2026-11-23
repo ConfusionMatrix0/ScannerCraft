@@ -21,17 +21,17 @@ pub enum Error {
     },
 }
 
-/// How colour samples are ordered in the data stream.
+/// How color samples are ordered in the data stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
     /// One sample per pixel.
     Mono,
-    /// `R G B R G B …` within each row. [HW] GT-X980 reflective colour (`0x13`).
+    /// `R G B R G B …` within each row. [HW] GT-X980 reflective color (`0x13`).
     PixelInterleaved,
     /// Each row is a full red line, then a green line, then a blue line.
-    /// [HW] GT-X980 film colour (`0x12`), 8- and 16-bit.
+    /// [HW] GT-X980 film color (`0x12`), 8- and 16-bit.
     LineSequential,
-    /// Infrared pass: line-sequential like film colour, but the three lines of a row are
+    /// Infrared pass: line-sequential like film color, but the three lines of a row are
     /// near-identical infrared readings ([HW] mean difference under 1 %). Reduced to one
     /// channel by averaging, rounded to nearest [I].
     InfraredLines,
@@ -53,7 +53,7 @@ impl Layout {
 /// Collects the payloads of one pass, then unpacks them.
 ///
 /// Block boundaries do not have to fall on row boundaries ([HW] film blocks hold 32
-/// colour lines, i.e. 10⅔ rows), so payloads are concatenated before unpacking.
+/// color lines, i.e. 10⅔ rows), so payloads are concatenated before unpacking.
 #[derive(Debug)]
 pub struct RawPass {
     width: u32,

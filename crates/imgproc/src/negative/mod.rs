@@ -1,4 +1,4 @@
-//! Colour-negative inversion with orange-mask removal.
+//! Color-negative inversion with orange-mask removal.
 //!
 //! Implements `research/negative-conversion.md` ("negative spec" below). Every setting is
 //! baked into three per-channel 65 536-entry tables (§0, §5), applied per pixel; a grey
@@ -30,7 +30,7 @@ pub const MONOCHROME_RANGE: f64 = 0.012;
 /// range (negative spec §5.2a). Tuned on a Kentmere 400 frame for tonal
 /// distribution and sky grain [I].
 pub const MONOCHROME_FITTED_CONTRAST: f64 = 1.5;
-/// S-curve exponent of the generic colour profile once it is fitted to a frame's ranges
+/// S-curve exponent of the generic color profile once it is fitted to a frame's ranges
 /// (negative spec §5.2b). Tuned on a Portra 400 frame [I].
 pub const STANDARD_FITTED_CONTRAST: f64 = 1.4;
 /// Default auto-levels region inset margin (`AutoFrameInset`, negative spec §5.4).
@@ -58,7 +58,7 @@ pub struct Profile {
     pub film_type: String,
     pub name: String,
     pub curves: Vec<Curve>,
-    /// True for B&W / monochrome negative stocks (skips colour-cast neutralisation and
+    /// True for B&W / monochrome negative stocks (skips color-cast neutralisation and
     /// renders as achromatic greyscale).
     pub is_monochrome: bool,
     /// Density span per channel of an imported stock profile (`SPAN` line): its x = 1 sits
@@ -124,7 +124,7 @@ impl Profile {
         )
     }
 
-    /// [`Profile::parametric`] with a density range per channel (a colour negative's three
+    /// [`Profile::parametric`] with a density range per channel (a color negative's three
     /// layers span different ranges; negative spec §5.2a).
     #[allow(clippy::too_many_arguments)]
     pub fn parametric_rgb(
@@ -148,7 +148,7 @@ impl Profile {
         )
     }
 
-    /// The generic colour profile fitted to a frame: per channel, a log curve over that
+    /// The generic color profile fitted to a frame: per channel, a log curve over that
     /// channel's measured range `range[c]` (densest ÷ film-base level), with a symmetric
     /// S-shaped tone `S(v) = v^a / (v^a + (1 − v)^a)`, `a` =
     /// [`STANDARD_FITTED_CONTRAST`] (negative spec §5.2b, our addition) [I].
@@ -349,7 +349,7 @@ impl Profile {
         )
     }
 
-    /// True for the generic colour profile, which may be fitted to a frame's ranges.
+    /// True for the generic color profile, which may be fitted to a frame's ranges.
     pub fn is_generic_standard(&self) -> bool {
         !self.is_monochrome && self.vendor == "Other" && self.film_type == "<Standard>"
     }

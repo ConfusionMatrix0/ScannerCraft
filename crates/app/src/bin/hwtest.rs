@@ -397,8 +397,8 @@ fn main() -> Result<()> {
                 let mut s = open()?;
                 let st = patch(Source::Tpu, 300, fx, fy, 10.0, 10.0, 16);
                 let o = pass(&mut s, &st, 1.0, None, &[], None)?;
-                writeln!(rep, "colour reference: {}", describe(&st, &o))?;
-                save(&dir, "ir_colour_ref", &o.data)?;
+                writeln!(rep, "color reference: {}", describe(&st, &o))?;
+                save(&dir, "ir_color_ref", &o.data)?;
                 Ok(())
             }
         );

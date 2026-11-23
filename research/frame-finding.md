@@ -39,7 +39,7 @@ fixed slot geometry; the frame finder refines the frames within each slot.
 ## 2. Film-strip finder, first stages [V]
 
 **Input:** the prescan as **8-bit greyscale** (other depths are refused: "unsupported
-colour depth").
+color depth").
 
 1. **Clip the slot.**
    - Copy the slot rectangle, intersected with the prescan, into a working buffer. Fill
@@ -88,7 +88,7 @@ A design that matches the behaviour above and is robust for the GT-X980 holders:
    - build the along-strip profile of the mean luminance over the central 20–80 % of the
      width;
    - choose the gap polarity from the film type, working on the raw (not inverted) scan.
-     On a colour or B&W **negative**, the unexposed base between frames is the **brightest**
+     On a color or B&W **negative**, the unexposed base between frames is the **brightest**
      part of the strip. On **positive** (slide) film, the unexposed gaps are **dark**;
    - smooth the profile, threshold it at a fraction of its range, and take the runs;
    - fit a comb of N frames with the nominal pitch (35 mm: 38 mm pitch with 36 × 24 mm
@@ -100,7 +100,7 @@ A design that matches the behaviour above and is robust for the GT-X980 holders:
 
 ## 3a. Implementation (Rust `imgproc::frames`) and measurements
 
-**Measured on the GT-X980 [HW]** (a 120 colour-negative strip with three 6×6 frames in
+**Measured on the GT-X980 [HW]** (a 120 color-negative strip with three 6×6 frames in
 the medium-format holder, raw 16-bit prescan at 300 ppi):
 
 | Region | Mean luminance, relative to open light |
@@ -112,13 +112,13 @@ the medium-format holder, raw 16-bit prescan at 300 ppi):
 
 - Luminance alone cannot find the gaps: thin parts of a negative reach the base level
   (one frame's rows averaged 0.25–0.27).
-- **The base colour can.** With base = the per-channel 99.5th percentile of the film
+- **The base color can.** With base = the per-channel 99.5th percentile of the film
   pixels (31536, 13982, 7083 here), a pixel is base-like when every channel is above 88 %
   of it. Gap rows are ≥ 99 % base-like; image rows stayed ≤ 0.9, even on a very thin
   frame.
 
 **Measured on the GT-X980 [HW]** (35 mm strip holder with three strips side by side,
-raw 16-bit prescan at 160 ppi, 2026-11-21): Kodak Portra 400 (colour negative), Kentmere
+raw 16-bit prescan at 160 ppi, 2026-11-21): Kodak Portra 400 (color negative), Kentmere
 400 (B&W negative) and Kodak Ektachrome E100 pushed two stops (slide). Luminance relative
 to open light:
 
