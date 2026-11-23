@@ -46,6 +46,8 @@ pub enum Icon {
     PipetteHighlight,
     /// The Loupe tool: a round lens over a grid of magnified pixels.
     Loupe,
+    /// Touchscreen Mode: a tablet with a fingertip tapping its screen.
+    Touchscreen,
     /// Show the darkest / lightest point while pressed: an eye with a dark / light pupil.
     ShowBlackPoint,
     ShowWhitePoint,
@@ -350,6 +352,12 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             };
             p.circle_filled(at(17.5, 17.5), 3.6 * k, tone);
             p.circle_stroke(at(17.5, 17.5), 3.6 * k, Stroke::new((1.2 * k).max(1.0), c));
+        }
+        Icon::Touchscreen => {
+            rect(5.0, 2.5, 19.0, 21.5);
+            line(&[(10.5, 19.0), (13.5, 19.0)]);
+            p.circle_filled(at(12.0, 10.5), 2.2 * k, c);
+            p.circle_stroke(at(12.0, 10.5), 4.8 * k, st);
         }
         Icon::Densitometer => {
             p.circle_stroke(at(12.0, 12.0), 6.5 * k, st);

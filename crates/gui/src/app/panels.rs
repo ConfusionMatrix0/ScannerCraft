@@ -36,8 +36,26 @@ struct HeaderEvents {
 }
 
 /// A small square button showing one of our icons.
+/// True while Touchscreen Mode is on (ui spec §5e): the free widget helpers below read it
+/// to give their fixed-size buttons a fingertip-sized target on top of the UI zoom.
+pub(super) fn touch(ui: &egui::Ui) -> bool {
+    ui.ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::unique(TOUCH_ID)))
+        .unwrap_or(false)
+}
+
+/// A compact text button, full height in Touchscreen Mode (ui spec §5e).
+pub(super) fn small_btn<'a>(touch: bool, text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    let b = egui::Button::new(text);
+    if touch { b } else { b.small() }
+}
+
+/// Where [`touch`] keeps the Touchscreen Mode flag in egui's frame data.
+const TOUCH_ID: &str = "touchscreen_mode";
+
 pub(super) fn icon_small(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    let side = if touch(ui) { 24.0 } else { 18.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let vis = ui.style().interact(&resp);
     if resp.hovered() {
         ui.painter()
@@ -67,7 +85,12 @@ pub(super) fn icon_toggle_sense(
     tip: &str,
     sense: Sense,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), sense);
+    let size = if touch(ui) {
+        Vec2::new(28.0, 26.0)
+    } else {
+        Vec2::new(22.0, 20.0)
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     let vis = ui.style().interact(&resp);
     let bg = if selected {
         Color32::from_rgb(56, 110, 186)
@@ -550,12 +573,12 @@ impl App {
         let queued_n = self.frames.iter().filter(|f| f.queued).count();
         ui.horizontal(|ui| {
             ui.weak(format!("{queued_n} of {total} queued"));
-            if ui.small_button("All").clicked() {
+            if ui.add(small_btn(touch(ui), "All")).clicked() {
                 for f in &mut self.frames {
                     f.queued = true;
                 }
             }
-            if ui.small_button("None").clicked() {
+            if ui.add(small_btn(touch(ui), "None")).clicked() {
                 for f in &mut self.frames {
                     f.queued = false;
                 }
@@ -564,7 +587,7 @@ impl App {
                 if ui
                     .add_enabled(
                         queued_n > 0 && !self.busy,
-                        egui::Button::new(format!("Batch Scan ({queued_n})")).small(),
+                        small_btn(touch(ui), format!("Batch Scan ({queued_n})")),
                     )
                     .clicked()
                 {
@@ -601,16 +624,17 @@ impl App {
                     select_idx = Some(i);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if wait(
-                        ui.add_enabled(!locked && i + 1 < total, egui::Button::new("↓").small()),
-                    )
-                    .clicked()
-                    {
+                    // fingertip-sized in Touchscreen Mode (ui spec §5e)
+                    let arrow_min = if touch(ui) {
+                        Vec2::new(26.0, 22.0)
+                    } else {
+                        Vec2::ZERO
+                    };
+                    let arrow = |t: &'static str| egui::Button::new(t).small().min_size(arrow_min);
+                    if wait(ui.add_enabled(!locked && i + 1 < total, arrow("↓"))).clicked() {
                         swap_pair = Some((i, i + 1));
                     }
-                    if wait(ui.add_enabled(!locked && i > 0, egui::Button::new("↑").small()))
-                        .clicked()
-                    {
+                    if wait(ui.add_enabled(!locked && i > 0, arrow("↑"))).clicked() {
                         swap_pair = Some((i, i - 1));
                     }
                 });
@@ -1455,7 +1479,7 @@ impl App {
         }
         ui.add_space(4.0);
         if ui
-            .small_button("Edit / Save Custom Profile…")
+            .add(small_btn(touch(ui), "Edit / Save Custom Profile…"))
             .on_hover_text("Create a custom film stock curve, saved to profiles.filmdb in the ScannerCraft settings folder")
             .clicked()
         {
@@ -1733,7 +1757,7 @@ impl App {
                     }
                     if ignore_count > 0 {
                         if ui
-                            .small_button("Clear")
+                            .add(small_btn(touch(ui), "Clear"))
                             .on_hover_text("Clear all Software Dust ignore-brush areas")
                             .clicked()
                         {
@@ -1808,13 +1832,13 @@ impl App {
                         if count == 1 { "" } else { "s" }
                     ));
                     if ui
-                        .add_enabled(count > 0, egui::Button::new("Undo Last").small())
+                        .add_enabled(count > 0, small_btn(touch(ui), "Undo Last"))
                         .clicked()
                     {
                         undo_last = true;
                     }
                     if ui
-                        .add_enabled(count > 0, egui::Button::new("Clear").small())
+                        .add_enabled(count > 0, small_btn(touch(ui), "Clear"))
                         .clicked()
                     {
                         clear_all = true;
@@ -2043,7 +2067,7 @@ impl App {
         draw_tri(mid_x, Color32::from_gray(130));
         draw_tri(hi_x, Color32::from_gray(245));
 
-        let hit_r = if self.tablet_mode { 18.0 } else { 10.0 };
+        let hit_r = if self.touchscreen_mode { 14.0 } else { 10.0 };
         let hit_tri = |px: f32| -> Option<(u8, f32)> {
             let candidates = [(0u8, sh_x), (1u8, mid_x), (2u8, hi_x)];
             candidates
@@ -2167,7 +2191,7 @@ impl App {
             if neutral_count > 0 {
                 ui.weak(format!("{neutral_count}/4"));
                 if ui
-                    .small_button("Clear")
+                    .add(small_btn(touch(ui), "Clear"))
                     .on_hover_text("Clear neutral pipette points")
                     .clicked()
                 {
@@ -2885,34 +2909,47 @@ fn region_mask_ui(
     }
 }
 
+/// The UI zoom factor in Touchscreen Mode (ui spec §5e) [our choice].
+const TOUCH_ZOOM: f32 = 1.3;
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Apply Tablet Mode spacing & typography overrides dynamically.
+        // Touchscreen Mode (ui spec §5e): the whole interface is drawn at TOUCH_ZOOM, so
+        // fixed-size widgets (the Loupe, the status bar, number boxes, checkboxes) grow with
+        // everything else, and controls get a little more room between them. The preview
+        // texture follows `pixels_per_point`, so the image stays sharp.
+        let zoom = if self.touchscreen_mode {
+            TOUCH_ZOOM
+        } else {
+            1.0
+        };
+        if (ctx.zoom_factor() - zoom).abs() > f32::EPSILON {
+            ctx.set_zoom_factor(zoom);
+        }
+        let on = self.touchscreen_mode;
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(TOUCH_ID), on));
         ctx.style_mut_of(ctx.theme(), |st| {
-            if self.tablet_mode {
-                st.spacing.interact_size = Vec2::new(44.0, 34.0);
-                st.spacing.item_spacing = Vec2::new(10.0, 8.0);
-                st.spacing.button_padding = Vec2::new(10.0, 6.0);
-                st.spacing.slider_rail_height = 8.0;
-                st.text_styles
-                    .insert(egui::TextStyle::Body, FontId::proportional(14.5));
-                st.text_styles
-                    .insert(egui::TextStyle::Button, FontId::proportional(14.0));
-                st.text_styles
-                    .insert(egui::TextStyle::Small, FontId::proportional(12.0));
+            if self.touchscreen_mode {
+                st.spacing.interact_size = Vec2::new(40.0, 22.0);
+                st.spacing.item_spacing = Vec2::new(8.0, 5.0);
+                st.spacing.button_padding = Vec2::new(6.0, 3.0);
+                st.spacing.icon_width = 18.0;
+                st.spacing.icon_width_inner = 11.0;
             } else {
                 st.spacing.interact_size = Vec2::new(40.0, 18.0);
                 st.spacing.item_spacing = Vec2::new(8.0, 3.0);
                 st.spacing.button_padding = Vec2::new(4.0, 1.0);
-                st.spacing.slider_rail_height = 6.0;
-                st.text_styles
-                    .insert(egui::TextStyle::Body, FontId::proportional(12.5));
-                st.text_styles
-                    .insert(egui::TextStyle::Button, FontId::proportional(12.5));
-                st.text_styles
-                    .insert(egui::TextStyle::Small, FontId::proportional(10.0));
+                st.spacing.icon_width = 14.0;
+                st.spacing.icon_width_inner = 8.0;
             }
+            st.spacing.slider_rail_height = 6.0;
+            st.text_styles
+                .insert(egui::TextStyle::Body, FontId::proportional(12.5));
+            st.text_styles
+                .insert(egui::TextStyle::Button, FontId::proportional(12.5));
+            st.text_styles
+                .insert(egui::TextStyle::Small, FontId::proportional(10.0));
         });
         self.poll(&ctx);
         self.handle_shortcuts(&ctx);
@@ -2923,7 +2960,7 @@ impl eframe::App for App {
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        let strip_w = if self.tablet_mode { 86.0 } else { 66.0 };
+        let strip_w = 66.0;
         egui::Panel::left("tool_strip")
             .exact_size(strip_w)
             .resizable(false)
@@ -2932,9 +2969,8 @@ impl eframe::App for App {
                 r.context_menu(|ui| self.strip_menu(ui));
                 self.tool_strip(ui);
             });
-        let right_default = if self.tablet_mode { 500.0 } else { 370.0 };
         egui::Panel::right("right_column")
-            .default_size(right_default)
+            .default_size(370.0)
             .size_range(300.0..=860.0)
             .show(ui, |ui| self.left_column(ui));
         self.collapse_detail_tools = false;

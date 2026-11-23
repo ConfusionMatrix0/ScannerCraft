@@ -460,7 +460,7 @@ pub struct App {
     find_prefs: crate::state::FindPrefs,
     show_options: bool,
     /// Touchscreen-friendly layout mode (larger icons, targets, and spacing).
-    tablet_mode: bool,
+    touchscreen_mode: bool,
     /// Sharpening loupe magnification (Preferences).
     loupe_zoom: f32,
     /// Automatically flip Software Dust Removal from Mark → Correct on scan.
@@ -475,6 +475,9 @@ impl App {
         debug_log: Option<Arc<std::sync::Mutex<Vec<String>>>>,
     ) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        // the interface zoom belongs to Touchscreen Mode (ui spec §5e); Ctrl + / Ctrl −
+        // zoom the preview only
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         add_symbol_fallback(&cc.egui_ctx);
         let workers = worker::start(cc.egui_ctx.clone());
         let show_debug_log = debug_log.is_some();
@@ -582,7 +585,7 @@ impl App {
             debug_shot: std::env::var_os("SCANNERCRAFT_SCREENSHOT").map(|p| (p.into(), 30)),
             find_prefs: Default::default(),
             show_options: false,
-            tablet_mode: false,
+            touchscreen_mode: false,
             loupe_zoom: crate::persist::DEFAULT_LOUPE_ZOOM,
             loupe_on: false,
             extreme_mark: None,
@@ -610,7 +613,7 @@ impl App {
         app.find_prefs.custom_mm = prefs.find_custom_mm;
         app.find_prefs.aspect_tolerance = prefs.find_aspect_tolerance.clamp(0.0, 50.0);
         app.densito_unit = prefs.densito_unit.min(3);
-        app.tablet_mode = prefs.tablet_mode;
+        app.touchscreen_mode = prefs.touchscreen_mode;
         app.loupe_on = prefs.loupe_on;
         app.loupe_zoom = prefs.loupe_zoom.clamp(
             *crate::persist::LOUPE_ZOOM_RANGE.start(),
@@ -2362,15 +2365,11 @@ impl App {
             IconSize::Medium => 18.0,
             IconSize::Small => 14.0,
         };
-        let scale = if self.tablet_mode { 1.45 } else { 1.0 };
-        let icon = base_icon * scale;
+        // Touchscreen Mode enlarges these through the UI zoom factor (ui spec §5e)
+        let icon = base_icon;
         let show_text = self.text_visible;
-        let font_sz: f32 = if self.tablet_mode { 13.0 } else { 11.0 };
-        let h = (icon + if show_text { font_sz + 9.0 } else { 8.0 }).max(if self.tablet_mode {
-            56.0
-        } else {
-            0.0
-        });
+        let font_sz: f32 = 11.0;
+        let h = icon + if show_text { font_sz + 9.0 } else { 8.0 };
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
         let vis = ui.style().interact(&resp);
         if active {
@@ -2444,7 +2443,7 @@ impl App {
                     Action::OpenTool(t) => available && self.settings().tools.contains(&t),
                     _ => false,
                 };
-                let tb_w = if self.tablet_mode { 96.0 } else { 78.0 };
+                let tb_w = 78.0;
                 let resp = ui
                     .add_enabled_ui(available, |ui| {
                         self.icon_button_active(ui, g, l, tb_w, is_open_tool)
@@ -2506,7 +2505,7 @@ impl App {
     }
 
     fn tool_strip(&mut self, ui: &mut egui::Ui) {
-        let sw = if self.tablet_mode { 72.0 } else { 56.0 };
+        let sw = 56.0;
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
             // Info lives in the Scan Dimensions header (next to the frame-set button)
@@ -2548,16 +2547,23 @@ impl App {
                     }
                 }
             }
-            // bottom of the strip: the Loupe (the Touchscreen Mode button will go below it,
-            // ui spec §5a); the empty area between also opens the context menu
+            // bottom of the strip: the Touchscreen Mode button, the Loupe above it (ui spec
+            // §5a, §5e); the empty area between also opens the context menu
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
+                let touch = self.touchscreen_mode;
+                if self
+                    .icon_button_active(ui, Icon::Touchscreen, "Touch", sw, touch)
+                    .on_hover_text("Touchscreen Mode: enlarge the whole interface for fingers")
+                    .clicked()
+                {
+                    self.touchscreen_mode = !touch;
+                    self.save_all_state();
+                }
                 let on = self.loupe_on;
                 if self
                     .icon_button_active(ui, Icon::Loupe, "Loupe", sw, on)
-                    .on_hover_text(
-                        "Loupe: magnified view with colour readings and measurement points",
-                    )
+                    .on_hover_text("Loupe: magnified view with color readings")
                     .clicked()
                 {
                     self.loupe_on = !on;
@@ -2907,11 +2913,11 @@ impl App {
                             }
                         });
                         ui.end_row();
-                        ui.label("Tablet Mode");
+                        ui.label("Touchscreen Mode");
                         if ui
                             .checkbox(
-                                &mut self.tablet_mode,
-                                "Larger icons, touch targets, and spacing",
+                                &mut self.touchscreen_mode,
+                                "Enlarge the whole interface for use with fingers",
                             )
                             .changed()
                         {
@@ -3088,7 +3094,7 @@ impl App {
             find_aspect_tolerance: self.find_prefs.aspect_tolerance,
             densito_unit: self.densito_unit,
             densito_radius: self.densito_radius,
-            tablet_mode: self.tablet_mode,
+            touchscreen_mode: self.touchscreen_mode,
             loupe_on: self.loupe_on,
             loupe_zoom: self.loupe_zoom,
             auto_soft_dust_correct_on_scan: self.auto_soft_dust_correct_on_scan,

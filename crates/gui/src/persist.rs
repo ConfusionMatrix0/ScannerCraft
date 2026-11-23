@@ -36,8 +36,10 @@ pub struct Prefs {
     pub cms_working: String,
     pub cms_intent: usize,
     pub cms_soft_proof: bool,
-    /// Touchscreen-friendly layout with larger icons, controls, and spacing.
-    pub tablet_mode: bool,
+    /// Touchscreen Mode: the whole interface enlarged for finger use (ui spec §5e).
+    /// Read from the earlier key name too, so existing preferences keep their value.
+    #[serde(alias = "tablet_mode")]
+    pub touchscreen_mode: bool,
     /// Magnification of the Loupe when Sharpening or a dust tool enlarges it (2–8×).
     pub loupe_zoom: f32,
     /// The Loupe tool is shown (docked at the lower left of the preview).
@@ -68,7 +70,7 @@ impl Default for Prefs {
             cms_working: "sRGB".into(),
             cms_intent: 0,
             cms_soft_proof: false,
-            tablet_mode: false,
+            touchscreen_mode: false,
             loupe_zoom: DEFAULT_LOUPE_ZOOM,
             loupe_on: false,
             auto_soft_dust_correct_on_scan: true,
@@ -507,6 +509,12 @@ mod tests {
         let got = load_prefs_in(&root);
         assert_eq!(got, p);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn touchscreen_mode_reads_the_old_key() {
+        let p: Prefs = ron::from_str("(tablet_mode: true)").unwrap();
+        assert!(p.touchscreen_mode);
     }
 
     #[test]

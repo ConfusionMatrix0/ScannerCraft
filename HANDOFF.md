@@ -40,7 +40,7 @@ Delete or update it when the work below is done.
   4. *Done (2026-11-22):* Exposure Merge green shadows on E100. The long pass's gain differs
      per channel (R 4.00, G 4.09, B 4.18); each channel now gets its own factor (ME spec §4b).
      `SCANNERCRAFT_KEEP_PASSES=<folder>` keeps the raw passes.
-  5. Touchscreen Mode only when the user says so.
+  5. Touchscreen Mode: started 2026-11-22 (see its section below).
   - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
     the scanner session test plan. Both sections below are kept for reference only.
 - The **Flatpak** workflow is manual-only too (not even for `v*` tags); run it once before a
@@ -369,10 +369,18 @@ fallback comparison, and decides whether the Software Dust defaults change.
 4. *Done (ui spec §4.2b):* **Loupe left swatch**: ours shows the raw pixel; the reference software probably shows the pixel
    after negative inversion but before adjustments. Record it in ui spec §4.2a, then change `gui/src/app/loupe.rs`.
 
-### Touchscreen mode (record only; do not start until the user approves)
+### Touchscreen mode (started 2026-11-22 on the user's go-ahead; ui spec §5e)
 
-Leave these until all UI features and other bugs are sorted. The user will say when to
-work on them, and they are done together.
+*Built:* renamed to Touchscreen Mode (old preference key still read); Touch button at the
+bottom of the tool strip, below the Loupe, saved across restarts; the whole interface is
+drawn at zoom 1.3 so every item below now scales, with slightly roomier controls.
+*Reviewed in the app (2026-11-22, release build, maximized on the 3840 px monitor):* main
+window, Scan Dimensions, Job Manager, tool panels, Input Histogram, Loupe, status bar,
+Image / Edit / Tools menus, Options; the mode survives a restart and turns off cleanly.
+The review found the fixed-size small controls (checkboxes, icon buttons, Job Manager
+arrows and header buttons) still too small; they now get touch sizes (ui spec §5e).
+*Not checked:* the dialogs not opened in the review (Info, Metadata, Custom Negative
+Profile, Find Frames, Batch export), and a real touchscreen.
 
 - Rename "Tablet mode" to **Touchscreen Mode**.
 - Add an icon at the bottom of the left tool strip to turn it on and off without
