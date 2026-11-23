@@ -621,6 +621,54 @@ impl App {
             Stroke::new(1.0, Color32::from_rgb(230, 40, 40)),
             StrokeKind::Outside,
         );
+        // one cell is one preview pixel
+        let src_px_per_cell = self.src_px_per_image_px(proc.width(), proc.height());
+        let centre = rect.min + Vec2::splat(cell * (LOUPE_CELLS / 2) as f32 + cell * 0.5);
+        self.loupe_brush_outline(ui, rect, centre, cell / src_px_per_cell.max(1e-6));
+    }
+
+    /// The dust brush outline in the Loupe while a brush mask is being edited (ui spec
+    /// §5f), at `centre`, with `pts_per_src_px` Loupe points per source pixel; drawn only
+    /// when it fits inside the view.
+    fn loupe_brush_outline(&self, ui: &egui::Ui, view: Rect, centre: Pos2, pts_per_src_px: f32) {
+        let Some(tool) = self.pipette.brush_tool() else {
+            return;
+        };
+        let Some(short_src) = self.frame_short_src_px() else {
+            return;
+        };
+        let brush = self.settings().dust_brush_of(tool);
+        let r = (brush.size / 100.0 * short_src * pts_per_src_px).max(1.5);
+        if r * 2.0 > view.width().min(view.height()) {
+            return;
+        }
+        let erase = self.brush_erase || ui.input(|i| i.modifiers.alt);
+        let col = if erase {
+            Color32::from_gray(235)
+        } else if brush.mode == crate::state::BrushMode::Clean {
+            Color32::from_rgb(60, 220, 90)
+        } else {
+            Color32::from_rgb(240, 70, 70)
+        };
+        let p = ui.painter().with_clip_rect(view);
+        p.circle_stroke(
+            centre,
+            r + 1.0,
+            Stroke::new(1.0, Color32::from_black_alpha(160)),
+        );
+        p.circle_stroke(centre, r, Stroke::new(1.5, col));
+    }
+
+    /// Source (prescan) pixels per pixel of an image of `w × h` that covers the preview's
+    /// texture area (the processed preview, or its texture).
+    fn src_px_per_image_px(&self, w: u32, h: u32) -> f32 {
+        let Some(src) = self.source.as_ref() else {
+            return 1.0;
+        };
+        let a = self.texture_area;
+        let sw = (a[2] - a[0]).abs() * src.full.width() as f32;
+        let sh = (a[3] - a[1]).abs() * src.full.height() as f32;
+        sw.max(sh) / (w.max(h) as f32).max(1.0)
     }
 
     /// The enlarged view for Sharpening and the dust tools: the live preview magnified at
@@ -676,6 +724,15 @@ impl App {
             Stroke::new(1.0, Color32::from_gray(85)),
             StrokeKind::Inside,
         );
+        // the pointer's place in the view, and Loupe points per texture pixel
+        let at = rect.min
+            + Vec2::new(
+                (u_c - uv.min.x) / uv.width().max(1e-6) * rect.width(),
+                (v_c - uv.min.y) / uv.height().max(1e-6) * rect.height(),
+            );
+        let pts_per_tex_px = rect.width() / (uv.width() * tex_sz.x).max(1e-6);
+        let src_per_tex = self.src_px_per_image_px(tex_sz.x as u32, tex_sz.y as u32);
+        self.loupe_brush_outline(ui, rect, at, pts_per_tex_px / src_per_tex.max(1e-6));
     }
 }
 

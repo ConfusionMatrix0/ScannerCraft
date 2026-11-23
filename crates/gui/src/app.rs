@@ -261,19 +261,40 @@ pub(super) enum Pipette {
     CloneSource,
     /// Stamp circular feathered clone patches on the active frame.
     CloneStamp,
-    /// Paint circular ignore areas excluded from Software Dust Removal.
-    SoftDustIgnore,
+    /// Edit Software Dust's dust brush (ui spec §5f).
+    SoftDustBrush,
+    /// Edit IR Dust's dust brush (ui spec §5f).
+    IrDustBrush,
     /// Pick the active frame's film base on the bare film (negative spec §5.4b).
     FilmBase,
 }
 
 impl Pipette {
+    /// The dust tool whose brush this mode edits (ui spec §5f).
+    pub(super) fn brush_tool(self) -> Option<Tool> {
+        match self {
+            Pipette::SoftDustBrush => Some(Tool::SoftDust),
+            Pipette::IrDustBrush => Some(Tool::IrDust),
+            _ => None,
+        }
+    }
+
+    /// The edit mode for `t`'s dust brush.
+    pub(super) fn brush_for(t: Tool) -> Pipette {
+        if t == Tool::IrDust {
+            Pipette::IrDustBrush
+        } else {
+            Pipette::SoftDustBrush
+        }
+    }
+
     /// The tool panel that owns this pipette mode (if any).
     pub(super) fn owner_tool(self) -> Option<Tool> {
         match self {
             Pipette::Shadow | Pipette::Neutral | Pipette::Highlight => Some(Tool::Histogram),
             Pipette::CloneSource | Pipette::CloneStamp => Some(Tool::Clone),
-            Pipette::SoftDustIgnore => Some(Tool::SoftDust),
+            Pipette::SoftDustBrush => Some(Tool::SoftDust),
+            Pipette::IrDustBrush => Some(Tool::IrDust),
             Pipette::None | Pipette::FilmBase => None,
         }
     }
@@ -410,6 +431,10 @@ pub struct App {
     densito_unit: usize,
     densito_radius: u32,
 
+    /// Dust brush Erase toggle (ui spec §5f); Alt while painting erases too.
+    brush_erase: bool,
+    /// Last pointer position of the dust-brush stroke in progress (screen points).
+    brush_last: Option<Pos2>,
     /// The Loupe tool is on (docked at the lower left of the preview; persisted).
     loupe_on: bool,
     /// While a Show black/white point button is held: lightest?, and the marked point,
@@ -556,6 +581,8 @@ impl App {
             pixels_per_point: cc.egui_ctx.pixels_per_point(),
             densito: None,
             densito_at: Pos2::ZERO,
+            brush_erase: false,
+            brush_last: None,
             densito_unit: 0,
             densito_radius: 0,
             pipette: Pipette::None,
@@ -1028,9 +1055,14 @@ impl App {
                     if let Some((_, r, _)) = chain.dust_region.as_mut() {
                         *r = remap(*r);
                     }
-                    for (pt, rad) in &mut chain.soft_dust_ignore {
-                        *pt = map_pt(*pt);
-                        *rad *= scale_r;
+                    for b in [&mut chain.soft_dust_brush, &mut chain.dust_brush]
+                        .into_iter()
+                        .flatten()
+                    {
+                        for st in &mut b.stamps {
+                            st.at = map_pt(st.at);
+                            st.radius *= scale_r;
+                        }
                     }
                     for st in &mut chain.clone_stamps {
                         st.src = map_pt(st.src);
@@ -1675,6 +1707,22 @@ impl App {
             Pos2::new(a.0.clamp(0.0, 1.0), a.1.clamp(0.0, 1.0)),
             Pos2::new(b.0.clamp(0.0, 1.0), b.1.clamp(0.0, 1.0)),
         )
+    }
+
+    /// The active frame's shorter side in source (prescan) pixels.
+    pub(super) fn frame_short_src_px(&self) -> Option<f32> {
+        let src = self.source.as_ref()?;
+        let r = self.frames[self.active].rect;
+        let w = (r[2] - r[0]).abs() * src.full.width() as f32;
+        let h = (r[3] - r[1]).abs() * src.full.height() as f32;
+        (w > 0.0 && h > 0.0).then(|| w.min(h))
+    }
+
+    /// The active frame's shorter side in pixels of the scan at the output resolution.
+    pub(super) fn frame_short_scan_px(&self) -> Option<f32> {
+        let src = self.source.as_ref()?;
+        let k = self.output.ppi as f32 / (src.dpi as f32).max(1.0);
+        self.frame_short_src_px().map(|s| s * k)
     }
 
     /// Current viewport in display-normalised coordinates (`[0,0]..[1,1]` at overview).
@@ -3357,7 +3405,7 @@ impl App {
                     target_y * 255.0
                 );
             }
-            Pipette::SoftDustIgnore => return,
+            Pipette::SoftDustBrush | Pipette::IrDustBrush => return,
         }
         if !keep_active {
             self.pipette = Pipette::None;

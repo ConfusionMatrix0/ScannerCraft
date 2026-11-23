@@ -436,67 +436,86 @@ impl App {
             }
         }
 
-        // Draw Software Dust Removal Ignore Brush areas as a medium-opacity checkerboard
-        // pattern (distinct from the red Mark defect overlay).
-        {
+        // The dust brush being edited (ui spec §5f): its painted area as one merged shape
+        // at 25 % opacity, green for Clean here and red for Ignore here, plus the brush
+        // outline under the pointer. Shown only while its Edit Mask is on.
+        if let Some(tool) = self.pipette.brush_tool() {
             let f = &self.frames[self.active];
-            let s = &f.settings;
-            if s.active(Tool::SoftDust) && !s.soft_dust_ignore.is_empty() {
-                let [fx0, fy0, fx1, fy1] = [
-                    f.rect[0].min(f.rect[2]),
-                    f.rect[1].min(f.rect[3]),
-                    f.rect[0].max(f.rect[2]),
-                    f.rect[1].max(f.rect[3]),
-                ];
-                let fw = fx1 - fx0;
-                let fh = fy1 - fy0;
-                let short_px = act.r.width().min(act.r.height()).max(1.0);
-                let cell = 6.0f32;
-                let light = Color32::from_rgba_unmultiplied(235, 235, 235, 115);
-                let dark = Color32::from_rgba_unmultiplied(45, 45, 50, 115);
-                let outline_col = Color32::from_rgba_unmultiplied(180, 220, 255, 160);
-                for &([u, v], rad_frac) in &s.soft_dust_ignore {
-                    let (dx, dy) = o.to_display(fx0 + u * fw, fy0 + v * fh);
-                    let center = act.to_screen(to_screen(Pos2::new(dx, dy)));
-                    let r_px = (rad_frac * short_px).max(3.0);
-                    let r2 = r_px * r_px;
-                    let gx0 = ((center.x - r_px) / cell).floor() as i32;
-                    let gx1 = ((center.x + r_px) / cell).ceil() as i32;
-                    let gy0 = ((center.y - r_px) / cell).floor() as i32;
-                    let gy1 = ((center.y + r_px) / cell).ceil() as i32;
-                    for gy in gy0..=gy1 {
-                        let cy = (gy as f32 + 0.5) * cell;
-                        let dy_c = cy - center.y;
-                        for gx in gx0..=gx1 {
-                            let cx = (gx as f32 + 0.5) * cell;
-                            let dx_c = cx - center.x;
-                            if dx_c * dx_c + dy_c * dy_c <= r2 {
-                                let col = if (gx + gy).rem_euclid(2) == 0 {
-                                    light
-                                } else {
-                                    dark
-                                };
-                                painter.rect_filled(
-                                    Rect::from_min_size(
-                                        Pos2::new(gx as f32 * cell, gy as f32 * cell),
-                                        Vec2::splat(cell),
-                                    ),
-                                    CornerRadius::ZERO,
-                                    col,
-                                );
+            let brush = f.settings.dust_brush_of(tool);
+            let [fx0, fy0, fx1, fy1] = [
+                f.rect[0].min(f.rect[2]),
+                f.rect[1].min(f.rect[3]),
+                f.rect[0].max(f.rect[2]),
+                f.rect[1].max(f.rect[3]),
+            ];
+            let (fw, fh) = (fx1 - fx0, fy1 - fy0);
+            let short_px = act.r.width().min(act.r.height()).max(1.0);
+            // union of the stamps on a 3-point screen grid, in painting order
+            let cell = 3.0f32;
+            let mut cells = std::collections::BTreeSet::<(i32, i32)>::new();
+            for st in &brush.stamps {
+                let (dx, dy) = o.to_display(fx0 + st.at[0] * fw, fy0 + st.at[1] * fh);
+                let c = act.to_screen(to_screen(Pos2::new(dx, dy)));
+                let r = (st.radius * short_px).max(2.0);
+                let r2 = r * r;
+                let gy0 = ((c.y - r) / cell).floor() as i32;
+                let gy1 = ((c.y + r) / cell).ceil() as i32;
+                let gx0 = ((c.x - r) / cell).floor() as i32;
+                let gx1 = ((c.x + r) / cell).ceil() as i32;
+                for gy in gy0..=gy1 {
+                    let ddy = (gy as f32 + 0.5) * cell - c.y;
+                    for gx in gx0..=gx1 {
+                        let ddx = (gx as f32 + 0.5) * cell - c.x;
+                        if ddx * ddx + ddy * ddy <= r2 {
+                            if st.erase {
+                                cells.remove(&(gy, gx));
+                            } else {
+                                cells.insert((gy, gx));
                             }
                         }
                     }
-                    painter.circle_stroke(center, r_px, Stroke::new(1.0, outline_col));
                 }
             }
-            if self.pipette == super::Pipette::SoftDustIgnore
-                && let Some(hp) = resp.hover_pos()
+            let tint = match brush.mode {
+                crate::state::BrushMode::Clean => Color32::from_rgba_unmultiplied(40, 200, 70, 64),
+                crate::state::BrushMode::Ignore => Color32::from_rgba_unmultiplied(230, 50, 50, 64),
+            };
+            // one rectangle per horizontal run of cells, so nothing is drawn twice
+            let mut run: Option<(i32, i32, i32)> = None; // (row, first, last)
+            let flush = |r: (i32, i32, i32)| {
+                let rect = Rect::from_min_max(
+                    Pos2::new(r.1 as f32 * cell, r.0 as f32 * cell),
+                    Pos2::new((r.2 + 1) as f32 * cell, (r.0 + 1) as f32 * cell),
+                )
+                .intersect(img_rect);
+                if rect.is_positive() {
+                    painter.rect_filled(rect, CornerRadius::ZERO, tint);
+                }
+            };
+            for &(gy, gx) in &cells {
+                run = match run {
+                    Some((ry, x0, x1)) if ry == gy && x1 + 1 == gx => Some((ry, x0, gx)),
+                    Some(r) => {
+                        flush(r);
+                        Some((gy, gx, gx))
+                    }
+                    None => Some((gy, gx, gx)),
+                };
+            }
+            if let Some(r) = run {
+                flush(r);
+            }
+            if let Some(hp) = resp.hover_pos()
                 && img_rect.contains(hp)
             {
-                let short_px = act.r.width().min(act.r.height()).max(1.0);
-                let r_px = ((s.soft_dust_brush_radius / 100.0) * short_px).max(3.0);
-                painter.circle_stroke(hp, r_px, Stroke::new(1.5, Color32::from_rgb(120, 210, 255)));
+                let r_px = ((brush.size / 100.0) * short_px).max(3.0);
+                let erase = self.brush_erase || ui.input(|i| i.modifiers.alt);
+                let col = if erase {
+                    Color32::from_gray(230)
+                } else {
+                    tint.to_opaque()
+                };
+                painter.circle_stroke(hp, r_px, Stroke::new(1.5, col));
             }
         }
 
@@ -802,39 +821,61 @@ impl App {
                 self.status = "Tool mode cancelled.".into();
                 return;
             }
-            if self.pipette == super::Pipette::SoftDustIgnore {
-                if !self.settings().active(Tool::SoftDust) {
+            if let Some(tool) = self.pipette.brush_tool() {
+                if !self.settings().active(tool) {
                     self.pipette = super::Pipette::None;
                     return;
                 }
+                if resp.drag_started() || resp.clicked() {
+                    self.brush_last = None;
+                }
                 if (resp.clicked() || resp.dragged())
                     && let Some(p) = resp.interact_pointer_pos()
-                    && img_rect.contains(p)
                 {
-                    let d = to_norm(p);
-                    let (su, sv) = o.to_source(d.x, d.y);
+                    // frame-local (u, v) of a screen point, if it lies on the active frame
                     let f = &self.frames[self.active];
                     let fx0 = f.rect[0].min(f.rect[2]);
                     let fy0 = f.rect[1].min(f.rect[3]);
                     let fw = (f.rect[2] - f.rect[0]).abs().max(1e-5);
                     let fh = (f.rect[3] - f.rect[1]).abs().max(1e-5);
-                    if su >= fx0 && su <= fx0 + fw && sv >= fy0 && sv <= fy0 + fh {
-                        let u = (su - fx0) / fw;
-                        let v = (sv - fy0) / fh;
-                        let rad =
-                            (self.settings().soft_dust_brush_radius / 100.0).clamp(0.005, 0.25);
-                        let min_step = rad * 0.35;
-                        let should_add =
-                            self.settings()
-                                .soft_dust_ignore
-                                .last()
-                                .is_none_or(|&([lu, lv], _)| {
-                                    ((u - lu).powi(2) + (v - lv).powi(2)).sqrt() >= min_step
-                                });
-                        if should_add {
-                            self.settings_mut().soft_dust_ignore.push(([u, v], rad));
+                    let to_uv = |q: Pos2| -> Option<[f32; 2]> {
+                        if !img_rect.contains(q) {
+                            return None;
                         }
+                        let d = to_norm(q);
+                        let (su, sv) = o.to_source(d.x, d.y);
+                        (su >= fx0 && su <= fx0 + fw && sv >= fy0 && sv <= fy0 + fh)
+                            .then(|| [(su - fx0) / fw, (sv - fy0) / fh])
+                    };
+                    // the Erase toggle, or Alt held while painting, erases
+                    let erase = self.brush_erase || ui.input(|i| i.modifiers.alt);
+                    let rad = (self.settings().dust_brush_of(tool).size / 100.0)
+                        .clamp(1e-6, crate::state::BRUSH_MAX_PCT / 100.0);
+                    // stamps about a third of the radius apart along the pointer's path, so a
+                    // fast stroke stays continuous (ui spec §5f)
+                    let short_px = act.r.width().min(act.r.height()).max(1.0);
+                    let step_px = (rad * short_px * 0.35).max(1.0);
+                    let from = self.brush_last.unwrap_or(p);
+                    let n = ((p - from).length() / step_px).ceil().max(1.0) as usize;
+                    let first = if self.brush_last.is_some() { 1 } else { 0 };
+                    let new: Vec<_> = (first..=n)
+                        .filter_map(|i| to_uv(from + (p - from) * (i as f32 / n as f32)))
+                        .map(|at| crate::state::BrushStamp {
+                            at,
+                            radius: rad,
+                            erase,
+                        })
+                        .collect();
+                    if !new.is_empty() {
+                        self.settings_mut()
+                            .dust_brush_of_mut(tool)
+                            .stamps
+                            .extend(new);
                     }
+                    self.brush_last = Some(p);
+                }
+                if resp.drag_stopped() {
+                    self.brush_last = None;
                 }
                 return;
             }

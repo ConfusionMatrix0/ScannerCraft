@@ -1690,12 +1690,10 @@ impl App {
                     );
                 });
                 self.mask_edit = mask_edit;
+                self.dust_brush_ui(ui, Tool::IrDust);
             }
             Tool::SoftDust => {
                 self.want_large_loupe();
-                let ignore_active = self.pipette == super::Pipette::SoftDustIgnore;
-                let ignore_count = self.settings().soft_dust_ignore.len();
-                let mut clear_ignore = false;
                 self.edit_settings(|s| {
                     ui.horizontal(|ui| {
                         ui.label("Mode");
@@ -1731,44 +1729,8 @@ impl App {
                     if slider_row_def(ui, "Extension", &mut e, 0.0..=10.0, 2.0, 0, None).changed() {
                         s.soft_dust_extension = e.round() as u8;
                     }
-                    slider_row_def(
-                        ui,
-                        "Brush %",
-                        &mut s.soft_dust_brush_radius,
-                        1.0..=15.0,
-                        4.0,
-                        1,
-                        None,
-                    );
                 });
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(ignore_active, "Ignore Brush")
-                        .on_hover_text(
-                            "Paint areas on the active frame to exclude from Software Dust Removal (checkerboard overlay; Esc/right-click exits)",
-                        )
-                        .clicked()
-                    {
-                        self.pipette = if ignore_active {
-                            super::Pipette::None
-                        } else {
-                            super::Pipette::SoftDustIgnore
-                        };
-                    }
-                    if ignore_count > 0 {
-                        if ui
-                            .add(small_btn(touch(ui), "Clear"))
-                            .on_hover_text("Clear all Software Dust ignore-brush areas")
-                            .clicked()
-                        {
-                            clear_ignore = true;
-                        }
-                        ui.weak(format!("{ignore_count} pts"));
-                    }
-                });
-                if clear_ignore {
-                    self.settings_mut().soft_dust_ignore.clear();
-                }
+                self.dust_brush_ui(ui, Tool::SoftDust);
                 ui.weak(
                     "Software dust removal for B&W silver film, positive slide film, and prints.",
                 );
@@ -2268,6 +2230,90 @@ impl App {
         });
         if auto_clicked {
             self.do_action(Action::Auto, &ui.ctx().clone());
+        }
+    }
+
+    /// A dust tool's brush (ui spec §5f): mode (Clean here / Ignore here) and Edit Mask on
+    /// one row; while editing, the brush size, Erase and a hint; Clear whenever something is
+    /// painted. Nothing painted leaves the tool working on the whole frame.
+    fn dust_brush_ui(&mut self, ui: &mut egui::Ui, tool: Tool) {
+        let mode_edit = super::Pipette::brush_for(tool);
+        let editing = self.pipette == mode_edit;
+        let mut toggle_edit = false;
+        let mut clear = false;
+        let painted = !self.settings().dust_brush_of(tool).stamps.is_empty();
+        let mut erase = self.brush_erase;
+        let short_out = self.frame_short_scan_px().unwrap_or(2000.0);
+        self.edit_settings(|s| {
+            let b = s.dust_brush_of_mut(tool);
+            ui.horizontal(|ui| {
+                ui.label("Brush");
+                egui::ComboBox::from_id_salt(("dust_brush_mode", tool as u8))
+                    .selected_text(b.mode.label())
+                    .width(96.0)
+                    .show_ui(ui, |ui| {
+                        for m in crate::state::BrushMode::ALL {
+                            ui.selectable_value(&mut b.mode, m, m.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Clean here: look for dust only where you paint (green). \
+                         Ignore here: leave the painted areas alone (red). \
+                         With nothing painted the tool works on the whole frame.",
+                    );
+                toggle_edit = ui
+                    .selectable_label(editing, "Edit Mask")
+                    .on_hover_text("Paint on the active frame; Esc or right-click finishes")
+                    .clicked();
+                if painted {
+                    clear = ui
+                        .add(small_btn(touch(ui), "Clear"))
+                        .on_hover_text("Remove everything painted with this brush")
+                        .clicked();
+                }
+            });
+            if editing {
+                // brush diameter in pixels of the scan at the current resolution,
+                // logarithmic from one pixel to the largest brush (ui spec §5f)
+                let max_d = (2.0 * crate::state::BRUSH_MAX_PCT / 100.0 * short_out).max(2.0);
+                let mut d = (2.0 * b.size / 100.0 * short_out).clamp(1.0, max_d);
+                ui.horizontal(|ui| {
+                    ui.label("Brush size");
+                    let a = ui
+                        .add(
+                            egui::Slider::new(&mut d, 1.0..=max_d)
+                                .logarithmic(true)
+                                .show_value(false),
+                        )
+                        .changed();
+                    let c = typed_f32(ui, ("brush_px", tool as u8), &mut d, 1.0..=max_d, 0, 48.0);
+                    ui.label("px");
+                    if a || c {
+                        b.size = (d / 2.0 / short_out * 100.0).min(crate::state::BRUSH_MAX_PCT);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.toggle_value(&mut erase, "Erase")
+                        .on_hover_text("Remove paint instead of adding it");
+                    ui.weak("Alt + drag also erases");
+                });
+            }
+        });
+        self.brush_erase = erase;
+        if clear {
+            self.settings_mut().dust_brush_of_mut(tool).stamps.clear();
+        }
+        if toggle_edit {
+            if editing {
+                self.pipette = super::Pipette::None;
+            } else {
+                self.cancel_interactive_modes();
+                self.pipette = mode_edit;
+                self.brush_erase = false;
+                self.status =
+                    "Paint on the frame; Alt + drag erases. Esc or right-click finishes.".into();
+            }
         }
     }
 
@@ -2854,7 +2900,7 @@ fn region_mask_ui(
     target: super::MaskEdit,
 ) {
     ui.horizontal(|ui| {
-        ui.label("Mask");
+        ui.label("Region");
         egui::ComboBox::from_id_salt((id_salt, "shape"))
             .selected_text(mask.shape.label())
             .width(86.0)
@@ -2867,7 +2913,7 @@ fn region_mask_ui(
             ui.checkbox(&mut mask.invert, "Invert");
             let editing = *mask_edit == target;
             if ui
-                .selectable_label(editing, "Edit Mask")
+                .selectable_label(editing, "Edit Region")
                 .on_hover_text(
                     "Drag on the preview to draw/resize this mask without moving the red frame (Esc or right-click exits)",
                 )

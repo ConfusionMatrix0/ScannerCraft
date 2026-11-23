@@ -11,6 +11,7 @@
 //! Intended for B&W silver film, Kodachrome, and reflective prints where IR dust removal
 //! cannot separate dust from image content.
 
+use crate::brush::BrushMask;
 use rayon::prelude::*;
 
 use crate::Image16;
@@ -83,17 +84,13 @@ const MIN_DIFF: u16 = 1028;
 
 /// Run software dust and scratch removal on an RGB or 1-channel 16-bit image.
 pub fn remove(img: &Image16, set: &Settings) -> Cleaned {
-    remove_with_ignore(img, set, &[])
+    remove_with_brush(img, set, None)
 }
 
-/// Run software dust and scratch removal, excluding any circular ignore-brush stamps
-/// given in normalised frame-local coordinates `([u, v], radius_frac)` where `radius_frac`
-/// is relative to `min(width, height)`.
-pub fn remove_with_ignore(
-    img: &Image16,
-    set: &Settings,
-    ignore_circles: &[([f32; 2], f32)],
-) -> Cleaned {
+/// Run software dust and scratch removal, keeping detections only where the dust brush
+/// allows them (spec §4b): inside its painted area in Clean mode, outside it in Ignore
+/// mode, everywhere when nothing is painted.
+pub fn remove_with_brush(img: &Image16, set: &Settings, brush: Option<&BrushMask>) -> Cleaned {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let ch = img.channels() as usize;
     if w == 0 || h == 0 {
@@ -230,29 +227,12 @@ pub fn remove_with_ignore(
     let min_keep = span.saturating_sub((span as f64 * 0.8) as usize);
     filter_small_components(&mut mask, w, h, min_keep);
 
-    // Exclude user-painted Ignore Brush regions before marking or inpainting.
-    if !ignore_circles.is_empty() {
-        let wf = w as f32;
-        let hf = h as f32;
-        let short = wf.min(hf).max(1.0);
-        for &([cu, cv], rad_frac) in ignore_circles {
-            let cx = cu * wf;
-            let cy = cv * hf;
-            let rad = (rad_frac * short).max(1.0);
-            let r2 = rad * rad;
-            let x0 = ((cx - rad).floor() as isize).max(0) as usize;
-            let x1 = ((cx + rad).ceil() as isize).min(w as isize - 1).max(0) as usize;
-            let y0 = ((cy - rad).floor() as isize).max(0) as usize;
-            let y1 = ((cy + rad).ceil() as isize).min(h as isize - 1).max(0) as usize;
-            for y in y0..=y1 {
-                let dy = y as f32 + 0.5 - cy;
-                let row_off = y * w;
-                for x in x0..=x1 {
-                    let dx = x as f32 + 0.5 - cx;
-                    if dx * dx + dy * dy <= r2 {
-                        mask[row_off + x] = 0;
-                    }
-                }
+    // The dust brush (spec §4b): keep detections only where the brush allows them,
+    // before marking or inpainting. No brush (nothing painted) leaves the whole frame.
+    if let Some(allowed) = brush.and_then(|b| b.allowed(w, h)) {
+        for (m, ok) in mask.iter_mut().zip(allowed) {
+            if !ok {
+                *m = 0;
             }
         }
     }
@@ -504,6 +484,54 @@ mod tests {
             repaired_dark.abs_diff(expected_dark) < 1500,
             "dark speck not repaired: got {repaired_dark}, want ~{expected_dark}"
         );
+    }
+
+    #[test]
+    fn dust_brush_limits_where_specks_are_removed() {
+        use crate::brush::{BrushMask, BrushMode, Stamp};
+        // two equal bright specks on a flat grey, one in each half
+        let mut im = Image16::new(64, 32, 3);
+        im.data_mut().fill(20_000);
+        for (sx, sy) in [(14u32, 14u32), (46, 14)] {
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    let o = ((sx + dx) * 3) as usize;
+                    im.row_mut(sy + dy)[o..o + 3].fill(60_000);
+                }
+            }
+        }
+        let set = Settings {
+            detection: 14,
+            defect_size: 3,
+            extension: 2,
+            polarity: Polarity::Bright,
+            mode: Mode::Correct,
+            sparse: false,
+        };
+        let left = |out: &Cleaned| out.image.row(15)[15 * 3];
+        let right = |out: &Cleaned| out.image.row(15)[47 * 3];
+        // nothing painted: both specks go, as without a brush
+        let all = remove_with_brush(&im, &set, None);
+        assert!(left(&all) < 30_000 && right(&all) < 30_000);
+        // a disc painted over the left speck
+        let mut brush = BrushMask {
+            mode: BrushMode::Clean,
+            stamps: vec![Stamp {
+                at: [15.5 / 64.0, 15.5 / 32.0],
+                radius: 0.3,
+                erase: false,
+            }],
+        };
+        let clean = remove_with_brush(&im, &set, Some(&brush));
+        assert!(
+            left(&clean) < 30_000,
+            "Clean here removes the painted speck"
+        );
+        assert_eq!(right(&clean), 60_000, "and leaves the other one");
+        brush.mode = BrushMode::Ignore;
+        let ignore = remove_with_brush(&im, &set, Some(&brush));
+        assert_eq!(left(&ignore), 60_000, "Ignore here keeps the painted speck");
+        assert!(right(&ignore) < 30_000, "and removes the other one");
     }
 
     #[test]

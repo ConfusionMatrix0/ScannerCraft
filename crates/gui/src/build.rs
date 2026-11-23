@@ -411,11 +411,15 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
         dust,
         dust_region: s.dust_mask.to_imgproc(),
         soft_dust,
-        soft_dust_ignore: if s.active(Tool::SoftDust) {
-            s.soft_dust_ignore.clone()
-        } else {
-            Vec::new()
-        },
+        // the dust brushes (ui spec §5f); nothing painted means the whole frame
+        soft_dust_brush: s
+            .active(Tool::SoftDust)
+            .then(|| s.soft_dust_brush.for_chain())
+            .flatten(),
+        dust_brush: s
+            .active(Tool::IrDust)
+            .then(|| s.dust_brush.for_chain())
+            .flatten(),
         cms_in,
         gradation: Some(g),
         auto_tone,

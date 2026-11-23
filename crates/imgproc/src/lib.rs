@@ -4,6 +4,7 @@
 //! facts). The infrared plane, when present, is a separate 16-bit single-channel image.
 
 pub mod basic;
+pub mod brush;
 pub mod clone;
 pub mod color;
 pub mod dust;

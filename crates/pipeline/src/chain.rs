@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use colormgmt::CmsSettings;
 use imgproc::Image16;
+use imgproc::brush::BrushMask;
 use imgproc::clone::{self, CloneStamp};
 use imgproc::color::{ColorToGray, MaskShape, Saturation, SelectiveColor, rasterize_mask};
 use imgproc::dust;
@@ -82,8 +83,11 @@ pub struct Chain {
     pub dust_region: Option<RegionMaskSpec>,
     /// Software dust removal without IR (B&W silver film, positive slide film, prints; step 5).
     pub soft_dust: Option<softdust::Settings>,
-    /// Circular ignore-brush regions `([u, v], radius_frac)` excluded from software dust removal.
-    pub soft_dust_ignore: Vec<([f32; 2], f32)>,
+    /// Software dust removal's dust brush (software dust spec §4b), frame-local.
+    pub soft_dust_brush: Option<BrushMask>,
+    /// Infrared dust removal's dust brush (infrared dust removal spec §6.5), frame-local;
+    /// combined with `dust_region`.
+    pub dust_brush: Option<BrushMask>,
     pub cms_in: Option<CmsSettings>,
     pub gradation: Option<Gradation>,
     /// Run the automatics on the image entering the gradation stage and merge the result
@@ -147,7 +151,8 @@ impl Default for Chain {
             dust: None,
             dust_region: None,
             soft_dust: None,
-            soft_dust_ignore: Vec::new(),
+            soft_dust_brush: None,
+            dust_brush: None,
             cms_in: None,
             gradation: None,
             auto_tone: None,
@@ -330,12 +335,23 @@ impl Chain {
                 },
                 None => dust::Curves::identity(),
             };
-            let mask_bool: Option<Vec<bool>> = self.dust_region.map(|(shape, rect, invert)| {
-                rasterize_mask(img.width(), img.height(), shape, rect, invert)
+            // the region mask and the dust brush both limit where changes are kept
+            // (infrared dust removal spec §6.4, §6.5): a pixel is kept only if both allow it
+            let (iw, ih) = (img.width(), img.height());
+            let region_bool: Option<Vec<bool>> = self.dust_region.map(|(shape, rect, invert)| {
+                rasterize_mask(iw, ih, shape, rect, invert)
                     .into_iter()
                     .map(|v| v != 0)
                     .collect()
             });
+            let brush_bool = self
+                .dust_brush
+                .as_ref()
+                .and_then(|b| b.allowed(iw as usize, ih as usize));
+            let mask_bool: Option<Vec<bool>> = match (region_bool, brush_bool) {
+                (Some(r), Some(b)) => Some(r.iter().zip(&b).map(|(&r, &b)| r && b).collect()),
+                (r, b) => r.or(b),
+            };
             let region = || {
                 mask_bool.as_deref().map(|inside| dust::Region {
                     inside,
@@ -372,7 +388,7 @@ impl Chain {
         // step 5: software dust removal without IR (software dust removal, order spec §1)
         if let Some(set) = &self.soft_dust {
             let c = timed(&mut rep, "software dust removal", || {
-                softdust::remove_with_ignore(&img, set, &self.soft_dust_ignore)
+                softdust::remove_with_brush(&img, set, self.soft_dust_brush.as_ref())
             });
             rep.soft_dust = Some(c.defects);
             img = c.image;

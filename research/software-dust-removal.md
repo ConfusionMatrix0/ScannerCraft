@@ -188,6 +188,26 @@ Bright defects:
 So the defaults suit neither B&W grain at 1600 ppi nor specks of this size [I: The reference software's
 own defaults are not recorded in this spec]. Open question Q4 covers the defaults.
 
+## 4b. Dust brush (our application) [design, user 2026-11-22; I]
+
+Our addition, replacing the earlier ignore brush, which only excluded areas and was
+ineffective on its own. The user paints a mask on the frame (shared rules: ui spec §5f,
+`imgproc::brush`):
+
+- **Mode Clean here** (the default for this tool): after Stage D, every detection outside
+  the painted area is cleared (mask code 0), so only the painted areas are marked or
+  repaired.
+- **Mode Ignore here:** every detection inside the painted area is cleared instead.
+- **Nothing painted on the frame:** no restriction; the filter runs on the whole frame
+  exactly as before. "Nothing painted" is judged on the whole frame, not on the part being
+  processed, so a zoomed preview of an unpainted corner of a Clean mask changes nothing.
+- **Rasterisation:** stamps in painting order; a stamp covers pixel `(x, y)` when
+  `(x + ½, y + ½)` lies within `radius × min(width, height)` (at least ½ px) of its centre
+  `(u × width, v × height)`, and the pixel containing that centre is always covered, so a
+  one-pixel brush paints exactly one pixel; a paint stamp sets the pixel painted, an
+  erase stamp clears it.
+  Overlaps do not accumulate.
+
 ## 5. Open questions
 
 - **Q4.** The original's default Detection and Defect size, and whether the defect size

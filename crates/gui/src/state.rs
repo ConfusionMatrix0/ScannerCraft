@@ -474,6 +474,96 @@ impl RegionMask {
     }
 }
 
+/// What a dust brush's painted area means (ui spec §5f).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BrushMode {
+    /// Look for dust and scratches only in the painted area (green).
+    #[default]
+    Clean,
+    /// Look for them everywhere except the painted area (red).
+    Ignore,
+}
+
+impl BrushMode {
+    pub const ALL: [BrushMode; 2] = [BrushMode::Clean, BrushMode::Ignore];
+    pub fn label(self) -> &'static str {
+        match self {
+            BrushMode::Clean => "Clean here",
+            BrushMode::Ignore => "Ignore here",
+        }
+    }
+}
+
+/// One brush stamp in frame-local normalised coordinates; `radius` is a fraction of the
+/// frame's shorter side.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BrushStamp {
+    pub at: [f32; 2],
+    pub radius: f32,
+    #[serde(default)]
+    pub erase: bool,
+}
+
+/// A dust tool's painted mask (ui spec §5f): its mode, the brush radius in percent of the
+/// frame's shorter side (at most [`BRUSH_MAX_PCT`]; the panel sets it in scan pixels, down
+/// to a one-pixel brush), and the stamps in painting order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DustBrush {
+    pub mode: BrushMode,
+    pub size: f32,
+    pub stamps: Vec<BrushStamp>,
+}
+
+impl Default for DustBrush {
+    fn default() -> Self {
+        Self {
+            mode: BrushMode::Clean,
+            size: 4.0,
+            stamps: Vec::new(),
+        }
+    }
+}
+
+/// The largest dust brush radius, in percent of the frame's shorter side (ui spec §5f).
+pub const BRUSH_MAX_PCT: f32 = 8.0;
+
+impl DustBrush {
+    /// A brush in `mode` with nothing painted.
+    pub fn new(mode: BrushMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
+
+    pub fn to_imgproc(&self) -> imgproc::brush::BrushMask {
+        imgproc::brush::BrushMask {
+            mode: match self.mode {
+                BrushMode::Clean => imgproc::brush::BrushMode::Clean,
+                BrushMode::Ignore => imgproc::brush::BrushMode::Ignore,
+            },
+            stamps: self
+                .stamps
+                .iter()
+                .map(|s| imgproc::brush::Stamp {
+                    at: s.at,
+                    radius: s.radius,
+                    erase: s.erase,
+                })
+                .collect(),
+        }
+    }
+
+    /// The mask for the pipeline, or `None` when nothing is painted on the frame, so the
+    /// tool works on the whole frame as without a brush. Judged on a 512 × 512 raster of
+    /// the whole frame, so a zoomed preview of part of the frame agrees with the scan.
+    pub fn for_chain(&self) -> Option<imgproc::brush::BrushMask> {
+        let m = self.to_imgproc();
+        m.paints_anything(512, 512).then_some(m)
+    }
+}
+
 /// Persisted manual spot-retouch / clone stamp in frame-local normalised coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CloneStroke {
@@ -616,6 +706,8 @@ pub struct FrameSettings {
     pub dust_detection: u8,
     pub dust_size: u8,
     pub dust_mask: RegionMask,
+    /// IR Dust's dust brush; Ignore here by default (ui spec §5f).
+    pub dust_brush: DustBrush,
     // software dust removal (without IR; B&W silver film, positive slide film, prints)
     pub soft_dust_on: bool,
     pub soft_dust_mode: SoftDustMode,
@@ -623,10 +715,9 @@ pub struct FrameSettings {
     pub soft_dust_detection: u8,
     pub soft_dust_size: u8,
     pub soft_dust_extension: u8,
-    /// Ignore-brush stamps in frame-local normalised coords `([u, v], radius_frac)`.
-    pub soft_dust_ignore: Vec<([f32; 2], f32)>,
-    /// Ignore-brush radius in percent of the frame's short side (`1..=15`).
-    pub soft_dust_brush_radius: f32,
+    /// Software Dust's dust brush; Clean here by default (ui spec §5f). Replaces the
+    /// earlier ignore brush, whose stamps are not carried over.
+    pub soft_dust_brush: DustBrush,
     // manual spot-retouch / clone stamp
     pub clone_on: bool,
     pub clone_radius: f32,
@@ -732,14 +823,14 @@ impl Default for FrameSettings {
             dust_detection: 12,
             dust_size: 5,
             dust_mask: RegionMask::default(),
+            dust_brush: DustBrush::new(BrushMode::Ignore),
             soft_dust_on: true,
             soft_dust_mode: SoftDustMode::Correct,
             soft_dust_polarity: SoftDustPolarity::Both,
             soft_dust_detection: 10,
             soft_dust_size: 3,
             soft_dust_extension: 2,
-            soft_dust_ignore: Vec::new(),
-            soft_dust_brush_radius: 4.0,
+            soft_dust_brush: DustBrush::new(BrushMode::Clean),
             clone_on: true,
             clone_radius: 1.5,
             clone_feather: 50.0,
@@ -802,6 +893,23 @@ impl FrameSettings {
         self.tools.retain(|&x| x != t);
     }
 
+    /// The dust brush of `t` (IR Dust or Software Dust; ui spec §5f).
+    pub fn dust_brush_of(&self, t: Tool) -> &DustBrush {
+        if t == Tool::IrDust {
+            &self.dust_brush
+        } else {
+            &self.soft_dust_brush
+        }
+    }
+
+    pub fn dust_brush_of_mut(&mut self, t: Tool) -> &mut DustBrush {
+        if t == Tool::IrDust {
+            &mut self.dust_brush
+        } else {
+            &mut self.soft_dust_brush
+        }
+    }
+
     /// Reset one tool's values to their defaults (enable state and stack unchanged).
     pub fn reset(&mut self, t: Tool) {
         let d = FrameSettings::default();
@@ -833,6 +941,7 @@ impl FrameSettings {
                 self.dust_detection = d.dust_detection;
                 self.dust_size = d.dust_size;
                 self.dust_mask = d.dust_mask;
+                self.dust_brush = d.dust_brush;
             }
             Tool::SoftDust => {
                 self.soft_dust_mode = d.soft_dust_mode;
@@ -840,8 +949,7 @@ impl FrameSettings {
                 self.soft_dust_detection = d.soft_dust_detection;
                 self.soft_dust_size = d.soft_dust_size;
                 self.soft_dust_extension = d.soft_dust_extension;
-                self.soft_dust_ignore.clear();
-                self.soft_dust_brush_radius = d.soft_dust_brush_radius;
+                self.soft_dust_brush = d.soft_dust_brush;
             }
             Tool::Clone => {
                 self.clone_radius = d.clone_radius;

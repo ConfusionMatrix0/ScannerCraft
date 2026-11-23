@@ -425,6 +425,16 @@ If a user region mask is active, then after inpainting, every pixel outside the 
 restored to its original input value. "Outside" swaps meaning when the mask is inverted. The
 result is that the filter's changes are kept only inside the region.
 
+### 6.5 Dust brush (our application) [design, user 2026-11-22; I]
+
+Our addition. Besides the region mask (§6.4), the tool has a painted dust brush (ui spec
+§5f; rasterisation as in software dust spec §4b), by default in mode **Ignore here**:
+painted areas keep their original pixels, which protects detail the infrared pass
+misreads as dust. In mode **Clean here** only the painted areas keep the filter's changes.
+The brush works like the region mask, after inpainting: a pixel keeps the filter's result
+only if both the region mask and the brush allow it. Nothing painted on the frame means
+no restriction.
+
 ## 7. Reference pseudocode (neutral)
 
 ```

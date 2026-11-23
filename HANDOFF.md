@@ -369,6 +369,13 @@ fallback comparison, and decides whether the Software Dust defaults change.
 4. *Done (ui spec §4.2b):* **Loupe left swatch**: ours shows the raw pixel; the reference software probably shows the pixel
    after negative inversion but before adjustments. Record it in ui spec §4.2a, then change `gui/src/app/loupe.rs`.
 
+### Dust brush (2026-11-22, ui spec §5f; user-tested)
+
+IR Dust and Software Dust each have a dust brush with Clean here (green) / Ignore here
+(red); nothing painted = whole frame as before. Replaces Software Dust's Ignore Brush.
+Brush size is set in scan pixels (1 px to 8 % radius, logarithmic); the Loupe shows the
+brush outline while editing. IR Dust's shape mask row is now Region / Edit Region.
+
 ### Touchscreen mode (started 2026-11-22 on the user's go-ahead; ui spec §5e)
 
 *Built:* renamed to Touchscreen Mode (old preference key still read); Touch button at the
