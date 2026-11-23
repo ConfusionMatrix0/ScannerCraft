@@ -303,8 +303,17 @@ fn strips_along_y(
 
         // 3a. polarity of this strip: where its uniform gap rows sit, at the film base
         // (negative) or at the dark floor (positive); a tie keeps the requested polarity
-        let neg_gaps = gap_runs(&neg.gaps, mm).len();
-        let pos_gaps = gap_runs(&pos.gaps, mm).len();
+        // only runs of gap-like length vote: on a colour negative, whole picture rows can
+        // sit at the dark floor and read as long "positive gaps" [HW: a 645 strip had 5
+        // negative gaps of 1-9 mm against 7 dark runs, 6 of them 18-42 mm long]
+        let vote = |g: &[bool]| {
+            gap_runs(g, mm)
+                .into_iter()
+                .filter(|&(a, b)| ((b - a) as f32) <= MAX_GAP_MM * mm)
+                .count()
+        };
+        let neg_gaps = vote(&neg.gaps);
+        let pos_gaps = vote(&pos.gaps);
         let pol = match neg_gaps.cmp(&pos_gaps) {
             std::cmp::Ordering::Greater => Polarity::Negative,
             std::cmp::Ordering::Less => Polarity::Positive,
@@ -691,6 +700,9 @@ const FRAME_LENGTHS_MM: [f32; 6] = [36.0, 41.5, 56.0, 69.5, 76.0, 84.0];
 /// length [I: covers soft gate edges and prescan resolution; HW: E100 frames measured
 /// 36.2–36.5 mm between gaps].
 const GATE_TOLERANCE_MM: f32 = 1.5;
+/// Longest run that counts as a gap between frames in the polarity vote (step 3a) [I: our
+/// choice; gaps measured 1-9 mm on 35 mm and 120 strips, frames are 24 mm or more].
+const MAX_GAP_MM: f32 = 12.0;
 const GATE_TOLERANCE_REL: f32 = 0.04;
 /// Width given to a gap that is not seen: between two dense frames, or thinner than the
 /// working resolution resolves (older cameras space frames as close as 0.5 mm) [I].

@@ -152,9 +152,13 @@ to open light:
      2.5 × the dark floor, where the dark floor is the 5th percentile of the strip's
      central film pixels (open light excluded) [HW: E100 floor ≈ gap level].
 
-   3a. **Polarity per strip:** count gap runs (≥ 0.5 mm, not the whole strip) in each
-   model; the strip is searched as the polarity with more runs, and a tie keeps the
-   polarity of the active frame. [HW: Portra 5 negative / 0 positive runs; Kentmere
+   3a. **Polarity per strip:** count gap runs (≥ 0.5 mm and at most 12 mm long, not the
+   whole strip) in each model; the strip is searched as the polarity with more runs, and
+   a tie keeps the polarity of the active frame. The 12 mm limit [I] keeps picture rows
+   out of the vote: on a colour negative whole picture rows can sit at the dark floor
+   and read as long positive "gaps" [HW 2026-11-22: a 645 strip had 5 negative runs of
+   1–9 mm against 7 positive runs, 6 of them 18–42 mm; without the limit it was searched
+   as a positive and every frame landed off its picture]. [HW: Portra 5 negative / 0 positive runs; Kentmere
    4 / 3; E100 1 / 6.] The found frames carry their polarity, and the app gives a frame
    found as the other polarity the matching image type (Negative, or Positive).
 4. Frames:
