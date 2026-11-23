@@ -330,8 +330,79 @@ rounded and clamped to 0–65535. Later pieces see earlier repairs.
 
 **10. Mark.** Kept pixels are painted (grey 65535; colour 65535, 0, 16384).
 
+## 4e. Stability findings, 2026-11-22 [HW] — work shelved
+
+The user found that moving Detection or Defect size makes the §4d filter behave
+erratically. Measured on Test Image 1 (Kentmere 400, 1600 ppi, RAW, `scannercraft-cli
+process --keep-raw --soft-dust`), the build of commit `87ddf35`:
+
+| Detection (size 3) | Defect pixels | Time |
+|---|---|---|
+| 1 | 987 | 0.16 s |
+| 5 | 3 882 | 0.21 s |
+| 8 | 6 393 | 0.36 s |
+| 10 | 16 251 | 0.55 s |
+| 12 | 38 694 | 0.91 s |
+| 15 | 631 686 (19 % of the frame) | 104.8 s |
+| 18 | 350 | 0.39 s |
+| 20 | 369 | 0.38 s |
+
+| Defect size (Detection 10) | 1 | 2 | 3 | 4 | 6 | 8 | 10 |
+|---|---|---|---|---|---|---|---|
+| Defect pixels | 5 856 | 12 170 | 16 251 | 10 646 | 18 354 | 13 685 | 8 736 |
+
+At reduced resolution (the raw scan box-averaged, `dpi` set to match), Detection 10:
+
+| Resolution | Defect pixels | Scaled to full resolution |
+|---|---|---|
+| 1/2 (800 ppi) | 3 161 | ≈ 12 600 |
+| 1/4 (400 ppi) | 47 | ≈ 750 |
+
+**Causes [I, from the measurements and the method]:**
+
+1. **Detection moves the growth threshold** (`T_lo = T_hi × 6 / 14`). From about
+   Detection 12, `T_lo` nears the grain level and grain regions join across the frame
+   (percolation): 19 % of the frame and 105 s at 15. Beyond that, a few giant components
+   remain, the rules reject them, and the count collapses (350 at 18).
+2. **The decision is a chain of hard cut-offs on features that depend on the
+   segmentation.** Crowding counts candidates; a higher Detection makes more candidates,
+   so more components look crowded and are dropped. Counts are not monotonic.
+3. **Defect size changes the top-hat window**, which changes every score, instead of
+   only admitting larger defects.
+4. **Preview resolution.** The overview preview runs at 1/4 of the scan resolution or
+   less, where hairs are under a pixel wide and almost nothing is found. The preview
+   suggests the tool does nothing, which invites pushing the sliders into the unstable
+   range.
+
+The prototype (§4c) had been tuned at one setting on full-resolution frames; the slider
+range and the preview path were not tested.
+
+**Redesign plan (not started; shelved by the user, 2026-11-22):**
+
+- **Fixed segmentation:** candidate regions independent of every slider; growth never
+  below a fixed multiple of the grain level well above it (e.g. 5σ); region area and
+  length capped, so nothing can percolate and the time is bounded.
+- **One continuous dust score per component** (combining contrast over grain,
+  thinness, edge alignment, busyness and crowding as soft terms) instead of chained
+  cut-offs; **Detection** = a single threshold on that score, so a higher setting can
+  only add detections.
+- **Defect size** = the largest defect kept (a filter on component size), not the
+  detection window.
+- **Resolution:** detect only on data of at least half the scan resolution; the overview
+  says to zoom in, while the zoom preview and the final scan use real data.
+- **Tests:** sweep both sliders over their range on real frames and require monotonic
+  counts and bounded time.
+- **Later, if rules stay brittle:** a learned per-component decision on these features,
+  or a small segmentation network trained on synthetic dust over clean frames.
+
+**State of the code:** commit `87ddf35` (local, not pushed when shelved) contains the
+§4d filter and its wiring (raw-scan detection, Auto polarity, `dpi` scaling). The
+patch-copy fill (step 9) worked well and is worth keeping in any redesign.
+
 ## 5. Open questions
 
+- **Q5. (shelved 2026-11-22)** A robust detector for B&W silver film: the §4d rules are
+  unstable across the slider range and at preview resolution (§4e). Redesign plan in §4e.
 - **Q4.** The original's default Detection and Defect size, and whether the defect size
   is meant to scale with the scan resolution. Ours (16 / 2) over-detect on B&W grain at
   1600 ppi (§4a).

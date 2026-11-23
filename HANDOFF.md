@@ -376,7 +376,14 @@ IR Dust and Software Dust each have a dust brush with Clean here (green) / Ignor
 Brush size is set in scan pixels (1 px to 8 % radius, linear slider); the Loupe shows
 the painted mask and the brush outline while editing. IR Dust's shape mask row is now Region / Edit Region.
 
-### Software Dust rebuilt for B&W silver film (2026-11-22, soft-dust spec §4c–4d)
+### Software Dust rebuilt for B&W silver film — SHELVED (2026-11-22, soft-dust spec §4c–4e)
+
+**Shelved by the user** after testing: Detection and Defect size make it erratic
+(non-monotonic, 19 % of the frame and 105 s at Detection 15) and the overview preview
+finds almost nothing (spec §4e has the measurements, causes and a redesign plan). Do not
+resume unless the user asks. Commit `87ddf35` holds this version; it was not pushed when
+shelved.
+
 
 Prototype `tools/dust_proto.py` on the user's `Desktop\BW Test\Dust` frames (Kentmere
 400, 1600 ppi, with RAW versions), then ported to `imgproc::softdust`: detection on the
