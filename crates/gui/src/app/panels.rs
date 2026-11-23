@@ -2274,18 +2274,14 @@ impl App {
                 }
             });
             if editing {
-                // brush diameter in pixels of the scan at the current resolution,
-                // logarithmic from one pixel to the largest brush (ui spec §5f)
+                // brush diameter in pixels of the scan at the current resolution, from one
+                // pixel to the largest brush (ui spec §5f)
                 let max_d = (2.0 * crate::state::BRUSH_MAX_PCT / 100.0 * short_out).max(2.0);
                 let mut d = (2.0 * b.size / 100.0 * short_out).clamp(1.0, max_d);
                 ui.horizontal(|ui| {
                     ui.label("Brush size");
                     let a = ui
-                        .add(
-                            egui::Slider::new(&mut d, 1.0..=max_d)
-                                .logarithmic(true)
-                                .show_value(false),
-                        )
+                        .add(egui::Slider::new(&mut d, 1.0..=max_d).show_value(false))
                         .changed();
                     let c = typed_f32(ui, ("brush_px", tool as u8), &mut d, 1.0..=max_d, 0, 48.0);
                     ui.label("px");

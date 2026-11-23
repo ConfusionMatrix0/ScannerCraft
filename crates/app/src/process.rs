@@ -375,6 +375,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
             detection: a.soft_dust_detection.clamp(1, 20),
             defect_size: a.soft_dust_size.clamp(1, 10),
             extension: a.soft_dust_extension.min(10),
+            dpi: a.dpi,
             ..Default::default()
         }),
         cms_in,

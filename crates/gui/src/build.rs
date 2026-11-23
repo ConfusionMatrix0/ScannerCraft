@@ -354,24 +354,22 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
         ..Default::default()
     });
 
-    let soft_dust = s.active(Tool::SoftDust).then(|| {
-        let scaled_size =
-            ((f32::from(s.soft_dust_size) * t.scale.min(1.0)).round() as u8).clamp(1, 10);
-        softdust::Settings {
-            detection: s.soft_dust_detection.clamp(1, 20),
-            defect_size: scaled_size,
-            extension: s.soft_dust_extension.min(10),
-            polarity: match s.soft_dust_polarity {
-                SoftDustPolarity::Dark => softdust::Polarity::Dark,
-                SoftDustPolarity::Bright => softdust::Polarity::Bright,
-                SoftDustPolarity::Both => softdust::Polarity::Both,
-            },
-            mode: match s.soft_dust_mode {
-                SoftDustMode::Correct => softdust::Mode::Correct,
-                SoftDustMode::Mark => softdust::Mode::Mark,
-            },
-            sparse: false,
-        }
+    // lengths scale with the resolution the chain runs at (soft-dust spec §4d)
+    let soft_dust = s.active(Tool::SoftDust).then(|| softdust::Settings {
+        detection: s.soft_dust_detection.clamp(1, 20),
+        defect_size: s.soft_dust_size.clamp(1, 10),
+        extension: s.soft_dust_extension.min(10),
+        polarity: match s.soft_dust_polarity {
+            SoftDustPolarity::Auto => softdust::Polarity::Auto,
+            SoftDustPolarity::Dark => softdust::Polarity::Dark,
+            SoftDustPolarity::Bright => softdust::Polarity::Bright,
+            SoftDustPolarity::Both => softdust::Polarity::Both,
+        },
+        mode: match s.soft_dust_mode {
+            SoftDustMode::Correct => softdust::Mode::Correct,
+            SoftDustMode::Mark => softdust::Mode::Mark,
+        },
+        dpi: t.dpi,
     });
 
     let sharpen = s.active(Tool::Usm).then(|| {

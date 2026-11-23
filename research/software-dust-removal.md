@@ -208,6 +208,128 @@ ineffective on its own. The user paints a mask on the frame (shared rules: ui sp
   erase stamp clears it.
   Overlaps do not accumulate.
 
+## 4c. Prototype for B&W silver film, 2026-11-22 [HW] / [I]
+
+`tools/dust_proto.py` (numpy only) tries a different detector and fill on two Kentmere
+400 frames at 1600 ppi with real dust, hairs and scratches (user's test set). Detection
+runs on the RAW scan (uninverted negative, linear 16-bit grey), where dust, hairs and
+fibres block light and are darker than their surroundings; repair runs on the positive.
+
+**Detector [I: our design, tuned on two frames]:**
+
+1. `L = log2(raw + 1)`, lightly smoothed (3 × 3 mean) to tame single-grain extremes.
+2. Grain level σ: robust spread (1.4826 × median |high-pass|) per 32 × 32 tile, smoothed.
+3. Contrast: grey closing minus `L` at 7 and 21 px (the larger), divided by σ → z.
+4. Components: seeds z ≥ 14, grown through z ≥ 6 (8-connected); film edges (24 px)
+   ignored.
+5. Each component is judged on its context, not only its contrast:
+   - **compact outlier:** length < 25, area ≤ 300, peak ≥ 25 and ≥ 2 × the 99th
+     percentile of z in a ring 4–16 px around it → dust, even on texture;
+   - **busyness:** share of z ≥ 7 in that ring > 6 % → picture texture (hair, skin,
+     fabric);
+   - **crowding:** more than 8 other candidates within 120 px → picture texture
+     (tiles, foliage);
+   - **long components** (≥ 25 px): kept only if thin (≤ 12 % survives a 3 px erosion)
+     and not running along a picture edge (tone step across them ≤ 0.2 in log2, 6 px
+     out on each side);
+   - **compact components** must reach 1.3 × the local 99.9th percentile of z (sparse
+     silver clumps in thin negative areas look like tiny dust).
+
+**Fill [I]:** each defect (grown by 2 px, long ones in 20 px pieces) is replaced by the
+nearby patch, within 1.5 × its size, whose surrounding 3 px ring matches best after
+removing the mean, shifted to the ring's mean. The fill carries real grain.
+
+**Results [HW, two frames]:** the fill is excellent: hairs, loops, chunks and specks are
+replaced by grain with no visible patch or smear. Detection finds nearly all dust,
+hairs and scratches on smooth areas (walls, ceiling, door, sky-like areas), about 70
+defects per frame at 0.4–0.5 % of the pixels, where today's software dust removal found
+17 pixels on a comparable frame. The remaining errors are in textured areas: some
+picture lines (tile-edge highlights, wood grain, shirt folds, a door-frame edge) are
+taken for hairs or scratches, and a few faint hairs lying along a dark frame or a door
+edge are missed. Thresholds that fix one frame tend to break the other, which marks the
+limit of hand-set rules.
+
+**Conclusion [I]:** use this detector and fill for Software Dust on B&W film, with the
+dust brush (ui spec §5f) covering the textured cases: Clean here to restrict it to
+smooth areas or to a hair it missed, Ignore here to protect texture. A learned
+classifier for the per-component decision (trained on these features, or a small
+segmentation network on synthetic dust) is the way past the rule limit.
+
+
+
+## 4d. Our detector and fill (Rust `imgproc::softdust`), 2026-11-22 [I]
+
+Our application replaces the reference software's detector (§3) and the onion-peel repair (§4)
+with the method prototyped in §4c. §1–4 remain the record of the reference software's behaviour.
+All lengths below are given at **1600 ppi** and scale with the image's resolution
+(`s = dpi / 1600`; a length `n` becomes `max(1, round(n × s))`, with odd window sides
+rounded up to the next odd number; an area `a` becomes `a × s²`). Arithmetic is 32-bit
+floating point unless stated.
+
+**Inputs.** The image being processed (after the tone input, pipeline step 5) and, when
+the pipeline has it, the raw scan of the same frame at the same size, plus whether the
+tone input inverts a negative. Detection uses the raw scan if given, else the image.
+
+**1. Detection domain.** `L = log2(Y + 1)`, `Y` = the sample (grey) or the mean of the
+three samples (colour); `Ls` = 3 × 3 box mean of `L` (edges replicated).
+
+**2. Which features.** "Dark" = darker than the surroundings in `Ls`. Dust, hairs and
+fibres block light, so on a raw transmission scan they are always dark.
+
+| Defects setting | Raw scan given | No raw scan, negative | No raw scan, positive |
+|---|---|---|---|
+| Auto (default) | dark | bright | dark |
+| Bright | dark if negative, bright if positive | bright | bright |
+| Dark | bright if negative, dark if positive | dark | dark |
+| Both | both | both | both |
+
+(Bright and Dark name the defect as it appears in the finished picture.)
+
+**3. Grain level σ.** `hp = Ls − box5(Ls)`; per 32 × 32 tile (tiles from the top-left,
+the last ones padded by replication) `1.4826 × median |hp|`; spread to the tile's pixels
+and smoothed with a box of side tile + 1; floor `1e-4`.
+
+**4. Contrast score.** For "dark": `th = closing(Ls, k) − Ls` (closing = square maximum,
+then square minimum, side `k`); for "bright": `th = Ls − opening(Ls, k)`. `k` takes two
+sizes, 7 and `7 × Defect size` (default 3 → 21), and the larger response counts; with
+both polarities, the larger of the two. `z = th / σ`, and `z = 0` within 24 px of the
+image border (film edges).
+
+**5. Components.** Seeds `z ≥ T_hi`, grown 8-connected through `z ≥ T_lo`, with
+`T_hi = 14 × 2^((10 − Detection) / 5)` (Detection 1–20, default 10 → 14) and
+`T_lo = T_hi × 6 / 14`. Components are taken in raster order of their first seed.
+
+**6. Features per component.** Area; peak `z`; length `4 × √λ₁` (λ₁ = the larger
+eigenvalue of the covariance of its pixel coordinates); survive = the share of its pixels
+left after eroding its mask with a 7 × 7 square. In a ring from 4 to 16 px around it
+(square dilations of its mask; itself excluded): busy = the share of `z ≥ 7`, ring99 = the
+99th percentile of `z`. Side = |median over its pixels of `Ls(p + 6n) − Ls(p − 6n)`|, `n`
+the unit minor axis (rounded to whole pixels, clamped to the image). Tail = the median over
+its pixels of the local 99.9th percentile of `z` (per 64 × 64 tile, then the maximum over
+the 3 × 3 neighbouring tiles, spread and box-smoothed like σ). Crowd = the number of other
+components whose centre lies within 120 px of its centre.
+
+**7. Decision**, in this order: drop if area < 5; keep a compact outlier (length < 25,
+area ≤ 300, peak ≥ 25 and peak ≥ 2 × ring99); drop if busy > 0.06; drop if crowd > 8;
+drop a long one (length ≥ 25) if side > 0.2; keep a long one if survive ≤ 0.12, else
+drop it; drop a compact one if peak < 1.3 × tail; otherwise keep if peak ≥ `T_hi`.
+
+**8. Dust brush.** Kept pixels outside what the brush allows are cleared (§4b).
+
+**9. Repair (Correct).** Kept components, in order; one whose bounding box is longer
+than 24 px is cut into pieces of 20 px along the longer side of the box. Each piece is
+grown by `Extension` px (default 2; square dilation) into its fill area, and its ring is
+the next 3 px. Candidate sources are the same-shaped windows offset by `(dy, dx)` in
+steps of 2 within `R = max(12, 1.5 × the larger box side)`, skipping offsets smaller
+than half the box in both axes, windows outside the image, and windows whose fill area
+or ring covers a kept defect. Cost = the mean over the ring of
+`((Ysrc − mean Ysrc) − (Ytgt − mean Ytgt))²` on the current output's luminance; the lowest
+cost wins (the first found on ties, `dy` then `dx` ascending). Each channel of the fill
+area becomes the source plus the difference of the two rings' means in that channel,
+rounded and clamped to 0–65535. Later pieces see earlier repairs.
+
+**10. Mark.** Kept pixels are painted (grey 65535; colour 65535, 0, 16384).
+
 ## 5. Open questions
 
 - **Q4.** The original's default Detection and Defect size, and whether the defect size

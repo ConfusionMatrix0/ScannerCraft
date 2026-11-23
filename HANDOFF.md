@@ -373,8 +373,18 @@ fallback comparison, and decides whether the Software Dust defaults change.
 
 IR Dust and Software Dust each have a dust brush with Clean here (green) / Ignore here
 (red); nothing painted = whole frame as before. Replaces Software Dust's Ignore Brush.
-Brush size is set in scan pixels (1 px to 8 % radius, logarithmic); the Loupe shows the
-brush outline while editing. IR Dust's shape mask row is now Region / Edit Region.
+Brush size is set in scan pixels (1 px to 8 % radius, linear slider); the Loupe shows
+the painted mask and the brush outline while editing. IR Dust's shape mask row is now Region / Edit Region.
+
+### Software Dust rebuilt for B&W silver film (2026-11-22, soft-dust spec §4c–4d)
+
+Prototype `tools/dust_proto.py` on the user's `Desktop\BW Test\Dust` frames (Kentmere
+400, 1600 ppi, with RAW versions), then ported to `imgproc::softdust`: detection on the
+raw scan (dust blocks light), context rules per component, patch-copy fill that keeps real
+grain. Defects gains Auto (default). Matches the prototype within 0.2 % of the pixels and
+runs in ~0.5 s per frame. Known limits: some picture lines on texture (tile edges, wood
+grain, fabric folds) are taken for hairs, and faint hairs along a dark edge are missed;
+the dust brush covers those. Next step if needed: a learned per-component decision.
 
 ### Touchscreen mode (started 2026-11-22 on the user's go-ahead; ui spec §5e)
 

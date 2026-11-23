@@ -450,61 +450,13 @@ impl App {
             ];
             let (fw, fh) = (fx1 - fx0, fy1 - fy0);
             let short_px = act.r.width().min(act.r.height()).max(1.0);
-            // union of the stamps on a 3-point screen grid, in painting order
-            let cell = 3.0f32;
-            let mut cells = std::collections::BTreeSet::<(i32, i32)>::new();
-            for st in &brush.stamps {
+            let tint = brush_tint(brush.mode);
+            let circles = brush.stamps.iter().map(|st| {
                 let (dx, dy) = o.to_display(fx0 + st.at[0] * fw, fy0 + st.at[1] * fh);
                 let c = act.to_screen(to_screen(Pos2::new(dx, dy)));
-                let r = (st.radius * short_px).max(2.0);
-                let r2 = r * r;
-                let gy0 = ((c.y - r) / cell).floor() as i32;
-                let gy1 = ((c.y + r) / cell).ceil() as i32;
-                let gx0 = ((c.x - r) / cell).floor() as i32;
-                let gx1 = ((c.x + r) / cell).ceil() as i32;
-                for gy in gy0..=gy1 {
-                    let ddy = (gy as f32 + 0.5) * cell - c.y;
-                    for gx in gx0..=gx1 {
-                        let ddx = (gx as f32 + 0.5) * cell - c.x;
-                        if ddx * ddx + ddy * ddy <= r2 {
-                            if st.erase {
-                                cells.remove(&(gy, gx));
-                            } else {
-                                cells.insert((gy, gx));
-                            }
-                        }
-                    }
-                }
-            }
-            let tint = match brush.mode {
-                crate::state::BrushMode::Clean => Color32::from_rgba_unmultiplied(40, 200, 70, 64),
-                crate::state::BrushMode::Ignore => Color32::from_rgba_unmultiplied(230, 50, 50, 64),
-            };
-            // one rectangle per horizontal run of cells, so nothing is drawn twice
-            let mut run: Option<(i32, i32, i32)> = None; // (row, first, last)
-            let flush = |r: (i32, i32, i32)| {
-                let rect = Rect::from_min_max(
-                    Pos2::new(r.1 as f32 * cell, r.0 as f32 * cell),
-                    Pos2::new((r.2 + 1) as f32 * cell, (r.0 + 1) as f32 * cell),
-                )
-                .intersect(img_rect);
-                if rect.is_positive() {
-                    painter.rect_filled(rect, CornerRadius::ZERO, tint);
-                }
-            };
-            for &(gy, gx) in &cells {
-                run = match run {
-                    Some((ry, x0, x1)) if ry == gy && x1 + 1 == gx => Some((ry, x0, gx)),
-                    Some(r) => {
-                        flush(r);
-                        Some((gy, gx, gx))
-                    }
-                    None => Some((gy, gx, gx)),
-                };
-            }
-            if let Some(r) = run {
-                flush(r);
-            }
+                (c, (st.radius * short_px).max(2.0), st.erase)
+            });
+            paint_brush_mask(&painter, circles, 3.0, img_rect, tint);
             if let Some(hp) = resp.hover_pos()
                 && img_rect.contains(hp)
             {
@@ -1286,5 +1238,79 @@ impl App {
         let before = px(&before_img, u, v);
         self.densito = Some((before, after, (u, v)));
         self.densito_at = d;
+    }
+}
+
+/// The dust brush overlay colour (ui spec §5f): green for Clean here, red for Ignore
+/// here, at 25 % opacity.
+pub(super) fn brush_tint(mode: crate::state::BrushMode) -> Color32 {
+    match mode {
+        crate::state::BrushMode::Clean => Color32::from_rgba_unmultiplied(40, 200, 70, 64),
+        crate::state::BrushMode::Ignore => Color32::from_rgba_unmultiplied(230, 50, 50, 64),
+    }
+}
+
+/// Paint a dust brush's painted area (ui spec §5f) from its stamps as screen circles
+/// `(centre, radius, erase)` in painting order: the union on a `cell`-point grid, one
+/// rectangle per horizontal run, so overlaps are never drawn twice; clipped to `clip`.
+pub(super) fn paint_brush_mask(
+    painter: &egui::Painter,
+    circles: impl Iterator<Item = (Pos2, f32, bool)>,
+    cell: f32,
+    clip: Rect,
+    tint: Color32,
+) {
+    let mut cells = std::collections::BTreeSet::<(i32, i32)>::new();
+    for (c, r, erase) in circles {
+        // stamps wholly outside the clip cannot change what is drawn
+        if c.x + r < clip.min.x
+            || c.x - r > clip.max.x
+            || c.y + r < clip.min.y
+            || c.y - r > clip.max.y
+        {
+            continue;
+        }
+        let r2 = r * r;
+        let gy0 = ((c.y - r).max(clip.min.y) / cell).floor() as i32;
+        let gy1 = ((c.y + r).min(clip.max.y) / cell).ceil() as i32;
+        let gx0 = ((c.x - r).max(clip.min.x) / cell).floor() as i32;
+        let gx1 = ((c.x + r).min(clip.max.x) / cell).ceil() as i32;
+        for gy in gy0..=gy1 {
+            let ddy = (gy as f32 + 0.5) * cell - c.y;
+            for gx in gx0..=gx1 {
+                let ddx = (gx as f32 + 0.5) * cell - c.x;
+                if ddx * ddx + ddy * ddy <= r2 {
+                    if erase {
+                        cells.remove(&(gy, gx));
+                    } else {
+                        cells.insert((gy, gx));
+                    }
+                }
+            }
+        }
+    }
+    let mut run: Option<(i32, i32, i32)> = None; // (row, first, last)
+    let flush = |r: (i32, i32, i32)| {
+        let rect = Rect::from_min_max(
+            Pos2::new(r.1 as f32 * cell, r.0 as f32 * cell),
+            Pos2::new((r.2 + 1) as f32 * cell, (r.0 + 1) as f32 * cell),
+        )
+        .intersect(clip);
+        if rect.is_positive() {
+            painter.rect_filled(rect, CornerRadius::ZERO, tint);
+        }
+    };
+    for &(gy, gx) in &cells {
+        run = match run {
+            Some((ry, x0, x1)) if ry == gy && x1 + 1 == gx => Some((ry, x0, gx)),
+            Some(r) => {
+                flush(r);
+                Some((gy, gx, gx))
+            }
+            None => Some((gy, gx, gx)),
+        };
+    }
+    if let Some(r) = run {
+        flush(r);
     }
 }

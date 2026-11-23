@@ -388,7 +388,15 @@ impl Chain {
         // step 5: software dust removal without IR (software dust removal, order spec §1)
         if let Some(set) = &self.soft_dust {
             let c = timed(&mut rep, "software dust removal", || {
-                softdust::remove_with_brush(&img, set, self.soft_dust_brush.as_ref())
+                // detection on the raw scan, where dust blocks light (soft-dust spec §4d)
+                let negative = matches!(self.tone_input, ToneInput::Negative { .. });
+                softdust::remove_with(
+                    &img,
+                    Some(raw),
+                    negative,
+                    set,
+                    self.soft_dust_brush.as_ref(),
+                )
             });
             rep.soft_dust = Some(c.defects);
             img = c.image;

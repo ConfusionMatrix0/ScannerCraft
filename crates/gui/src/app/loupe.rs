@@ -623,8 +623,60 @@ impl App {
         );
         // one cell is one preview pixel
         let src_px_per_cell = self.src_px_per_image_px(proc.width(), proc.height());
+        let pts_per_src = cell / src_px_per_cell.max(1e-6);
+        let first = Vec2::new((cx - LOUPE_CELLS / 2) as f32, (cy - LOUPE_CELLS / 2) as f32);
+        let to_view = |d: Pos2| {
+            let px = Vec2::new(
+                (d.x - tex.min.x) / tex.width().max(1e-6) * w as f32,
+                (d.y - tex.min.y) / tex.height().max(1e-6) * h as f32,
+            );
+            rect.min + (px - first) * cell
+        };
+        self.loupe_brush_mask(ui, rect, to_view, pts_per_src);
         let centre = rect.min + Vec2::splat(cell * (LOUPE_CELLS / 2) as f32 + cell * 0.5);
-        self.loupe_brush_outline(ui, rect, centre, cell / src_px_per_cell.max(1e-6));
+        self.loupe_brush_outline(ui, rect, centre, pts_per_src);
+    }
+
+    /// The painted dust brush mask in the Loupe while it is being edited (ui spec §5f),
+    /// drawn like the preview's overlay. `to_view` maps a display-normalised point into the
+    /// view; `pts_per_src_px` is the Loupe's points per source pixel.
+    fn loupe_brush_mask(
+        &self,
+        ui: &egui::Ui,
+        view: Rect,
+        to_view: impl Fn(Pos2) -> Pos2,
+        pts_per_src_px: f32,
+    ) {
+        let Some(tool) = self.pipette.brush_tool() else {
+            return;
+        };
+        let Some(short_src) = self.frame_short_src_px() else {
+            return;
+        };
+        let f = &self.frames[self.active];
+        let brush = f.settings.dust_brush_of(tool);
+        let [fx0, fy0, fx1, fy1] = [
+            f.rect[0].min(f.rect[2]),
+            f.rect[1].min(f.rect[3]),
+            f.rect[0].max(f.rect[2]),
+            f.rect[1].max(f.rect[3]),
+        ];
+        let (fw, fh) = (fx1 - fx0, fy1 - fy0);
+        let circles = brush.stamps.iter().map(|st| {
+            let (dx, dy) = self
+                .orientation
+                .to_display(fx0 + st.at[0] * fw, fy0 + st.at[1] * fh);
+            let r = (st.radius * short_src * pts_per_src_px).max(1.0);
+            (to_view(Pos2::new(dx, dy)), r, st.erase)
+        });
+        let p = ui.painter().with_clip_rect(view);
+        super::canvas::paint_brush_mask(
+            &p,
+            circles,
+            2.0,
+            view,
+            super::canvas::brush_tint(brush.mode),
+        );
     }
 
     /// The dust brush outline in the Loupe while a brush mask is being edited (ui spec
@@ -732,7 +784,18 @@ impl App {
             );
         let pts_per_tex_px = rect.width() / (uv.width() * tex_sz.x).max(1e-6);
         let src_per_tex = self.src_px_per_image_px(tex_sz.x as u32, tex_sz.y as u32);
-        self.loupe_brush_outline(ui, rect, at, pts_per_tex_px / src_per_tex.max(1e-6));
+        let pts_per_src = pts_per_tex_px / src_per_tex.max(1e-6);
+        let to_view = |d: Pos2| {
+            let u = (d.x - tex_disp.min.x) / tex_disp.width().max(1e-6);
+            let v = (d.y - tex_disp.min.y) / tex_disp.height().max(1e-6);
+            rect.min
+                + Vec2::new(
+                    (u - uv.min.x) / uv.width().max(1e-6) * rect.width(),
+                    (v - uv.min.y) / uv.height().max(1e-6) * rect.height(),
+                )
+        };
+        self.loupe_brush_mask(ui, rect, to_view, pts_per_src);
+        self.loupe_brush_outline(ui, rect, at, pts_per_src);
     }
 }
 
