@@ -1,0 +1,27 @@
+[package]
+name = "app"
+description = "Command-line front end (GUI later)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "scannercraft-cli"
+
+[[bin]]
+name = "scannercraft-cli"
+path = "src/main.rs"
+
+[dependencies]
+scan-proto.workspace = true
+scan-usb.workspace = true
+imgproc.workspace = true
+pipeline.workspace = true
+fileout.workspace = true
+colormgmt.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

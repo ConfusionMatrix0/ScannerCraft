@@ -1,0 +1,1903 @@
+//! Background work: a preview thread (newest request wins) and a task thread (loading,
+//! prescan, scan/export). Results come back over a channel; the UI is woken with
+//! `request_repaint`.
+//!
+//! The preview is composed in two parts (frames/prescan spec §2.5): the
+//! prescan with only the tone input outside frames, and each frame's area processed with
+//! that frame's own chain. Frames whose settings and area did not change are reused.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use eframe::egui;
+use imgproc::Image16;
+use imgproc::geometry::Rotation;
+use pipeline::chain::Chain;
+
+use crate::build::{self, Target};
+use crate::scanner;
+use crate::state::{
+    Depth, FileType, Frame, FrameSettings, Holder, ImageType, Orientation, Output, Source, Tool,
+    ZoomSource,
+};
+
+/// One frame's part of a preview: its area in preview pixels and its chain.
+pub struct FrameJob {
+    pub rect: (u32, u32, u32, u32),
+    pub chain: Chain,
+}
+
+pub struct PreviewJob {
+    pub generation: u64,
+    /// Normalised `[x0, y0, x1, y1]` in source coordinates covered by `raw`.
+    pub area: [f32; 4],
+    pub raw: Arc<Image16>,
+    pub ir: Option<Arc<Image16>>,
+    pub long: Option<Arc<Image16>>,
+    /// What the preview shows outside frames (the tone input alone).
+    pub base: Chain,
+    pub frames: Vec<FrameJob>,
+    /// Rot/Flip, applied to the composed image.
+    pub rotation: Rotation,
+}
+
+pub enum Task {
+    Load(PathBuf),
+    /// Prescan the whole scan area at `dpi`; `settings` + `film_db` apply the active
+    /// filters live as strips arrive.
+    Prescan {
+        holder: Holder,
+        dpi: u32,
+        settings: Box<FrameSettings>,
+        film_db: Arc<imgproc::negative::db::FilmProfileDb>,
+        orientation: Orientation,
+    },
+    /// Zoom prescan of a single normalised region at `dpi` (frames/prescan spec §2.4).
+    /// `backdrop` is the cropped overview image in display orientation so unscanned rows
+    /// never blank to black (TC-01). `with_ir` runs an infrared pass for HQ infrared dust removal preview (TC-04).
+    ZoomPrescan {
+        holder: Holder,
+        dpi: u32,
+        rect: [f32; 4],
+        settings: Box<FrameSettings>,
+        film_db: Arc<imgproc::negative::db::FilmProfileDb>,
+        orientation: Orientation,
+        with_ir: bool,
+        /// Also scan a long-exposure pass for the Exposure Merge preview.
+        with_long: bool,
+        backdrop: Option<egui::ColorImage>,
+    },
+    /// Infrared-only pass over an already-cached zoom region so "Scan IR Preview" does not
+    /// repeat the RGB zoom prescan when a matching zoom cache is already on screen.
+    ZoomIrOnly {
+        holder: Holder,
+        dpi: u32,
+        rect: [f32; 4],
+        target_size: (u32, u32),
+    },
+    /// Only the long-exposure pass for the cached zoom region (Exposure Merge preview).
+    ZoomLongOnly {
+        holder: Holder,
+        dpi: u32,
+        rect: [f32; 4],
+        target_size: (u32, u32),
+    },
+    Export(Box<Export>),
+}
+
+/// Scan or batch scan: frames to produce from the current source.
+pub struct Export {
+    pub frames: Vec<(usize, Frame)>,
+    pub full: Arc<Image16>,
+    pub ir: Option<Arc<Image16>>,
+    pub long: Option<Arc<Image16>>,
+    pub dpi: u32,
+    pub from_scanner: bool,
+    pub holder: Holder,
+    pub output: Output,
+    pub orientation: Orientation,
+    pub film_db: Arc<imgproc::negative::db::FilmProfileDb>,
+}
+
+/// What the Scanner Status panel shows (frames/prescan spec §2.5).
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    /// "<ppi> PPI → <file>".
+    pub title: String,
+    /// (current, total) for scans.
+    pub counter: Option<(usize, usize)>,
+    pub fraction: f32,
+    pub text: String,
+}
+
+pub enum Msg {
+    Preview {
+        generation: u64,
+        area: [f32; 4],
+        image: egui::ColorImage,
+        before: egui::ColorImage,
+        processed: Arc<Image16>,
+    },
+    Loaded(Box<Source>),
+    ZoomLoaded(Box<ZoomSource>),
+    ZoomIrLoaded(Arc<Image16>),
+    /// A long-exposure pass for the cached zoom region (Exposure Merge preview).
+    ZoomLongLoaded(Arc<Image16>),
+    Status(Status),
+    /// The pass in progress, for the status thumbnail and (during a prescan) the preview.
+    Live {
+        image: egui::ColorImage,
+        main: bool,
+        area: [f32; 4],
+    },
+    /// Export finished: summary and the files written.
+    Saved(String, Vec<PathBuf>),
+    Cancelled,
+    Error(String),
+}
+
+pub struct Workers {
+    pub preview_tx: Sender<PreviewJob>,
+    pub task_tx: Sender<Task>,
+    pub rx: Receiver<Msg>,
+    /// Set to stop the running prescan or scan at the next data block.
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub fn display_image(img: &Image16) -> egui::ColorImage {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let bytes: Vec<u8> = if img.channels() == 3 {
+        img.data().iter().map(|&v| (v >> 8) as u8).collect()
+    } else {
+        img.data()
+            .iter()
+            .flat_map(|&v| {
+                let b = (v >> 8) as u8;
+                [b, b, b]
+            })
+            .collect()
+    };
+    egui::ColorImage::from_rgb([w, h], &bytes)
+}
+
+/// Downsample an **already processed** 16-bit sRGB (or grayscale) image to fit inside `side`
+/// pixels without re-applying gamma (used for the finished Scanner Status thumbnail so it
+/// matches the final filtered output).
+pub fn display_image_scaled(img: &Image16, side: u32) -> egui::ColorImage {
+    let (w, h) = (img.width(), img.height());
+    let step = (w.max(h) as f32 / side.max(1) as f32).ceil().max(1.0) as u32;
+    let (ow, oh) = ((w / step).max(1) as usize, (h / step).max(1) as usize);
+    let ch = img.channels() as usize;
+    let mut bytes = Vec::with_capacity(ow * oh * 3);
+    for sy in 0..oh {
+        let row = img.row(sy as u32 * step);
+        for sx in 0..ow {
+            let p = &row[sx * step as usize * ch..sx * step as usize * ch + ch];
+            if ch >= 3 {
+                bytes.push((p[0] >> 8) as u8);
+                bytes.push((p[1] >> 8) as u8);
+                bytes.push((p[2] >> 8) as u8);
+            } else {
+                let b = (p[0] >> 8) as u8;
+                bytes.extend_from_slice(&[b, b, b]);
+            }
+        }
+    }
+    egui::ColorImage::from_rgb([ow, oh], &bytes)
+}
+
+/// Apply `Orientation` (quarter turns clockwise, then flips — matching `build::rotation`
+/// and `Orientation::to_display`) to a packed RGB8 buffer.
+pub(crate) fn orient_rgb(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    o: Orientation,
+) -> (Vec<u8>, usize, usize) {
+    let turns = o.turns % 4;
+    if turns == 0 && !o.flip_h && !o.flip_v {
+        return (src.to_vec(), w, h);
+    }
+    let (dw, dh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+    let mut dst = vec![0u8; dw * dh * 3];
+    for sy in 0..h {
+        for sx in 0..w {
+            let (mut dx, mut dy) = match turns {
+                1 => (h - 1 - sy, sx),
+                2 => (w - 1 - sx, h - 1 - sy),
+                3 => (sy, w - 1 - sx),
+                _ => (sx, sy),
+            };
+            if o.flip_h {
+                dx = dw - 1 - dx;
+            }
+            if o.flip_v {
+                dy = dh - 1 - dy;
+            }
+            let si = (sy * w + sx) * 3;
+            let di = (dy * dw + dx) * 3;
+            dst[di..di + 3].copy_from_slice(&src[si..si + 3]);
+        }
+    }
+    (dst, dw, dh)
+}
+
+/// Apply `Orientation` to an `egui::ColorImage` (used to keep the Scanner Status thumbnail
+/// and cached overview consistent when Rot/Flip changes while idle; TC-02).
+pub(crate) fn orient_color_image(img: &egui::ColorImage, o: Orientation) -> egui::ColorImage {
+    let [w, h] = img.size;
+    let rgb: Vec<u8> = img
+        .pixels
+        .iter()
+        .flat_map(|c| [c.r(), c.g(), c.b()])
+        .collect();
+    let (out, dw, dh) = orient_rgb(&rgb, w, h, o);
+    egui::ColorImage::from_rgb([dw, dh], &out)
+}
+
+/// A quick view of raw data arriving from the scanner, at most `side` pixels on the long
+/// side, already oriented with `orientation` so the live preview and bottom-left status
+/// thumbnail never scan upside-down/unflipped and suddenly flip when done.
+pub fn live_view(
+    img: &Image16,
+    negative: bool,
+    side: u32,
+    orientation: Orientation,
+) -> egui::ColorImage {
+    live_view_over(img, img.height(), negative, side, orientation, None)
+}
+
+/// Like [`live_view`], but composites only the rows `0..scanned_rows` that have arrived
+/// from the scanner onto an optional `backdrop` (the scaled overview crop in display
+/// orientation). Unscanned rows — and early negative blocks before film-base density can
+/// be estimated — keep the backdrop so zoom prescans never blank to black (TC-01).
+pub fn live_view_over(
+    img: &Image16,
+    scanned_rows: u32,
+    negative: bool,
+    side: u32,
+    orientation: Orientation,
+    backdrop: Option<&egui::ColorImage>,
+) -> egui::ColorImage {
+    live_view_filtered(
+        img,
+        scanned_rows,
+        negative,
+        side,
+        orientation,
+        backdrop,
+        None,
+    )
+}
+
+/// Like [`live_view_over`], optionally running the active frame's full filter chain
+/// (`settings` + `film_db`) on the downsampled scanned rows so filters apply live during
+/// both full prescans and zoomed prescans.
+#[allow(clippy::too_many_arguments)]
+fn live_view_filtered(
+    img: &Image16,
+    scanned_rows: u32,
+    negative: bool,
+    side: u32,
+    orientation: Orientation,
+    backdrop: Option<&egui::ColorImage>,
+    filter: Option<(&FrameSettings, &imgproc::negative::db::FilmProfileDb)>,
+) -> egui::ColorImage {
+    let (w, h) = (img.width(), img.height());
+    let step = (w.max(h) as f32 / side as f32).ceil().max(1.0) as u32;
+    let (ow, oh) = ((w / step).max(1), (h / step).max(1));
+    let ch = img.channels() as usize;
+    let turns = orientation.turns % 4;
+    let (ow_u, oh_u) = (ow as usize, oh as usize);
+    let (dw, dh) = if turns % 2 == 1 {
+        (oh_u, ow_u)
+    } else {
+        (ow_u, oh_u)
+    };
+    let mut dst = vec![0u8; dw * dh * 3];
+    // Pre-fill from the backdrop if present, scaled bilinearly in display orientation. The
+    // backdrop is the overview's crop of this area, often only a few hundred pixels, so
+    // nearest-neighbour scaling showed it as visible blocks until the rows arrived; bilinear
+    // matches the smoothly filtered overview the canvas showed just before.
+    if let Some(bg) = backdrop
+        && bg.size[0] > 0
+        && bg.size[1] > 0
+    {
+        let [bw, bh] = bg.size;
+        // source coordinate of a destination pixel centre, and its two neighbours + weight
+        let map = |d: usize, dn: usize, sn: usize| {
+            let s = ((d as f32 + 0.5) * sn as f32 / dn as f32 - 0.5).clamp(0.0, (sn - 1) as f32);
+            let i = s.floor() as usize;
+            (i, (i + 1).min(sn - 1), s - i as f32)
+        };
+        let xs: Vec<_> = (0..dw).map(|dx| map(dx, dw, bw)).collect();
+        for dy in 0..dh {
+            let (y0, y1, fy) = map(dy, dh, bh);
+            for (dx, &(x0, x1, fx)) in xs.iter().enumerate() {
+                let p = |x: usize, y: usize| bg.pixels[y * bw + x].to_array();
+                let (a, b, c, d) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
+                let di = (dy * dw + dx) * 3;
+                for k in 0..3 {
+                    let top = f32::from(a[k]) + (f32::from(b[k]) - f32::from(a[k])) * fx;
+                    let bot = f32::from(c[k]) + (f32::from(d[k]) - f32::from(c[k])) * fx;
+                    dst[di + k] = (top + (bot - top) * fy).round() as u8;
+                }
+            }
+        }
+    }
+    let oh_scanned = scanned_rows.min(h).div_ceil(step).min(oh);
+    if scanned_rows == 0 || oh_scanned == 0 {
+        return egui::ColorImage::from_rgb([dw, dh], &dst);
+    }
+
+    // When a filter chain is provided, subsample the scanned rows into a small RGB16 image
+    // and run the active frame's actual pipeline (selected film stock, monochrome/linear,
+    // exposure, gradation, picture settings, CC, etc.) so live prescans match the preview.
+    if let Some((settings, db)) = filter
+        && ch == 3
+    {
+        let mut sub_data = Vec::with_capacity((ow * oh_scanned * 3) as usize);
+        let mut lit = 0usize;
+        for sy in 0..oh_scanned {
+            let row = img.row(sy * step);
+            for sx in 0..ow as usize {
+                let p = &row[sx * step as usize * ch..sx * step as usize * ch + ch];
+                if p[0] > 600 || p[1] > 600 || p[2] > 600 {
+                    lit += 1;
+                }
+                sub_data.extend_from_slice(&p[..3]);
+            }
+        }
+        if negative && settings.neg_levels.is_none() && lit < 16 && backdrop.is_some() {
+            return egui::ColorImage::from_rgb([dw, dh], &dst);
+        }
+        if let Some(sub) = Image16::from_vec(ow, oh_scanned, 3, sub_data) {
+            let mut s = settings.clone();
+            if s.image_type == ImageType::Negative && s.neg_levels.is_none() && s.neg_auto {
+                s.neg_levels = build::negative_levels(&sub, &s, db, s.neg_base.value);
+            }
+            let t = Target {
+                dpi: 300,
+                scale: 0.25,
+                has_ir: false,
+                has_long: false,
+            };
+            let chain = build::chain(&s, t, None, db);
+            if let Ok((proc_sub, _)) = chain.run(&sub, None) {
+                for sy in 0..oh_scanned as usize {
+                    let row = proc_sub.row(sy as u32);
+                    for sx in 0..ow_u {
+                        let (mut dx, mut dy) = match turns {
+                            1 => (oh_u - 1 - sy, sx),
+                            2 => (ow_u - 1 - sx, oh_u - 1 - sy),
+                            3 => (sy, ow_u - 1 - sx),
+                            _ => (sx, sy),
+                        };
+                        if orientation.flip_h {
+                            dx = dw - 1 - dx;
+                        }
+                        if orientation.flip_v {
+                            dy = dh - 1 - dy;
+                        }
+                        let di = (dy * dw + dx) * 3;
+                        if backdrop.is_some() && oh_scanned < oh && sy + 1 == oh_scanned as usize {
+                            dst[di] = 56;
+                            dst[di + 1] = 189;
+                            dst[di + 2] = 248;
+                        } else {
+                            dst[di] = (row[sx * 3] >> 8) as u8;
+                            dst[di + 1] = (row[sx * 3 + 1] >> 8) as u8;
+                            dst[di + 2] = (row[sx * 3 + 2] >> 8) as u8;
+                        }
+                    }
+                }
+                return egui::ColorImage::from_rgb([dw, dh], &dst);
+            }
+        }
+    }
+
+    let mut top = [1f32; 3];
+    let mut has_valid_top = !negative;
+    if negative && scanned_rows > 0 {
+        let mut v: [Vec<u16>; 3] = Default::default();
+        let row_limit = scanned_rows.min(h);
+        for y in (0..row_limit).step_by(step as usize * 2) {
+            let row = img.row(y);
+            for x in (0..w as usize).step_by(step as usize * 2) {
+                let p = &row[x * ch..x * ch + ch];
+                if p.iter().any(|&s| s > 600) && p.iter().all(|&s| s < 64000) {
+                    for c in 0..3 {
+                        v[c].push(p[c.min(ch - 1)]);
+                    }
+                }
+            }
+        }
+        if v.iter().all(|vc| vc.len() >= 8) {
+            has_valid_top = true;
+            for c in 0..3 {
+                let i = v[c].len() * 95 / 100;
+                v[c].select_nth_unstable(i);
+                top[c] = f32::from(v[c][i]).max(1.0);
+            }
+        }
+    }
+    if negative && !has_valid_top && backdrop.is_some() {
+        return egui::ColorImage::from_rgb([dw, dh], &dst);
+    }
+    for sy in 0..oh_u {
+        let src_y = sy as u32 * step;
+        if src_y >= scanned_rows {
+            continue;
+        }
+        let row = img.row(src_y);
+        for sx in 0..ow_u {
+            let p = &row[sx * step as usize * ch..sx * step as usize * ch + ch];
+            if backdrop.is_some() && p.iter().all(|&s| s == 0) {
+                continue;
+            }
+            let (mut dx, mut dy) = match turns {
+                1 => (oh_u - 1 - sy, sx),
+                2 => (ow_u - 1 - sx, oh_u - 1 - sy),
+                3 => (sy, ow_u - 1 - sx),
+                _ => (sx, sy),
+            };
+            if orientation.flip_h {
+                dx = dw - 1 - dx;
+            }
+            if orientation.flip_v {
+                dy = dh - 1 - dy;
+            }
+            let di = (dy * dw + dx) * 3;
+            const NEG_T_MIN: f32 = 0.015;
+            let neg_denom = -NEG_T_MIN.log10();
+            for c in 0..3 {
+                let s = f32::from(p[c.min(ch - 1)]);
+                let out = if negative {
+                    if p.iter().all(|&s| s == 0) {
+                        0.0
+                    } else {
+                        let t_rel = (s / top[c]).clamp(NEG_T_MIN, 1.0);
+                        (-t_rel.log10() / neg_denom).clamp(0.0, 1.0)
+                    }
+                } else {
+                    (s / 65535.0).powf(1.0 / 2.2)
+                };
+                dst[di + c] = (out * 255.0) as u8;
+            }
+        }
+    }
+    egui::ColorImage::from_rgb([dw, dh], &dst)
+}
+
+fn paste(dst: &mut Image16, src: &Image16, x: u32, y: u32) {
+    let ch = dst.channels() as usize;
+    for r in 0..src.height().min(dst.height().saturating_sub(y)) {
+        let w = src.width().min(dst.width().saturating_sub(x)) as usize;
+        let s = &src.row(r)[..w * ch];
+        let d = dst.row_mut(y + r);
+        d[x as usize * ch..x as usize * ch + w * ch].copy_from_slice(s);
+    }
+}
+
+/// Compose a preview (frames/prescan spec §2.5), returning `(after, before)` and reusing
+/// unchanged frames from `cache`.
+fn compose(
+    job: &PreviewJob,
+    cache: &mut HashMap<String, Arc<Image16>>,
+) -> Result<(Image16, Image16), String> {
+    let base_img = job.base.run(&job.raw, None).map_err(|e| e.to_string())?.0;
+    let mut img = base_img.clone();
+    let mut used = HashMap::new();
+    for f in &job.frames {
+        let (x, y, w, h) = f.rect;
+        let key = format!("{:?}|{:?}", f.rect, f.chain);
+        let part = match cache.get(&key) {
+            Some(p) => p.clone(),
+            None => {
+                let crop = |i: &Image16| i.crop(x, y, w, h);
+                let raw = crop(&job.raw);
+                let ir = job.ir.as_deref().map(crop);
+                let long = job.long.as_deref().map(crop);
+                let (p, _) = f
+                    .chain
+                    .run_with_long(&raw, ir.as_ref(), long.as_ref())
+                    .map_err(|e| e.to_string())?;
+                Arc::new(p)
+            }
+        };
+        paste(&mut img, &part, x, y);
+        used.insert(key, part);
+    }
+    *cache = used;
+    Ok((job.rotation.apply(&img), job.rotation.apply(&base_img)))
+}
+
+pub fn start(ctx: egui::Context) -> Workers {
+    let (msg_tx, rx) = channel::<Msg>();
+    let (preview_tx, preview_rx) = channel::<PreviewJob>();
+    let (task_tx, task_rx) = channel::<Task>();
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let tx = msg_tx.clone();
+    let c = ctx.clone();
+    std::thread::spawn(move || {
+        let mut cache = HashMap::new();
+        while let Ok(mut job) = preview_rx.recv() {
+            while let Ok(newer) = preview_rx.try_recv() {
+                job = newer;
+            }
+            let m = match compose(&job, &mut cache) {
+                Ok((img, before)) => Msg::Preview {
+                    generation: job.generation,
+                    area: job.area,
+                    image: display_image(&img),
+                    before: display_image(&before),
+                    processed: Arc::new(img),
+                },
+                Err(e) => Msg::Error(format!("preview: {e}")),
+            };
+            if tx.send(m).is_err() {
+                break;
+            }
+            c.request_repaint();
+        }
+    });
+
+    let stop = cancel.clone();
+    std::thread::spawn(move || {
+        while let Ok(task) = task_rx.recv() {
+            stop.store(false, Ordering::SeqCst);
+            let r = match task {
+                Task::Load(p) => load(&p).map(|s| Msg::Loaded(Box::new(s))),
+                Task::Prescan {
+                    holder,
+                    dpi,
+                    settings,
+                    film_db,
+                    orientation,
+                } => prescan(
+                    holder,
+                    dpi,
+                    &settings,
+                    &film_db,
+                    orientation,
+                    &msg_tx,
+                    &ctx,
+                    &stop,
+                )
+                .map(|s| Msg::Loaded(Box::new(s))),
+                Task::ZoomPrescan {
+                    holder,
+                    dpi,
+                    rect,
+                    settings,
+                    film_db,
+                    orientation,
+                    with_ir,
+                    with_long,
+                    backdrop,
+                } => zoom_prescan(
+                    holder,
+                    dpi,
+                    rect,
+                    &settings,
+                    &film_db,
+                    orientation,
+                    with_ir,
+                    with_long,
+                    backdrop,
+                    &msg_tx,
+                    &ctx,
+                    &stop,
+                )
+                .map(|z| Msg::ZoomLoaded(Box::new(z))),
+                Task::ZoomIrOnly {
+                    holder,
+                    dpi,
+                    rect,
+                    target_size,
+                } => zoom_extra_pass(
+                    ExtraPass::Infrared,
+                    holder,
+                    dpi,
+                    rect,
+                    target_size,
+                    &msg_tx,
+                    &ctx,
+                    &stop,
+                )
+                .map(Msg::ZoomIrLoaded),
+                Task::ZoomLongOnly {
+                    holder,
+                    dpi,
+                    rect,
+                    target_size,
+                } => zoom_extra_pass(
+                    ExtraPass::Long,
+                    holder,
+                    dpi,
+                    rect,
+                    target_size,
+                    &msg_tx,
+                    &ctx,
+                    &stop,
+                )
+                .map(Msg::ZoomLongLoaded),
+                Task::Export(e) => export(*e, &msg_tx, &ctx, &stop).map(|(t, p)| Msg::Saved(t, p)),
+            };
+            let m = match r {
+                Ok(m) => m,
+                Err(_) if stop.load(Ordering::SeqCst) => Msg::Cancelled,
+                Err(e) => Msg::Error(format!("{e:#}")),
+            };
+            if msg_tx.send(m).is_err() {
+                break;
+            }
+            ctx.request_repaint();
+        }
+    });
+
+    Workers {
+        preview_tx,
+        task_tx,
+        rx,
+        cancel,
+    }
+}
+
+/// Sends status and live images while a pass runs, at most a few times a second.
+struct Reporter<'a> {
+    tx: &'a Sender<Msg>,
+    ctx: &'a egui::Context,
+    stop: &'a AtomicBool,
+    status: Status,
+    negative: bool,
+    orientation: Orientation,
+    main: bool,
+    area: [f32; 4],
+    /// Optional scaled overview backdrop (display orientation) so zoom prescans never
+    /// blank unscanned rows to black (TC-01).
+    backdrop: Option<egui::ColorImage>,
+    /// Optional active frame settings + film DB so live prescans and Scanner Status previews
+    /// apply the frame's full filter chain in real time.
+    filter: Option<(&'a FrameSettings, &'a imgproc::negative::db::FilmProfileDb)>,
+    /// When false, status progress updates continue without overwriting the live thumbnail
+    /// (e.g. during an infrared or long-exposure pass).
+    emit_live: bool,
+    last_status: Instant,
+    last_live: Instant,
+}
+
+impl<'a> Reporter<'a> {
+    fn new(
+        tx: &'a Sender<Msg>,
+        ctx: &'a egui::Context,
+        stop: &'a AtomicBool,
+        negative: bool,
+        orientation: Orientation,
+        main: bool,
+        area: [f32; 4],
+    ) -> Self {
+        let long_ago = Instant::now() - Duration::from_secs(10);
+        Self {
+            tx,
+            ctx,
+            stop,
+            status: Status::default(),
+            negative,
+            orientation,
+            main,
+            area,
+            backdrop: None,
+            filter: None,
+            emit_live: true,
+            last_status: long_ago,
+            last_live: long_ago,
+        }
+    }
+
+    fn send(&mut self, fraction: f32, text: &str) {
+        self.status.fraction = fraction;
+        self.status.text = text.into();
+        let _ = self.tx.send(Msg::Status(self.status.clone()));
+        self.ctx.request_repaint();
+    }
+
+    /// Progress for a pass that covers `span` of the job, starting at `base`.
+    fn block(&mut self, event: scanner::PassEvent<'_>, base: f32, span: f32, label: &str) -> bool {
+        let raw = match event {
+            scanner::PassEvent::Phase(p) => {
+                // a cold lamp takes a while; say so instead of a stuck "Calibrating"
+                self.send(
+                    base,
+                    match p {
+                        scan_proto::Phase::WarmingUp => "Warming up lamp",
+                        scan_proto::Phase::Calibrating => "Calibrating",
+                    },
+                );
+                return true;
+            }
+            scanner::PassEvent::Block(raw) => raw,
+        };
+        let f = raw.fraction();
+        if self.last_status.elapsed() > Duration::from_millis(100) {
+            self.last_status = Instant::now();
+            let pct = (f * 100.0).round();
+            self.send(base + f * span, &format!("{label} ({pct}%)"));
+        }
+        if self.emit_live
+            && self.last_live.elapsed() > Duration::from_millis(400)
+            && let Ok(snap) = raw.snapshot()
+        {
+            self.last_live = Instant::now();
+            let side = if self.main { 1200 } else { 160 };
+            let scanned_rows = if f >= 1.0 {
+                snap.height()
+            } else {
+                // Leave off the partial boundary row so line-sequential RGB never shows a
+                // half-filled stripe on the leading edge.
+                ((f * snap.height() as f32).floor() as u32).saturating_sub(1)
+            };
+            let _ = self.tx.send(Msg::Live {
+                image: live_view_filtered(
+                    &snap,
+                    scanned_rows,
+                    self.negative,
+                    side,
+                    self.orientation,
+                    self.backdrop.as_ref(),
+                    self.filter,
+                ),
+                main: self.main,
+                area: self.area,
+            });
+            self.ctx.request_repaint();
+        }
+        !self.stop.load(Ordering::SeqCst)
+    }
+}
+
+fn sibling(path: &std::path::Path, suffix: &str) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    path.with_file_name(format!("{stem}{suffix}{ext}"))
+}
+
+/// Read the DPI stored in a TIFF (XResolution, inches), if any.
+fn tiff_dpi(path: &std::path::Path) -> Option<u32> {
+    use tiff_dpi::read;
+    read(path)
+}
+
+mod tiff_dpi {
+    pub fn read(path: &std::path::Path) -> Option<u32> {
+        // XResolution is a RATIONAL; parse the first IFD by hand (little or big endian).
+        let d = std::fs::read(path).ok()?;
+        let le = d.get(..2)? == b"II";
+        let u16_at = |o: usize| -> Option<u16> {
+            let b = d.get(o..o + 2)?;
+            Some(if le {
+                u16::from_le_bytes([b[0], b[1]])
+            } else {
+                u16::from_be_bytes([b[0], b[1]])
+            })
+        };
+        let u32_at = |o: usize| -> Option<u32> {
+            let b: [u8; 4] = d.get(o..o + 4)?.try_into().ok()?;
+            Some(if le {
+                u32::from_le_bytes(b)
+            } else {
+                u32::from_be_bytes(b)
+            })
+        };
+        let ifd = u32_at(4)? as usize;
+        let n = u16_at(ifd)? as usize;
+        for i in 0..n {
+            let e = ifd + 2 + 12 * i;
+            if u16_at(e)? == 282 {
+                let off = u32_at(e + 8)? as usize;
+                let (num, den) = (u32_at(off)?, u32_at(off + 4)?.max(1));
+                return Some(((f64::from(num) / f64::from(den)).round() as u32).max(1));
+            }
+        }
+        None
+    }
+}
+
+/// Load a raw colour scan with its infrared (inside the file or "<name>-ir") and long
+/// exposure ("<name>-long"), if present.
+fn load(path: &std::path::Path) -> Result<Source> {
+    let (full, mut ir) =
+        fileout::load_with_infrared(path).with_context(|| format!("reading {}", path.display()))?;
+    if full.channels() != 3 {
+        anyhow::bail!("{} is not an RGB scan", path.display());
+    }
+    if ir.is_none() {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let candidates = [
+            path.with_file_name(format!("{stem}_ir.tif")),
+            path.with_file_name(format!("{stem}_ir.tiff")),
+            sibling(path, "_ir"),
+            sibling(path, "-ir"),
+        ];
+        for p in candidates {
+            if p.exists() {
+                ir = fileout::load_tiff16(&p).ok();
+                if ir.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    let long_p = sibling(path, "-long");
+    let long = if long_p.exists() {
+        fileout::load_tiff16(&long_p).ok()
+    } else {
+        None
+    };
+    let same = |i: &Image16| (i.width(), i.height()) == (full.width(), full.height());
+    let ir = ir.filter(same);
+    let long = long.filter(same);
+    let dpi = tiff_dpi(path).unwrap_or(2400);
+    Ok(Source::new(
+        full,
+        ir,
+        long,
+        dpi,
+        Some(path.to_path_buf()),
+        false,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prescan(
+    holder: Holder,
+    dpi: u32,
+    settings: &FrameSettings,
+    film_db: &imgproc::negative::db::FilmProfileDb,
+    orientation: Orientation,
+    tx: &Sender<Msg>,
+    ctx: &egui::Context,
+    stop: &AtomicBool,
+) -> Result<Source> {
+    let negative = settings.image_type == ImageType::Negative;
+    let mut rep = Reporter::new(
+        tx,
+        ctx,
+        stop,
+        negative,
+        orientation,
+        true,
+        [0.0, 0.0, 1.0, 1.0],
+    );
+    rep.filter = Some((settings, film_db));
+    rep.status.title = format!("Prescan {dpi} PPI");
+    rep.send(0.0, "Opening scanner");
+    let mut s = scanner::open()?;
+    let (w, h) = scanner::scan_area(&mut s, holder, dpi)?;
+    rep.send(0.0, "Calibrating");
+    let full = scanner::pass(
+        &mut s,
+        holder,
+        dpi,
+        (0, 0, w, h),
+        false,
+        1.0,
+        stop,
+        &mut |raw| rep.block(raw, 0.0, 1.0, "Prescan"),
+    )?;
+    rep.send(1.0, "Finished");
+    Ok(Source::new(full, None, None, dpi, None, true))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn zoom_prescan(
+    holder: Holder,
+    dpi: u32,
+    rect: [f32; 4],
+    settings: &FrameSettings,
+    film_db: &imgproc::negative::db::FilmProfileDb,
+    orientation: Orientation,
+    with_ir: bool,
+    with_long: bool,
+    backdrop: Option<egui::ColorImage>,
+    tx: &Sender<Msg>,
+    ctx: &egui::Context,
+    stop: &AtomicBool,
+) -> Result<ZoomSource> {
+    let negative = settings.image_type == ImageType::Negative;
+    let mut rep = Reporter::new(tx, ctx, stop, negative, orientation, true, rect);
+    rep.backdrop = backdrop;
+    rep.filter = Some((settings, film_db));
+    let do_ir = with_ir && holder != Holder::Reflective;
+    rep.status.title = if do_ir {
+        format!("HQ Preview {dpi} PPI (+IR)")
+    } else {
+        format!("Zoom Prescan {dpi} PPI")
+    };
+    rep.send(0.0, "Opening scanner");
+    let mut s = scanner::open()?;
+    let (fw, fh) = scanner::scan_area(&mut s, holder, dpi)?;
+    let px = |v: f32, n: u32| ((v.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
+    let x0 = px(rect[0].min(rect[2]), fw);
+    let y0 = px(rect[1].min(rect[3]), fh);
+    let x1 = px(rect[0].max(rect[2]), fw).max((x0 + 1).min(fw));
+    let y1 = px(rect[1].max(rect[3]), fh).max((y0 + 1).min(fh));
+    let (w, h) = ((x1 - x0).max(1), (y1 - y0).max(1));
+    let actual_rect = [
+        x0 as f32 / fw.max(1) as f32,
+        y0 as f32 / fh.max(1) as f32,
+        x1 as f32 / fw.max(1) as f32,
+        y1 as f32 / fh.max(1) as f32,
+    ];
+    rep.area = actual_rect;
+    rep.send(0.0, "Calibrating");
+    let passes = 1.0 + f32::from(u8::from(do_ir)) + f32::from(u8::from(with_long));
+    let span = 1.0 / passes;
+    let raw = scanner::pass(
+        &mut s,
+        holder,
+        dpi,
+        (x0, y0, w, h),
+        false,
+        1.0,
+        stop,
+        &mut |r| rep.block(r, 0.0, span, "Zoom Prescan"),
+    )?;
+    let ir = if do_ir {
+        // Don't overwrite the visible colour preview or status thumb with raw IR strips.
+        rep.main = false;
+        rep.emit_live = false;
+        rep.filter = None;
+        Some(Arc::new(scanner::pass(
+            &mut s,
+            holder,
+            dpi,
+            (x0, y0, w, h),
+            true,
+            1.0,
+            stop,
+            &mut |r| rep.block(r, span, span, "HQ Infrared"),
+        )?))
+    } else {
+        None
+    };
+    let long = if with_long {
+        rep.main = false;
+        rep.emit_live = false;
+        rep.filter = None;
+        let base = span * (passes - 1.0);
+        Some(Arc::new(scanner::pass(
+            &mut s,
+            holder,
+            dpi,
+            (x0, y0, w, h),
+            false,
+            ME_GAIN,
+            stop,
+            &mut |r| rep.block(r, base, span, "Long Exposure"),
+        )?))
+    } else {
+        None
+    };
+    rep.send(1.0, "Finished");
+    Ok(ZoomSource {
+        rect: actual_rect,
+        dpi,
+        scale: 1.0,
+        raw: Arc::new(raw),
+        ir,
+        long,
+    })
+}
+
+/// Gain of the long-exposure pass (applied through the gamma tables, multi-exposure spec;
+/// the merge measures the real factor, ME spec Q1).
+const ME_GAIN: f64 = 4.0;
+
+/// The extra pass of [`zoom_extra_pass`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtraPass {
+    /// The infrared plane (IR Dust Removal preview).
+    Infrared,
+    /// A colour pass at [`ME_GAIN`] (Exposure Merge preview).
+    Long,
+}
+
+/// Scan only one extra pass (infrared or long exposure) for an already-cached zoom region,
+/// scaling to `target_size` if rounding differs by 1 px so it aligns with `zoom_cache.raw`.
+#[allow(clippy::too_many_arguments)]
+fn zoom_extra_pass(
+    kind: ExtraPass,
+    holder: Holder,
+    dpi: u32,
+    rect: [f32; 4],
+    target_size: (u32, u32),
+    tx: &Sender<Msg>,
+    ctx: &egui::Context,
+    stop: &AtomicBool,
+) -> Result<Arc<Image16>> {
+    let mut rep = Reporter::new(tx, ctx, stop, false, Orientation::default(), false, rect);
+    rep.emit_live = false;
+    let (title, label, infrared, gain) = match kind {
+        ExtraPass::Infrared => ("IR Preview", "Infrared Preview", true, 1.0),
+        ExtraPass::Long => ("ME Preview", "Long Exposure Preview", false, ME_GAIN),
+    };
+    rep.status.title = format!("{title} {dpi} PPI");
+    rep.send(0.0, "Opening scanner");
+    let mut s = scanner::open()?;
+    let (fw, fh) = scanner::scan_area(&mut s, holder, dpi)?;
+    let px = |v: f32, n: u32| ((v.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
+    let x0 = px(rect[0].min(rect[2]), fw);
+    let y0 = px(rect[1].min(rect[3]), fh);
+    let x1 = px(rect[0].max(rect[2]), fw).max((x0 + 1).min(fw));
+    let y1 = px(rect[1].max(rect[3]), fh).max((y0 + 1).min(fh));
+    let (w, h) = ((x1 - x0).max(1), (y1 - y0).max(1));
+    rep.send(0.0, "Calibrating");
+    let mut img = scanner::pass(
+        &mut s,
+        holder,
+        dpi,
+        (x0, y0, w, h),
+        infrared,
+        gain,
+        stop,
+        &mut |r| rep.block(r, 0.0, 1.0, label),
+    )?;
+    if (img.width(), img.height()) != target_size {
+        img = imgproc::geometry::scale(
+            &img,
+            target_size.0,
+            target_size.1,
+            imgproc::geometry::Kernel::Triangle,
+        );
+    }
+    rep.send(1.0, "Finished");
+    Ok(Arc::new(img))
+}
+
+/// Convert a 3-channel 16-bit RGB image to 1-channel 16-bit luminance grayscale (TC-11).
+fn to_gray16(img: &Image16) -> Image16 {
+    if img.channels() == 1 {
+        return img.clone();
+    }
+    let ch = img.channels() as usize;
+    let (w, h) = (img.width(), img.height());
+    let mut out = Vec::with_capacity((w * h) as usize);
+    for px in img.data().chunks_exact(ch) {
+        let r = f64::from(px[0]);
+        let g = f64::from(px[1.min(ch - 1)]);
+        let b = f64::from(px[2.min(ch - 1)]);
+        let y = (0.2126 * r + 0.7152 * g + 0.0722 * b)
+            .round()
+            .clamp(0.0, 65535.0) as u16;
+        out.push(y);
+    }
+    Image16::from_vec(w, h, 1, out).expect("same size")
+}
+
+/// Film-area size at the output resolution (scanner sources), for frame geometry.
+fn scanner_size(e: &Export, _frame: &Frame) -> Result<(u32, u32)> {
+    // the frame was measured on the prescan: same area, output resolution
+    let k = e.output.ppi as f32 / e.dpi as f32;
+    Ok((
+        (e.full.width() as f32 * k).round() as u32,
+        (e.full.height() as f32 * k).round() as u32,
+    ))
+}
+
+fn export(
+    e: Export,
+    tx: &Sender<Msg>,
+    ctx: &egui::Context,
+    stop: &AtomicBool,
+) -> Result<(String, Vec<PathBuf>)> {
+    let negative = e
+        .frames
+        .first()
+        .is_some_and(|(_, f)| f.settings.image_type == crate::state::ImageType::Negative);
+    let mut rep = Reporter::new(
+        tx,
+        ctx,
+        stop,
+        negative,
+        e.orientation,
+        false,
+        [0.0, 0.0, 1.0, 1.0],
+    );
+    std::fs::create_dir_all(&e.output.folder)
+        .with_context(|| format!("creating {}", e.output.folder.display()))?;
+    let mut scanner = if e.from_scanner {
+        Some(scanner::open()?)
+    } else {
+        None
+    };
+    let n = e.frames.len();
+    let mut saved = Vec::new();
+    // frames whose infrared plane could not be aligned (dust removal used no offset)
+    let mut unaligned: Vec<usize> = Vec::new();
+    let mut used_names = std::collections::HashSet::<String>::new();
+    let effective_ppi = ((e.output.ppi as f32) * (e.output.zoom_pct / 100.0))
+        .round()
+        .clamp(50.0, 6400.0) as u32;
+    for (k, (index, frame)) in e.frames.iter().enumerate() {
+        let base = k as f32 / n as f32;
+        let span = 1.0 / n as f32;
+        let s = &frame.settings;
+        // File Type and Color Depth are per-frame. Only TIFF and DNG
+        // support un-rendered HDR RAW output; JPEG/PNG/PSD always run the full filter chain.
+        let is_raw = s.depth.is_raw() && s.file_type.supports_raw();
+        let want_ir = e.holder != Holder::Reflective
+            && (s.active(Tool::IrDust) || (is_raw && s.depth == Depth::Raw48Ir));
+        let want_long = s.active(Tool::MultiExposure);
+        let ext = s.file_type.ext();
+        let raw_stem = frame.name.trim();
+        let stem = if !raw_stem.is_empty() {
+            raw_stem.to_string()
+        } else if n == 1 {
+            e.output.name.clone()
+        } else {
+            format!("{}_{:02}", e.output.name, index + 1)
+        };
+        let mut unique_stem = stem.clone();
+        if !used_names.insert(unique_stem.clone()) {
+            unique_stem = format!("{stem}_{:02}", index + 1);
+            used_names.insert(unique_stem.clone());
+        }
+        let name = format!("{unique_stem}.{ext}");
+        let path = e.output.folder.join(name);
+        rep.status.title = format!("{} PPI \u{2192} {}", effective_ppi, path.display());
+        rep.status.counter = Some((k + 1, n));
+        rep.negative = s.image_type == ImageType::Negative;
+        rep.filter = (!is_raw).then_some((s, &e.film_db));
+        rep.emit_live = true;
+        rep.send(
+            base,
+            if e.from_scanner {
+                "Calibrating"
+            } else {
+                "Reading"
+            },
+        );
+        if stop.load(Ordering::SeqCst) {
+            anyhow::bail!("cancelled");
+        }
+
+        // the frame's raw data at its working resolution
+        let (raw, ir, long, dpi) = if let Some(sc) = scanner.as_mut() {
+            let ppi = effective_ppi;
+            let (fw, fh) = scanner::scan_area(sc, e.holder, ppi)?;
+            let (x, y, w, h) = if is_raw {
+                frame.pixels(fw, fh)
+            } else {
+                frame.bbox_pixels(fw, fh)
+            };
+            let passes = 1.0 + f32::from(u8::from(want_ir)) + f32::from(u8::from(want_long));
+            let part = span * 0.9 / passes;
+            let raw = scanner::pass(
+                sc,
+                e.holder,
+                ppi,
+                (x, y, w, h),
+                false,
+                1.0,
+                stop,
+                &mut |r| rep.block(r, base, part, "Scanning Image"),
+            )?;
+            // Keep the filtered colour thumbnail in Scanner Status during IR / long passes.
+            rep.emit_live = false;
+            rep.filter = None;
+            let ir = if want_ir {
+                Some(scanner::pass(
+                    sc,
+                    e.holder,
+                    ppi,
+                    (x, y, w, h),
+                    true,
+                    1.0,
+                    stop,
+                    &mut |r| rep.block(r, base + part, part, "Scanning Infrared"),
+                )?)
+            } else {
+                None
+            };
+            let long = if want_long {
+                let b = base + part * (passes - 1.0);
+                Some(scanner::pass(
+                    sc,
+                    e.holder,
+                    ppi,
+                    (x, y, w, h),
+                    false,
+                    ME_GAIN,
+                    stop,
+                    &mut |r| rep.block(r, b, part, "Scanning Long Exposure"),
+                )?)
+            } else {
+                None
+            };
+            (raw, ir, long, ppi)
+        } else {
+            // a turned frame is read as its bounding box and straightened at the end; the
+            // raw formats have no fine rotation (frames spec §1)
+            let (x, y, w, h) = if is_raw {
+                frame.pixels(e.full.width(), e.full.height())
+            } else {
+                frame.bbox_pixels(e.full.width(), e.full.height())
+            };
+            let crop = |i: &Image16| i.crop(x, y, w, h);
+            (
+                crop(&e.full),
+                e.ir.as_deref().map(crop),
+                e.long.as_deref().map(crop),
+                e.dpi,
+            )
+        };
+
+        rep.send(base + span * 0.9, "Processing");
+        let mut chain = if is_raw {
+            build::raw_chain(e.orientation)
+        } else {
+            let me = long.as_ref().map(|l| build::me_factor(&raw, l));
+            // debugging aid: keep the raw normal and long passes (ME spec §4b)
+            if let (Some(dir), Some(l)) = (std::env::var_os("SCANNERCRAFT_KEEP_PASSES"), &long) {
+                let dir = std::path::PathBuf::from(dir);
+                let opts = fileout::TiffOptions {
+                    depth: fileout::OutputDepth::Bits16,
+                    ..fileout::TiffOptions::new(dpi)
+                };
+                for (name, img) in [("normal", &raw), ("long", l)] {
+                    let p = dir.join(format!("{unique_stem}_{name}.tif"));
+                    if let Err(err) = fileout::save(&p, img, &opts) {
+                        log::warn!("keeping the {name} pass: {err}");
+                    }
+                }
+            }
+            let t = Target {
+                dpi,
+                scale: 1.0,
+                has_ir: ir.is_some(),
+                has_long: long.is_some(),
+            };
+            let mut c = build::chain(s, t, me, &e.film_db);
+            c.rotation = Some(build::rotation(e.orientation));
+            c
+        };
+        // file sources: resample to the output resolution
+        if !e.from_scanner && dpi != effective_ppi {
+            let f = effective_ppi as f32 / dpi as f32;
+            chain.scale_to = Some((
+                ((raw.width() as f32 * f).round() as u32).max(1),
+                ((raw.height() as f32 * f).round() as u32).max(1),
+            ));
+        }
+        // straighten a turned frame: rotate back by its angle, output at the frame's
+        // own size (at the output resolution)
+        let k = if e.from_scanner {
+            1.0
+        } else {
+            effective_ppi as f32 / dpi as f32
+        };
+        if frame.angle != 0.0
+            && !is_raw
+            && let Some(r) = chain.rotation.as_mut()
+        {
+            let (sw, sh) = if e.from_scanner {
+                scanner_size(&e, frame)?
+            } else {
+                (e.full.width(), e.full.height())
+            };
+            let (_, _, fw, fh) = frame.pixels(sw, sh);
+            r.fine_degrees = -f64::from(frame.angle);
+            r.size = Some((
+                ((fw as f32 * k).round() as u32).max(1),
+                ((fh as f32 * k).round() as u32).max(1),
+            ));
+        }
+        let (img, report) = chain
+            .run_with_long(&raw, ir.as_ref(), long.as_ref())
+            .map_err(|er| anyhow::anyhow!("frame {}: {er}", index + 1))?;
+        if report.dust_offset_fallback {
+            unaligned.push(index + 1);
+        }
+
+        let icc = if !e.output.embed_profile {
+            None
+        } else if is_raw {
+            build::raw_profile(s)
+        } else if s.depth.is_gray() {
+            None
+        } else {
+            build::output_profile()
+        };
+        let out_depth = if s.depth.is_8bit() {
+            fileout::OutputDepth::Bits8
+        } else {
+            fileout::OutputDepth::Bits16
+        };
+        let gray_img;
+        let out_img: &Image16 = if s.depth.is_gray() {
+            gray_img = to_gray16(&img);
+            &gray_img
+        } else {
+            &img
+        };
+        let mut frame_meta = e.output.metadata.to_fileout();
+        if frame_meta.film_stock.trim().is_empty() && s.image_type == ImageType::Negative {
+            frame_meta.film_stock = format!("{} {} {}", s.neg_vendor, s.neg_type, s.neg_iso);
+        }
+        let meta_ref = (!frame_meta.is_empty()).then_some(&frame_meta);
+
+        let out = SaveArgs {
+            img: out_img,
+            depth: out_depth,
+            ppi: effective_ppi,
+            icc: icc.as_deref(),
+            meta: meta_ref,
+            jpeg_quality: s.jpeg_quality,
+            is_raw,
+            output: &e.output,
+        };
+        save_file(s.file_type, &path, &out)?;
+        // the same image in the second format, if on (not scanned again)
+        if let Some(ft2) = s.second() {
+            let dir = e.output.second_folder(&e.output.folder, ft2);
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+            let path2 = dir.join(format!("{unique_stem}.{}", ft2.ext()));
+            save_file(ft2, &path2, &out)?;
+            saved.push(path2);
+        }
+        // For 48 Bit RAW + IR (TIFF or DNG), save the infrared dust plane as a separate
+        // 16-bit greyscale `<filename>_ir.tif` so any editor can inspect or use it directly.
+        if is_raw
+            && s.depth == Depth::Raw48Ir
+            && let Some(ir_raw) = ir.as_ref()
+        {
+            let ir_scaled = match chain.scale_to {
+                Some((w, h)) => {
+                    imgproc::geometry::scale(ir_raw, w, h, pipeline::chain::RUNTIME_KERNEL)
+                }
+                None => ir_raw.clone(),
+            };
+            let ir_oriented = build::rotation(e.orientation).apply(&ir_scaled);
+            let ir_path = e.output.folder.join(format!("{unique_stem}_ir.tif"));
+            let ir_opts = fileout::TiffOptions {
+                depth: fileout::OutputDepth::Bits16,
+                icc: None,
+                infrared: None,
+                metadata: meta_ref,
+                ..fileout::TiffOptions::new(effective_ppi)
+            };
+            fileout::save(&ir_path, &ir_oriented, &ir_opts)?;
+            saved.push(ir_path);
+        }
+        // Show the finished processed frame in Scanner Status with ALL filters applied
+        // (direct sRGB downsample when processed; linear gamma view only for RAW output).
+        let thumb_img = if is_raw {
+            live_view(out_img, false, 160, Orientation::default())
+        } else {
+            display_image_scaled(out_img, 160)
+        };
+        let _ = tx.send(Msg::Live {
+            image: thumb_img,
+            main: false,
+            area: [0.0, 0.0, 1.0, 1.0],
+        });
+        saved.push(path);
+    }
+    rep.send(1.0, "Finished");
+    let text = match saved.as_slice() {
+        [one] => format!("Saved {}", one.display()),
+        many => format!(
+            "Saved {} files to {}",
+            many.len(),
+            e.output.folder.display()
+        ),
+    };
+    let text = if unaligned.is_empty() {
+        text
+    } else {
+        let list: Vec<String> = unaligned.iter().map(|i| i.to_string()).collect();
+        format!(
+            "{text}. IR dust removal could not align the infrared plane for frame {}; it \
+             used no offset.",
+            list.join(", ")
+        )
+    };
+    Ok((text, saved))
+}
+
+/// What a frame's output file is written from: the processed image and its options.
+struct SaveArgs<'a> {
+    img: &'a Image16,
+    depth: fileout::OutputDepth,
+    ppi: u32,
+    icc: Option<&'a [u8]>,
+    meta: Option<&'a fileout::meta::Metadata>,
+    jpeg_quality: u8,
+    /// Un-rendered HDR RAW output (TIFF/DNG only).
+    is_raw: bool,
+    output: &'a Output,
+}
+
+/// Save one output file in format `ft`. JPEG is always written 8-bit, whatever `depth`.
+fn save_file(ft: FileType, path: &std::path::Path, a: &SaveArgs) -> anyhow::Result<()> {
+    match ft {
+        FileType::Dng => {
+            let o = fileout::dng::DngOptions {
+                dpi: a.ppi,
+                model: "Epson GT-X980",
+                software: concat!("ScannerCraft ", env!("CARGO_PKG_VERSION")),
+                // a RAW DNG describes its data with its own tags, not an ICC profile
+                icc: if a.is_raw { None } else { a.icc },
+                is_srgb: !a.is_raw,
+                compression: a.output.dng_compression.to_fileout(),
+            };
+            fileout::dng::save_linear_dng(path, a.img, &o)?;
+        }
+        FileType::Png => {
+            fileout::formats::save_png_with_meta(path, a.img, a.depth, a.ppi, a.icc, a.meta)?;
+        }
+        FileType::Jpeg => {
+            fileout::formats::save_jpeg_with_meta(
+                path,
+                a.img,
+                a.jpeg_quality,
+                a.ppi,
+                a.icc,
+                a.meta,
+            )?;
+        }
+        FileType::Psd => {
+            fileout::formats::save_psd(path, a.img, a.depth, a.ppi, a.icc)?;
+        }
+        FileType::Jpeg2000 => {
+            fileout::jp2::save_jp2(path, a.img, a.depth, a.output.jp2.to_fileout(), a.icc)?;
+        }
+        FileType::Pdf => {
+            fileout::pdf::save_pdf(
+                path,
+                &[fileout::pdf::Page {
+                    image: a.img,
+                    dpi: a.ppi,
+                }],
+                a.depth,
+                a.icc,
+            )?;
+        }
+        FileType::Tiff => {
+            let opts = fileout::TiffOptions {
+                depth: a.depth,
+                compression: a.output.tiff_compression.to_fileout(),
+                icc: a.icc,
+                infrared: None,
+                metadata: a.meta,
+                ..fileout::TiffOptions::new(a.ppi)
+            };
+            fileout::save(path, a.img, &opts)?;
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{FrameSettings, ImageType};
+
+    fn strip() -> Image16 {
+        // a raw "negative": orange-ish base with a darker band
+        let (w, h) = (240u32, 160u32);
+        let mut im = Image16::new(w, h, 3);
+        for y in 0..h {
+            for x in 0..w {
+                let d = if (60..180).contains(&x) { 0.5 } else { 1.0 };
+                let p = [50000.0 * d, 30000.0 * d, 18000.0 * d];
+                let o = (x * 3) as usize;
+                for (c, v) in p.iter().enumerate() {
+                    im.row_mut(y)[o + c] = (v + ((x * 7 + y * 3) % 900) as f64) as u16;
+                }
+            }
+        }
+        im
+    }
+
+    fn run(depth: Depth, file_type: FileType, with_ir: bool) -> Vec<PathBuf> {
+        run_angle(depth, file_type, with_ir, 0.0)
+    }
+
+    fn run_angle(depth: Depth, file_type: FileType, with_ir: bool, angle: f32) -> Vec<PathBuf> {
+        let dir = std::env::temp_dir().join(format!(
+            "gui-export-{}-{:?}-{:?}-{}",
+            std::process::id(),
+            depth,
+            file_type,
+            angle
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let full = Arc::new(strip());
+        let ir = with_ir
+            .then(|| Arc::new(Image16::from_vec(240, 160, 1, vec![40000; 240 * 160]).unwrap()));
+        let s = FrameSettings {
+            image_type: ImageType::Negative,
+            file_type,
+            depth,
+            tools: if with_ir {
+                vec![Tool::Usm, Tool::IrDust]
+            } else {
+                vec![Tool::Usm]
+            },
+            ..Default::default()
+        };
+        let db = Arc::new(imgproc::negative::db::FilmProfileDb::new());
+        let mut f1 = Frame::default_for_area();
+        f1.name = "Image 1".into();
+        f1.settings = s.clone();
+        f1.settings.neg_levels = crate::build::negative_levels(&full, &s, &db, None);
+        f1.angle = angle;
+        let mut f2 = f1.clone();
+        f2.name = "Image 2".into();
+        f2.rect = [0.1, 0.1, 0.5, 0.6];
+        let e = Export {
+            frames: vec![(0, f1), (1, f2)],
+            full,
+            ir,
+            long: None,
+            dpi: 1200,
+            from_scanner: false,
+            holder: Holder::Film,
+            output: Output {
+                name: "t".into(),
+                folder: dir.clone(),
+                ppi: 600,
+                zoom_pct: 100.0,
+                embed_profile: true,
+                ..Default::default()
+            },
+            orientation: Orientation {
+                turns: 1,
+                ..Default::default()
+            },
+            film_db: db,
+        };
+        let (tx, _rx) = channel();
+        let (msg, _) = export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+        let expected_files = if depth == Depth::Raw48Ir && file_type.supports_raw() && with_ir {
+            4
+        } else {
+            2
+        };
+        assert!(msg.contains(&format!("{expected_files} files")), "{msg}");
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn batch_export_tiff_24_and_48() {
+        let files = run(Depth::Bits48, FileType::Tiff, false);
+        assert_eq!(files.len(), 2);
+        let a = fileout::load_tiff16(&files[0]).unwrap();
+        // 600 ppi from 1200: half size, then turned a quarter (width and height swap)
+        assert_eq!((a.width(), a.height()), (72, 108));
+        let files = run(Depth::To24, FileType::Tiff, false);
+        let b = fileout::load_tiff16(&files[1]).unwrap();
+        assert!(b.data().iter().all(|v| v % 257 == 0), "8-bit data widened");
+    }
+
+    #[test]
+    fn turned_frame_comes_out_straight_at_its_own_size() {
+        let files = run_angle(Depth::Bits48, FileType::Tiff, false, 6.0);
+        let a = fileout::load_tiff16(&files[0]).unwrap();
+        // same size as the unturned frame: 600 ppi from 1200, then a quarter turn
+        assert_eq!((a.width(), a.height()), (72, 108));
+    }
+
+    #[test]
+    fn raw_ir_writes_sibling_ir_and_dng_writes() {
+        let files = run(Depth::Raw48Ir, FileType::Tiff, true);
+        // 2 main TIFFs + 2 separate `<name>_ir.tif` infrared files.
+        assert_eq!(files.len(), 4);
+        let ir_files: Vec<_> = files
+            .iter()
+            .filter(|p| {
+                p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.ends_with("_ir"))
+            })
+            .collect();
+        assert_eq!(ir_files.len(), 2);
+        let ir_im = fileout::load_tiff16(ir_files[0]).unwrap();
+        assert_eq!(ir_im.channels(), 1);
+        // DNG RAW + IR also writes a sibling `_ir.tif` file.
+        let dng_files = run(Depth::Raw48Ir, FileType::Dng, true);
+        assert_eq!(dng_files.len(), 4);
+        assert!(dng_files.iter().any(|p| p.extension().unwrap() == "dng"));
+        assert!(dng_files.iter().any(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.ends_with("_ir"))
+        }));
+        let files = run(Depth::Bits48, FileType::Dng, false);
+        assert!(files[0].extension().unwrap() == "dng");
+        let files = run(Depth::Bits48, FileType::Png, false);
+        assert!(files[0].extension().unwrap() == "png");
+        let files = run(Depth::To24, FileType::Jpeg, false);
+        assert!(files[0].extension().unwrap() == "jpg");
+        let files = run(Depth::Bits48, FileType::Psd, false);
+        assert!(files[0].extension().unwrap() == "psd");
+    }
+
+    #[test]
+    fn jpeg2000_and_pdf_export_at_16_and_8_bits() {
+        for depth in [Depth::Bits48, Depth::To24] {
+            let files = run(depth, FileType::Jpeg2000, false);
+            assert_eq!(files[0].extension().unwrap(), "jp2");
+            let b = std::fs::read(&files[0]).unwrap();
+            assert_eq!(&b[4..8], b"jP  ", "JP2 signature box");
+            let files = run(depth, FileType::Pdf, false);
+            assert_eq!(files[0].extension().unwrap(), "pdf");
+            let b = std::fs::read(&files[0]).unwrap();
+            assert!(b.starts_with(b"%PDF-1.5") && b.ends_with(b"%%EOF\n"));
+            let bpc = if depth == Depth::Bits48 { "16" } else { "8" };
+            let needle = format!("/BitsPerComponent {bpc}");
+            assert!(b.windows(needle.len()).any(|w| w == needle.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn orient_rgb_matches_rotation_stage() {
+        let (w, h) = (5u32, 3u32);
+        let mut im16 = Image16::new(w, h, 3);
+        let mut rgb8 = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let r = (x * 40 + 10) as u8;
+                let g = (y * 70 + 20) as u8;
+                let b = ((x + y) * 25 + 5) as u8;
+                rgb8.extend_from_slice(&[r, g, b]);
+                let i = ((y * w + x) * 3) as usize;
+                im16.data_mut()[i] = u16::from(r) * 257;
+                im16.data_mut()[i + 1] = u16::from(g) * 257;
+                im16.data_mut()[i + 2] = u16::from(b) * 257;
+            }
+        }
+        for turns in 0..4 {
+            for flip_h in [false, true] {
+                for flip_v in [false, true] {
+                    let o = Orientation {
+                        turns,
+                        flip_h,
+                        flip_v,
+                    };
+                    let (got, dw, dh) = orient_rgb(&rgb8, w as usize, h as usize, o);
+                    let want = build::rotation(o).apply(&im16);
+                    assert_eq!((dw as u32, dh as u32), (want.width(), want.height()));
+                    let want8: Vec<u8> = want.data().iter().map(|&v| (v >> 8) as u8).collect();
+                    assert_eq!(got, want8, "mismatch for {o:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn live_view_over_preserves_backdrop_for_unscanned_rows() {
+        // TC-01: unscanned rows (zeroed in RawPass snapshot) must keep the backdrop instead
+        // of blanking to black.
+        let bg = egui::ColorImage::from_rgb([4, 4], &[120u8; 4 * 4 * 3]);
+        let raw = Image16::new(4, 4, 3); // all zeros = nothing scanned yet
+        let out = live_view_over(&raw, 0, true, 16, Orientation::default(), Some(&bg));
+        assert_eq!(out.size, [4, 4]);
+        assert!(
+            out.pixels
+                .iter()
+                .all(|p| p.r() == 120 && p.g() == 120 && p.b() == 120)
+        );
+    }
+
+    #[test]
+    fn backdrop_is_scaled_smoothly_not_in_blocks() {
+        // a 2 × 1 backdrop (black, white) enlarged to 16 × 8: bilinear scaling gives a
+        // ramp of greys between them; nearest-neighbour gave two flat blocks
+        let bg = egui::ColorImage::from_rgb([2, 1], &[0, 0, 0, 255, 255, 255]);
+        let raw = Image16::new(16, 8, 3);
+        let out = live_view_over(&raw, 0, false, 16, Orientation::default(), Some(&bg));
+        assert_eq!(out.size, [16, 8]);
+        let row: Vec<u8> = (0..16).map(|x| out.pixels[x].r()).collect();
+        assert_eq!((row[0], row[15]), (0, 255), "{row:?}");
+        let greys = row.iter().filter(|&&v| v > 10 && v < 245).count();
+        assert!(greys >= 6, "{row:?}");
+        assert!(row.windows(2).all(|w| w[0] <= w[1]), "{row:?}");
+    }
+
+    #[test]
+    fn batch_export_grayscale_writes_single_channel() {
+        // TC-11: grayscale depths produce 1-channel TIFFs.
+        let files = run(Depth::Gray8, FileType::Tiff, false);
+        let im = fileout::load_tiff16(&files[0]).unwrap();
+        assert_eq!(im.channels(), 1);
+        assert!(im.data().iter().all(|v| v % 257 == 0));
+    }
+
+    #[test]
+    fn jpeg_never_skips_negative_inversion_or_ir_dust_even_if_depth_was_raw() {
+        let dir = std::env::temp_dir().join(format!("gui-jpg-neg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (w, h) = (128u32, 128u32);
+        // Smooth dark negative with aligned dust specks visible in both RGB and IR so IR
+        // registration aligns and both negative inversion and IR dust removal execute.
+        let mut raw_data = Vec::with_capacity((w * h * 3) as usize);
+        let mut ir_data = vec![45_000u16; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let base = 10_000 + (x as u16) * 40 + (y as u16) * 20;
+                raw_data.extend([base, base / 2, base / 3]);
+            }
+        }
+        for &(cx, cy) in &[(32usize, 32usize), (64, 64), (96, 96)] {
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let x = cx + dx;
+                    let y = cy + dy;
+                    let i = (y * w as usize + x) * 3;
+                    raw_data[i] = 1_000;
+                    raw_data[i + 1] = 1_000;
+                    raw_data[i + 2] = 1_000;
+                    ir_data[y * w as usize + x] = 4_000;
+                }
+            }
+        }
+        let raw = Image16::from_vec(w, h, 3, raw_data).unwrap();
+        let ir = Image16::from_vec(w, h, 1, ir_data).unwrap();
+        let mut settings = FrameSettings {
+            image_type: ImageType::Negative,
+            neg_auto: false,
+            file_type: FileType::Jpeg,
+            depth: Depth::Raw48, // deliberately RAW to test defense-in-depth
+            ..Default::default()
+        };
+        settings.open(Tool::IrDust);
+        let frame = Frame {
+            rect: [0.0, 0.0, 1.0, 1.0],
+            angle: 0.0,
+            name: "neg_jpg".into(),
+            queued: true,
+            settings,
+        };
+        let e = Export {
+            frames: vec![(0, frame)],
+            full: Arc::new(raw),
+            ir: Some(Arc::new(ir)),
+            long: None,
+            dpi: 600,
+            from_scanner: false,
+            holder: Holder::Film,
+            output: Output {
+                name: "neg_jpg".into(),
+                folder: dir.clone(),
+                ppi: 600,
+                embed_profile: false,
+                ..Default::default()
+            },
+            orientation: Orientation::default(),
+            film_db: Arc::new(imgproc::negative::db::FilmProfileDb::new()),
+        };
+        let (tx, _rx) = channel();
+        let (_, paths) =
+            export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(paths.len(), 1);
+        let bytes = std::fs::read(&paths[0]).unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8], "valid JPEG");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_export_uses_per_frame_file_types_and_emits_filtered_status_preview() {
+        let dir = std::env::temp_dir().join(format!("gui-perframe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let full = Arc::new(strip());
+        let db = Arc::new(imgproc::negative::db::FilmProfileDb::new());
+
+        let mut f1 = Frame::default_for_area();
+        f1.name = "frame_tif".into();
+        f1.settings.file_type = FileType::Tiff;
+        f1.settings.depth = Depth::Bits48;
+
+        let mut f2 = Frame::default_for_area();
+        f2.name = "frame_jpg".into();
+        f2.rect = [0.1, 0.1, 0.5, 0.6];
+        f2.settings.file_type = FileType::Jpeg;
+        f2.settings.depth = Depth::To24;
+        f2.settings.image_type = ImageType::Negative;
+        f2.settings.neg_levels = crate::build::negative_levels(&full, &f2.settings, &db, None);
+
+        let e = Export {
+            frames: vec![(0, f1), (1, f2)],
+            full,
+            ir: None,
+            long: None,
+            dpi: 600,
+            from_scanner: false,
+            holder: Holder::Film,
+            output: Output {
+                name: "batch".into(),
+                folder: dir.clone(),
+                ppi: 600,
+                zoom_pct: 100.0,
+                embed_profile: false,
+                ..Default::default()
+            },
+            orientation: Orientation::default(),
+            film_db: db,
+        };
+        let (tx, rx) = channel();
+        let (_, paths) =
+            export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0].extension().unwrap(), "tif");
+        assert_eq!(paths[1].extension().unwrap(), "jpg");
+
+        let previews = rx
+            .try_iter()
+            .filter(|m| matches!(m, Msg::Live { main: false, .. }))
+            .count();
+        assert_eq!(
+            previews, 2,
+            "each exported frame should publish a processed status preview"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn second_format_is_saved_in_its_subfolder() {
+        let dir = std::env::temp_dir().join(format!("gui-second-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut f = Frame::default_for_area();
+        f.name = "both".into();
+        f.settings.file_type = FileType::Tiff;
+        f.settings.depth = Depth::Bits48;
+        f.settings.second_file_type = Some(FileType::Jpeg);
+        assert_eq!(f.settings.file_types_label(), "TIFF, JPEG");
+        let e = Export {
+            frames: vec![(0, f)],
+            full: Arc::new(strip()),
+            ir: None,
+            long: None,
+            dpi: 600,
+            from_scanner: false,
+            holder: Holder::Film,
+            output: Output {
+                name: "x".into(),
+                folder: dir.clone(),
+                ppi: 600,
+                embed_profile: false,
+                second_in_subfolder: true,
+                ..Default::default()
+            },
+            orientation: Orientation::default(),
+            film_db: Arc::new(imgproc::negative::db::FilmProfileDb::new()),
+        };
+        let (tx, _rx) = channel();
+        let (_, paths) =
+            export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        assert!(paths.contains(&dir.join("both.tif")), "{paths:?}");
+        let jpg = dir.join("JPEG").join("both.jpg");
+        assert!(paths.contains(&jpg), "{paths:?}");
+        // a real JPEG (SOI marker) beside a 16-bit TIFF of the same scan
+        let bytes = std::fs::read(&jpg).unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        assert!(fileout::load_tiff16(&dir.join("both.tif")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,918 @@
+//! Panel settings → processing chain (`pipeline::chain`).
+//!
+//! A tool takes part only when it is in the frame's tool stack and switched on
+//! ([`FrameSettings::active`]). Slider conventions are our own; each mapping is noted below.
+
+use colormgmt::{CmsSettings, ProfileSource};
+use imgproc::Image16;
+use imgproc::color::{ColorToGray, Saturation};
+use imgproc::dust;
+use imgproc::geometry::Rotation;
+use imgproc::grain::GrainReduction;
+use imgproc::multiexp::{self, MultiExposure};
+use imgproc::negative::{self, Profile, db::FilmProfileDb};
+use imgproc::sharpen::Sharpen;
+use imgproc::softdust;
+use imgproc::tone::auto::AutoOptions;
+use imgproc::tone::gradation::{ChannelTone, Gradation};
+use pipeline::chain::{Chain, ToneInput};
+
+use crate::state::{
+    DustMode, FrameSettings, ImageType, NegLevels, Orientation, SoftDustMode, SoftDustPolarity,
+    Tool,
+};
+
+/// Where the chain will run.
+#[derive(Debug, Clone, Copy)]
+pub struct Target {
+    /// Resolution of the image the chain runs on.
+    pub dpi: u32,
+    /// Size relative to the full-resolution scan (1 = final output; < 1 = preview).
+    pub scale: f32,
+    pub has_ir: bool,
+    pub has_long: bool,
+}
+
+/// Default scanner source name for the GT-X980 (aliased to `"EpsonV700"` in `FilmProfileDb`,
+/// negative spec §4.1).
+pub const SCANNER_SOURCE: &str = "EpsonV800";
+
+/// Where the user's custom film profile database is saved: `profiles.filmdb` in the
+/// app's configuration folder (`persist::config_dir`), next to the preferences. Inside the
+/// Flatpak sandbox this resolves to the app's own writable config folder.
+pub fn user_film_db_path() -> std::path::PathBuf {
+    crate::persist::config_dir().join("profiles.filmdb")
+}
+
+/// The location used by earlier builds (`~/.scannercraft/profiles.filmdb`).
+fn legacy_user_film_db_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| {
+            std::path::PathBuf::from(home)
+                .join(".scannercraft")
+                .join("profiles.filmdb")
+        })
+}
+
+/// The custom film profile database to read: the current location, or, until the first
+/// save there, the one left by earlier builds (saving then writes the merged result to
+/// [`user_film_db_path`], which migrates it).
+pub fn user_film_db_read_path() -> std::path::PathBuf {
+    let current = user_film_db_path();
+    if current.exists() {
+        return current;
+    }
+    legacy_user_film_db_path()
+        .filter(|p| p.exists())
+        .unwrap_or(current)
+}
+
+/// Load the base (shipped) film stock database without user-added overrides.
+pub fn load_base_film_db() -> FilmProfileDb {
+    let mut db = FilmProfileDb::new();
+    if let Some(explicit) = std::env::var_os("SCANNERCRAFT_FILMDB") {
+        let p = std::path::PathBuf::from(explicit);
+        if let Ok(loaded) = FilmProfileDb::load_file(&p) {
+            db.merge(loaded);
+        }
+        return db;
+    }
+    let mut paths = Vec::new();
+    // Flatpak and system Linux install locations
+    paths.push(std::path::PathBuf::from(
+        "/app/share/scannercraft/profiles.filmdb",
+    ));
+    paths.push(std::path::PathBuf::from(
+        "/usr/share/scannercraft/profiles.filmdb",
+    ));
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        paths.push(
+            std::path::PathBuf::from(xdg)
+                .join("scannercraft")
+                .join("profiles.filmdb"),
+        );
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        // macOS .app bundle: Contents/MacOS/ScannerCraft -> Contents/Resources/profiles.filmdb
+        if let Some(contents) = dir.parent() {
+            paths.push(contents.join("Resources").join("profiles.filmdb"));
+        }
+        // When running `target/release/ScannerCraft.exe`, also check the workspace root.
+        if let Some(root) = dir.parent().and_then(|p| p.parent()) {
+            paths.push(root.join("profiles.filmdb"));
+        }
+        paths.push(dir.join("profiles.filmdb"));
+    }
+    paths.push(std::path::PathBuf::from("profiles.filmdb"));
+    for p in paths {
+        if p.exists()
+            && let Ok(loaded) = FilmProfileDb::load_file(&p)
+        {
+            db.merge(loaded);
+        }
+    }
+    db
+}
+
+/// Load the external film stock database (`profiles.filmdb`) plus the user's custom
+/// profiles ([`user_film_db_read_path`]).
+pub fn load_film_db() -> FilmProfileDb {
+    let mut db = load_base_film_db();
+    let user_path = user_film_db_read_path();
+    if user_path.exists()
+        && let Ok(loaded) = FilmProfileDb::load_file(&user_path)
+    {
+        db.merge(loaded);
+    }
+    db
+}
+
+/// Select the negative film profile from `db` for the frame's Negative panel settings.
+pub fn negative_profile(db: &FilmProfileDb, s: &FrameSettings) -> Profile {
+    db.get_or_default(SCANNER_SOURCE, &s.neg_vendor, &s.neg_type, &s.neg_iso)
+}
+
+/// The profile the inversion uses: the generic B&W profile is fitted to the frame's measured
+/// density range (densest ÷ film-base level), so a thin negative is not stretched as if it
+/// spanned 1.9 D (negative spec §5.2a). Colour and named-stock profiles are used as stored
+/// [I: colour to follow after more tests].
+fn inversion_profile(db: &FilmProfileDb, s: &FrameSettings) -> Profile {
+    let profile = negative_profile(db, s);
+    match &s.neg_levels {
+        Some(l) if profile.is_generic_monochrome() && l.white[0] > 0.0 => {
+            Profile::monochrome_fitted((l.black[0] / l.white[0]).clamp(0.002, 0.9))
+        }
+        Some(l) if profile.spans.is_some() && l.white.iter().all(|&w| w > 0.0) => {
+            let range = if profile.is_monochrome {
+                [(l.black[0] / l.white[0]).clamp(0.002, 0.9); 3]
+            } else {
+                [0, 1, 2].map(|c| (l.black[c] / l.white[c]).clamp(0.002, 0.9))
+            };
+            profile.stock_fitted(range).unwrap_or(profile)
+        }
+        Some(l) if profile.is_generic_standard() && l.white.iter().all(|&w| w > 0.0) => {
+            Profile::standard_fitted([0, 1, 2].map(|c| (l.black[c] / l.white[c]).clamp(0.002, 0.9)))
+        }
+        _ => profile,
+    }
+}
+
+/// Map UI Exposure (`-3.0..=+3.0`) to negative conversion `curve_value` (`0.0..=1.0`, neutral at `0.5`).
+fn exposure_to_curve_value(exposure: f32) -> f64 {
+    ((f64::from(exposure) + 3.0) / 6.0).clamp(0.0, 1.0)
+}
+
+/// Find the film-base and density levels of a raw negative crop (negative spec §5.4).
+/// `base`, the film base measured on the bare film around the frame (§5.4b), replaces the
+/// clear end found inside the frame; it is ignored when it is not clearer than the dense
+/// end in every channel.
+pub fn negative_levels(
+    crop: &Image16,
+    s: &FrameSettings,
+    db: &FilmProfileDb,
+    base: Option<[f64; 3]>,
+) -> Option<NegLevels> {
+    if !s.neg_auto {
+        return None;
+    }
+    let mut set = negative::Settings {
+        curve_value: exposure_to_curve_value(s.neg_exposure),
+        tolerance: f64::from(s.neg_tolerance) / 100_000.0,
+        ..Default::default()
+    };
+    let mut l = negative::auto_levels(crop, set.tolerance, negative::DEFAULT_MARGIN)?;
+    if let Some(b) = base
+        && (0..3).all(|c| b[c] > l.black[c])
+    {
+        l.white = b;
+    }
+    set.mask_white = l.white;
+    set.mask_black = l.black;
+    // neutralise with the curve the inversion will use (fitted to these levels, §5.2a–b)
+    let fitted = FrameSettings {
+        neg_levels: Some(NegLevels {
+            white: l.white,
+            black: l.black,
+            neutralize: [1.0; 3],
+        }),
+        ..s.clone()
+    };
+    let profile = inversion_profile(db, &fitted);
+    let neutralize = if s.neg_ccr && !profile.is_monochrome {
+        negative::auto_neutralize(crop, &set, &profile)
+    } else {
+        [1.0; 3]
+    };
+    Some(NegLevels {
+        white: l.white,
+        black: l.black,
+        neutralize,
+    })
+}
+
+/// Output headroom below white for a negative's densest level (our addition) [I: chosen so the
+/// densest sky of a K400 frame lands at about 0.94–0.95 rather than 1.0].
+pub const NEG_HIGHLIGHT_HEADROOM: f64 = 0.03;
+/// Highlight shoulder for negatives, as a fraction of the film's raw range (negative spec
+/// §5.4a, our addition) [I: tuned on a K400 frame].
+pub const NEG_HIGHLIGHT_SHOULDER: f64 = 0.03;
+
+/// The multi-exposure factor, measured from the two passes.
+pub fn me_factor(normal: &Image16, long: &Image16) -> f64 {
+    multiexp::estimate_factor(normal, long).unwrap_or(4.0)
+}
+
+/// The tone input stage alone (inversion or gamma): what the preview shows outside frames.
+pub fn tone_input(s: &FrameSettings, db: &FilmProfileDb) -> ToneInput {
+    match s.image_type {
+        ImageType::Negative => {
+            let profile = inversion_profile(db, s);
+            let mut set = negative::Settings {
+                curve_value: exposure_to_curve_value(s.neg_exposure),
+                ..Default::default()
+            };
+            // the densest film maps a little below white, so its grain is not cut off flat
+            // (negative spec §5.4a, our addition)
+            set.target_black = [1.0 - NEG_HIGHLIGHT_HEADROOM; 3];
+            set.shoulder = NEG_HIGHLIGHT_SHOULDER;
+            if let Some(l) = &s.neg_levels {
+                set.mask_white = l.white;
+                set.mask_black = l.black;
+                set.neutralize = if profile.is_monochrome {
+                    [1.0; 3]
+                } else {
+                    l.neutralize
+                };
+            }
+            // Single-curve profiles (e.g. Linear) have no multi-curve exposure family, so
+            // apply Exposure via gamma_out when non-zero.
+            if profile.curves.len() <= 1 && s.neg_exposure != 0.0 {
+                set.gamma_out = (2.2 * 2f64.powf(f64::from(s.neg_exposure) * 0.25))
+                    .clamp(negative::GAMMA_OUT_MIN, negative::GAMMA_OUT_MAX);
+            }
+            ToneInput::Negative {
+                settings: set,
+                profile: Box::new(profile),
+            }
+        }
+        ImageType::Positive => ToneInput::Gamma {
+            gamma_in: 1.0,
+            gamma_out: 2.2,
+        },
+    }
+}
+
+/// True for a B&W negative: negative mode with a monochrome film profile.
+fn is_bw_negative(s: &FrameSettings, db: &FilmProfileDb) -> bool {
+    s.image_type == ImageType::Negative && negative_profile(db, s).is_monochrome
+}
+
+/// The automatics for every frame, slides and negatives alike: the default
+/// options for this scanner (tone spec §2.8a). Output targets 0.02 / 0.98 so the white
+/// point lands below full white and grain in bright areas keeps its texture; no shadow
+/// clip and 0.1 % highlight clip; no automatic midtone shift (for negatives the fitted
+/// film curve places the mid-tones, negative spec §5.2a–b).
+fn frame_automatics(s: &FrameSettings) -> AutoOptions {
+    AutoOptions::gt_x980(if s.cast_removal_on {
+        f64::from(s.cast_removal) / 100.0
+    } else {
+        0.0
+    })
+}
+
+/// The frame's processing chain, without the final orientation (see [`rotation`]).
+/// Slide film colour for Positive frames (colour adjust spec §3b).
+pub fn film_color(s: &FrameSettings) -> Option<pipeline::chain::FilmColor> {
+    use crate::state::SlideFilm;
+    use imgproc::slidefilm::SlideFilm as Film;
+    if s.image_type == ImageType::Negative || s.slide_film_strength <= 0.0 {
+        return None;
+    }
+    let film = match s.slide_film {
+        SlideFilm::None => return None,
+        SlideFilm::Kodachrome64 => Film::Kodachrome64,
+        SlideFilm::Ektachrome100D => Film::Ektachrome100D,
+    };
+    Some(pipeline::chain::FilmColor::new(
+        film,
+        (s.slide_film_strength / 100.0).min(1.0),
+    ))
+}
+
+pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) -> Chain {
+    // The tone filter (tone spec §2): the Histogram tool adds manual levels when the
+    // automatics are off, its per-channel midtone (positive brightens, so M = −v/100 [our
+    // mapping]) and the neutral pipette anchors. (Picture Settings do not feed it; they are
+    // the basic tone stage below.)
+    let mut g = Gradation {
+        midtone_shape: s.midtone_log,
+        ..Default::default()
+    };
+    for c in 0..3 {
+        let ch = &mut g.channels[c];
+        let hist_mid = if s.active(Tool::Histogram) {
+            s.hist_midtone[c]
+        } else {
+            0.0
+        };
+        *ch = ChannelTone {
+            midtone: -hist_mid.clamp(-100.0, 100.0) / 100.0,
+            ..Default::default()
+        };
+        if s.active(Tool::Histogram) && !s.auto {
+            ch.black_limit = s.shadow[c] / 255.0;
+            ch.white_limit = s.highlight[c] / 255.0;
+        }
+        if !s.neutral_points.is_empty() {
+            for (i, &(rgb, target_y)) in s.neutral_points.iter().take(4).enumerate() {
+                ch.anchors[i] = (rgb[c], target_y);
+            }
+        }
+    }
+    let auto_tone = s.auto.then(|| frame_automatics(s));
+
+    let dust = (s.active(Tool::IrDust) && t.has_ir).then(|| dust::Settings {
+        strength: s.dust_detection.clamp(1, 20),
+        size: s.dust_size.clamp(1, 10),
+        repair: match s.dust_mode {
+            DustMode::Correct => dust::Repair::Inpaint,
+            DustMode::LightenOnly => dust::Repair::GainOnly,
+            DustMode::Mark => dust::Repair::Mark,
+        },
+        // Kodachrome's dyes absorb infrared: its dust mode follows the Slide Film panel
+        mode: match (s.image_type, s.slide_film) {
+            (ImageType::Negative, _) => dust::FilmMode::Negative,
+            (ImageType::Positive, crate::state::SlideFilm::Kodachrome64) => {
+                dust::FilmMode::Kodachrome
+            }
+            (ImageType::Positive, _) => dust::FilmMode::Slide,
+        },
+        dpi: t.dpi,
+        ..Default::default()
+    });
+
+    let soft_dust = s.active(Tool::SoftDust).then(|| {
+        let scaled_size =
+            ((f32::from(s.soft_dust_size) * t.scale.min(1.0)).round() as u8).clamp(1, 10);
+        softdust::Settings {
+            detection: s.soft_dust_detection.clamp(1, 20),
+            defect_size: scaled_size,
+            extension: s.soft_dust_extension.min(10),
+            polarity: match s.soft_dust_polarity {
+                SoftDustPolarity::Dark => softdust::Polarity::Dark,
+                SoftDustPolarity::Bright => softdust::Polarity::Bright,
+                SoftDustPolarity::Both => softdust::Polarity::Both,
+            },
+            mode: match s.soft_dust_mode {
+                SoftDustMode::Correct => softdust::Mode::Correct,
+                SoftDustMode::Mark => softdust::Mode::Mark,
+            },
+            sparse: false,
+        }
+    });
+
+    let sharpen = s.active(Tool::Usm).then(|| {
+        Sharpen {
+            power: s.usm_power / 100.0,
+            radius: s.usm_radius,
+            threshold: s.usm_threshold / 100.0,
+            ..Default::default()
+        }
+        .scaled_for_preview(t.scale.min(1.0))
+    });
+
+    let multi_exposure = (s.active(Tool::MultiExposure) && t.has_long).then(|| MultiExposure {
+        factor: me.unwrap_or(4.0),
+        dpi: t.dpi,
+        ..Default::default()
+    });
+
+    let color_to_gray = color_to_gray(s);
+    let is_mono = is_mono(s, db);
+    let cms_in = cms_in(s, db);
+    let saturation = if is_mono && color_to_gray.is_none() {
+        Some(Saturation {
+            amount: 0.0,
+            protect: false,
+        })
+    } else {
+        // the Saturation slider left Picture Settings with the basic tone controls; the
+        // stage stays for monochrome film only
+        None
+    };
+
+    Chain {
+        multi_exposure,
+        film_color: film_color(s),
+        tone_input: tone_input(s, db),
+        dust,
+        dust_region: s.dust_mask.to_imgproc(),
+        soft_dust,
+        soft_dust_ignore: if s.active(Tool::SoftDust) {
+            s.soft_dust_ignore.clone()
+        } else {
+            Vec::new()
+        },
+        cms_in,
+        gradation: Some(g),
+        auto_tone,
+        // Picture Settings: the basic tone stage (the Shadows slider replaces the old
+        // Shadow Recovery tool)
+        basic: Some(imgproc::basic::BasicTone {
+            exposure: s.basic_exposure,
+            contrast: s.basic_contrast,
+            highlights: s.basic_highlights,
+            shadows: s.basic_shadows,
+            whites: s.basic_whites,
+            blacks: s.basic_blacks,
+        }),
+        saturation,
+        color_to_gray,
+        sharpen,
+        grain: s.active(Tool::Grain).then(|| GrainReduction {
+            power: s.grain_power / 100.0,
+            ..Default::default()
+        }),
+        clone_stamps: if s.active(Tool::Clone) {
+            s.clone_strokes.iter().map(|st| st.to_imgproc()).collect()
+        } else {
+            Vec::new()
+        },
+        ..Default::default()
+    }
+}
+
+/// The final orientation (Rot/Flip) as a rotation stage.
+pub fn rotation(o: Orientation) -> Rotation {
+    Rotation {
+        quarter_turns: o.turns as i8,
+        flip_h: o.flip_h,
+        flip_v: o.flip_v,
+        ..Default::default()
+    }
+}
+
+/// Compute auto-levels `(shadow[0..255], highlight[0..255])` for a frame crop by running
+/// the pre-gradation stages (`tone_input` + `cms_in`) and `tone::auto::analyse`.
+/// Writing these back into `FrameSettings` keeps the Histogram triangles synced with Auto
+/// so grabbing a triangle continues smoothly from the auto levels.
+pub fn compute_auto_levels(
+    crop: &Image16,
+    s: &FrameSettings,
+    db: &FilmProfileDb,
+) -> Option<([f32; 3], [f32; 3])> {
+    let is_mono_neg = is_bw_negative(s, db);
+    let is_mono = is_mono_neg || s.depth.is_gray();
+    let cms_in = (s.image_type == ImageType::Negative && !is_mono).then(|| CmsSettings {
+        input: ProfileSource::AdobeRgb1998,
+        output: ProfileSource::Srgb,
+        ..Default::default()
+    });
+    let pre = Chain {
+        film_color: film_color(s),
+        tone_input: tone_input(s, db),
+        cms_in,
+        ..Default::default()
+    }
+    .run(crop, None)
+    .ok()?
+    .0;
+    let a = imgproc::tone::auto::analyse(&pre, &frame_automatics(s))?;
+    let shadow = [0, 1, 2].map(|c| (a.black[c] as f32 * 255.0).round().clamp(0.0, 254.0));
+    let highlight = [0, 1, 2].map(|c| {
+        (a.white[c] as f32 * 255.0)
+            .round()
+            .clamp(shadow[c] + 1.0, 255.0)
+    });
+    Some((shadow, highlight))
+}
+
+/// Raw output (HDR RAW): nothing but the orientation.
+pub fn raw_chain(o: Orientation) -> Chain {
+    Chain {
+        rotation: Some(rotation(o)),
+        ..Default::default()
+    }
+}
+
+/// sRGB, embedded in processed output.
+pub fn output_profile() -> Option<Vec<u8>> {
+    ProfileSource::Srgb.icc_bytes().ok()
+}
+
+/// The profile embedded in a colour RAW file (CMS spec §4.4 rule 3, file output spec §5d).
+/// Raw scanner RGB is linear, so a positive RAW file carries a linear-light profile and
+/// viewers show it at its true brightness; without one they read the linear values as
+/// sRGB and the scan looks far too dark. The profile
+/// embedded here is sRGB primaries with gamma 1.0 [I: the
+/// scanner's own primaries differ a little]. A RAW negative carries none, as in the
+/// original (it is not a viewable image).
+/// Grey RAW files carry linear grey for the same reason.
+pub fn raw_profile(s: &FrameSettings) -> Option<Vec<u8>> {
+    if s.image_type == ImageType::Negative {
+        return None;
+    }
+    let p = if s.depth.is_gray() {
+        ProfileSource::LinearGray
+    } else {
+        ProfileSource::LinearSrgb
+    };
+    p.icc_bytes().ok()
+}
+
+/// How a RAW frame is shown in the preview: as it will look in a viewer that honours the
+/// profile embedded by [`raw_profile`], so linear values are converted to sRGB for the
+/// screen (file output spec §5d). RAW negatives are shown as their raw values, like the
+/// file without a profile. Display only; the saved RAW data is not changed.
+pub fn raw_display_cms(s: &FrameSettings) -> Option<CmsSettings> {
+    (s.image_type != ImageType::Negative).then(|| CmsSettings {
+        input: ProfileSource::LinearSrgb,
+        output: ProfileSource::Srgb,
+        ..Default::default()
+    })
+}
+
+/// Colour-to-grey mixer settings when the tool is on (order spec step 8a).
+fn color_to_gray(s: &FrameSettings) -> Option<ColorToGray> {
+    s.active(Tool::ColorToGray).then_some(ColorToGray {
+        weights: s.c2g_weights,
+        tint_hue: s.c2g_tint_hue,
+        tint_strength: s.c2g_tint_strength,
+        ..ColorToGray::default()
+    })
+}
+
+/// Grey output: a monochrome negative profile, or any grey depth option (all 16-bit
+/// depth options, `16 → 8 Bit`, `16 Bit` and `16 Bit HDR RAW`, are greyscale).
+fn is_mono(s: &FrameSettings, db: &FilmProfileDb) -> bool {
+    let is_mono_neg = is_bw_negative(s, db);
+    is_mono_neg || s.depth.is_gray()
+}
+
+/// Negative mode treats negative conversion output as Adobe RGB (1998) and converts to the sRGB
+/// working/display space (CMS spec §4.1, negative spec §4.1); not for grey output.
+pub fn cms_in(s: &FrameSettings, db: &FilmProfileDb) -> Option<CmsSettings> {
+    (s.image_type == ImageType::Negative && !is_mono(s, db)).then(|| CmsSettings {
+        input: ProfileSource::AdobeRgb1998,
+        output: ProfileSource::Srgb,
+        ..CmsSettings::default()
+    })
+}
+
+/// Evaluate a single raw scanner RGB pixel through the pre-gradation stages (tone input,
+/// negative input CMS and colour-to-grey) so Shadow, Highlight, and Neutral pipettes
+/// sample in the exact `0..1` input space seen by Histogram and Gradation.
+pub fn pre_gradation_rgb(raw: [u16; 3], s: &FrameSettings, db: &FilmProfileDb) -> [f32; 3] {
+    // The stages before gradation, decided exactly as in [`chain`]: tone input, input
+    // colour management and colour-to-grey (order spec steps 3, 6 and 8a).
+    let c = Chain {
+        film_color: film_color(s),
+        tone_input: tone_input(s, db),
+        cms_in: cms_in(s, db),
+        color_to_gray: color_to_gray(s),
+        ..Default::default()
+    };
+    let img = Image16::from_vec(1, 1, 3, raw.to_vec()).expect("1x1 rgb");
+    match c.run(&img, None) {
+        Ok((out, _)) => {
+            let d = out.data();
+            [
+                f32::from(d[0]) / 65535.0,
+                f32::from(d[1]) / 65535.0,
+                f32::from(d[2]) / 65535.0,
+            ]
+        }
+        Err(_) => [
+            f32::from(raw[0]) / 65535.0,
+            f32::from(raw[1]) / 65535.0,
+            f32::from(raw[2]) / 65535.0,
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_profile_is_linear_for_positives_and_absent_for_negatives() {
+        // file output spec §5d
+        let pos = FrameSettings {
+            image_type: ImageType::Positive,
+            ..Default::default()
+        };
+        let icc = raw_profile(&pos).expect("positive RAW gets a profile");
+        assert_eq!(&icc[36..40], b"acsp");
+        assert_eq!(icc, ProfileSource::LinearSrgb.icc_bytes().unwrap());
+        let neg = FrameSettings {
+            image_type: ImageType::Negative,
+            ..Default::default()
+        };
+        assert!(raw_profile(&neg).is_none());
+    }
+
+    /// Diagnostic on a real raw negative (not run by default):
+    /// `SCANNERCRAFT_BW_RAW=<16-bit grey raw TIFF> cargo test -p gui bw_raw -- --ignored --nocapture`
+    /// Colour-negative diagnostic: run the app's chain on a raw 48-bit scan with the generic
+    /// and the Kodak Portra 400 profiles and save 8-bit TIFFs for comparison
+    /// (`SCANNERCRAFT_COL_RAW`, `SCANNERCRAFT_COL_OUT`).
+    #[test]
+    #[ignore]
+    fn colour_raw_compare() {
+        let (Ok(path), Ok(dir)) = (
+            std::env::var("SCANNERCRAFT_COL_RAW"),
+            std::env::var("SCANNERCRAFT_COL_OUT"),
+        ) else {
+            return;
+        };
+        let db = load_base_film_db();
+        let (raw, _) = fileout::load_with_infrared(std::path::Path::new(&path)).unwrap();
+        let prescan = imgproc::geometry::scale(
+            &raw,
+            raw.width() / 15,
+            raw.height() / 15,
+            pipeline::chain::RUNTIME_KERNEL,
+        );
+        let t = Target {
+            dpi: 2400,
+            scale: 1.0,
+            has_ir: false,
+            has_long: false,
+        };
+        for (name, vendor, brand, iso) in [
+            ("Other", "Other", "Other", "<Standard>"),
+            ("KP4", "Kodak", "Portra", "400"),
+        ] {
+            let mut s = FrameSettings {
+                image_type: ImageType::Negative,
+                neg_vendor: vendor.into(),
+                neg_type: brand.into(),
+                neg_iso: iso.into(),
+                depth: crate::state::Depth::Bits48,
+                auto: true,
+                ..Default::default()
+            };
+            s.neg_levels = negative_levels(&prescan, &s, &db, None);
+            // SCANNERCRAFT_COL_LEVELS = "wr,wg,wb,br,bg,bb": the app's measured levels
+            if let Ok(v) = std::env::var("SCANNERCRAFT_COL_LEVELS")
+                && let Some(l) = &mut s.neg_levels
+            {
+                let v: Vec<f64> = v.split(',').map(|x| x.trim().parse().unwrap()).collect();
+                l.white = [v[0], v[1], v[2]];
+                l.black = [v[3], v[4], v[5]];
+            }
+            let l = s.neg_levels.clone().unwrap();
+            let range = [0, 1, 2].map(|c| l.black[c] / l.white[c]);
+            // (suffix, S-curve exponent for the fitted generic profile, or None for the app)
+            let variants: &[(&str, Option<f64>)] = if name == "Other" {
+                &[("", None), ("_a12", Some(1.2)), ("_a16", Some(1.6))]
+            } else {
+                &[("", None)]
+            };
+            for (suffix, a) in variants {
+                let mut c = chain(&s, t, None, &db);
+                if let Some(a) = a
+                    && let ToneInput::Negative { profile, .. } = &mut c.tone_input
+                {
+                    **profile = negative::Profile::standard_fitted_with(range, *a);
+                }
+                let (out, rep) = c.run(&raw, None).unwrap();
+                println!(
+                    "{name}{suffix}: range {range:.3?} automatics {:?}",
+                    rep.auto_tone
+                );
+                let p = std::path::Path::new(&dir).join(format!("P400_raw1_{name}{suffix}_SC.tif"));
+                fileout::save_tiff(&p, &out, 2400, fileout::OutputDepth::Bits8).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bw_raw_sky_clipping() {
+        let Ok(path) = std::env::var("SCANNERCRAFT_BW_RAW") else {
+            return;
+        };
+        let db = FilmProfileDb::new();
+        let raw = fileout::load_tiff16(std::path::Path::new(&path)).unwrap();
+        // 2400 ppi scan, 160 ppi prescan
+        let prescan = imgproc::geometry::scale(
+            &raw,
+            raw.width() / 15,
+            raw.height() / 15,
+            pipeline::chain::RUNTIME_KERNEL,
+        );
+        let mut s = FrameSettings {
+            image_type: ImageType::Negative,
+            neg_vendor: "Other".into(),
+            neg_type: "Other".into(),
+            neg_iso: "<Monochrome>".into(),
+            depth: crate::state::Depth::Gray16,
+            auto: true,
+            ..Default::default()
+        };
+        s.neg_levels = negative_levels(&prescan, &s, &db, None);
+        let t = Target {
+            dpi: 2400,
+            scale: 1.0,
+            has_ir: false,
+            has_long: false,
+        };
+        // sky: mean, share clipped to white, grain (std of pixel − 9×9 box mean)
+        let sky = |img: &Image16| {
+            let (w, ch) = (img.width() as usize, img.channels() as usize);
+            let at = |x: usize, y: usize| f64::from(img.data()[(y * w + x) * ch]) / 65535.0;
+            let (mut v, mut g) = (Vec::new(), Vec::new());
+            for y in 40..200 {
+                for x in 1350..1750 {
+                    let p = at(x, y);
+                    let mut m = 0.0;
+                    for yy in y - 4..=y + 4 {
+                        for xx in x - 4..=x + 4 {
+                            m += at(xx, yy);
+                        }
+                    }
+                    v.push(p);
+                    g.push(p - m / 81.0);
+                }
+            }
+            let n = v.len() as f64;
+            let mean = v.iter().sum::<f64>() / n;
+            let clipped = v.iter().filter(|&&x| x >= 0.999).count() as f64 / n;
+            let gm = g.iter().sum::<f64>() / n;
+            let std = (g.iter().map(|x| (x - gm) * (x - gm)).sum::<f64>() / n).sqrt();
+            (mean, clipped, std)
+        };
+        // mean and grain of a region given as (y0, y1, x0, x1)
+        let region = |img: &Image16, (y0, y1, x0, x1): (usize, usize, usize, usize)| {
+            let (w, ch) = (img.width() as usize, img.channels() as usize);
+            let at = |x: usize, y: usize| f64::from(img.data()[(y * w + x) * ch]) / 65535.0;
+            let mut g = Vec::new();
+            let mut sum = 0.0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let mut m = 0.0;
+                    for yy in y - 4..=y + 4 {
+                        for xx in x - 4..=x + 4 {
+                            m += at(xx, yy);
+                        }
+                    }
+                    sum += at(x, y);
+                    g.push(at(x, y) - m / 81.0);
+                }
+            }
+            let n = g.len() as f64;
+            let gm = g.iter().sum::<f64>() / n;
+            (
+                sum / n,
+                (g.iter().map(|x| (x - gm) * (x - gm)).sum::<f64>() / n).sqrt(),
+            )
+        };
+        // (name, keep the fixed-range curve, shoulder, generic automatics); the last row is
+        // what the app does. Reference values for the same frame: sky 0.923 grain 0.0253, fence
+        // 0.677 grain 0.0569, quantiles 0.098 0.173 0.255 0.388 0.906.
+        for (name, fixed, shoulder, generic_auto) in [
+            ("fixed range, flat clip", true, 0.0, true),
+            ("fixed range + shoulder", true, NEG_HIGHLIGHT_SHOULDER, true),
+            ("fitted range", false, NEG_HIGHLIGHT_SHOULDER, true),
+            (
+                "fitted + B&W automatics (app)",
+                false,
+                NEG_HIGHLIGHT_SHOULDER,
+                false,
+            ),
+        ] {
+            let mut c = chain(&s, t, None, &db);
+            if let ToneInput::Negative { settings, profile } = &mut c.tone_input {
+                settings.shoulder = shoulder;
+                if shoulder == 0.0 {
+                    settings.target_black = [1.0; 3];
+                }
+                if fixed {
+                    **profile = negative::Profile::monochrome();
+                }
+            }
+            if generic_auto && let Some(o) = &mut c.auto_tone {
+                *o = AutoOptions {
+                    cast_removal: o.cast_removal,
+                    ..Default::default()
+                };
+            }
+            let (out, _) = c.run(&raw, None).unwrap();
+            let (mean, clipped, std) = sky(&out);
+            let (fence, fence_grain) = region(&out, (1680, 1800, 1500, 1700));
+            let mut all: Vec<u16> = out.data().iter().step_by(7).copied().collect();
+            all.sort_unstable();
+            let q = |p: f64| f64::from(all[((all.len() - 1) as f64 * p) as usize]) / 65535.0;
+            if let Ok(dir) = std::env::var("SCANNERCRAFT_BW_OUT") {
+                let p = std::path::Path::new(&dir).join(format!(
+                    "{}.tif",
+                    name.replace([' ', ':', ',', '(', ')'], "_")
+                ));
+                fileout::save_tiff16(&p, &out, 2400).unwrap();
+            }
+            println!(
+                "{name}: sky mean {mean:.3} grain {std:.4} clipped {:.1} % | fence mean \
+                 {fence:.3} grain {fence_grain:.4} | quantiles 5/25/50/75/95 % = {:.3} {:.3} \
+                 {:.3} {:.3} {:.3}",
+                clipped * 100.0,
+                q(0.05),
+                q(0.25),
+                q(0.5),
+                q(0.75),
+                q(0.95)
+            );
+        }
+    }
+
+    #[test]
+    fn closed_tools_do_nothing() {
+        let mut s = FrameSettings {
+            usm_on: true,
+            ..Default::default()
+        };
+        let t = Target {
+            dpi: 300,
+            scale: 1.0,
+            has_ir: true,
+            has_long: false,
+        };
+        let db = FilmProfileDb::new();
+        // enabled but not in the stack: off
+        assert!(chain(&s, t, None, &db).sharpen.is_none());
+        s.open(Tool::Usm);
+        assert!(chain(&s, t, None, &db).sharpen.is_some());
+        s.set_enabled(Tool::Usm, false);
+        assert!(chain(&s, t, None, &db).sharpen.is_none());
+    }
+
+    #[test]
+    fn picture_settings_feed_the_basic_tone_stage() {
+        let t = Target {
+            dpi: 300,
+            scale: 1.0,
+            has_ir: false,
+            has_long: false,
+        };
+        let db = FilmProfileDb::new();
+        let mut s = FrameSettings {
+            image_type: ImageType::Positive,
+            ..Default::default()
+        };
+        // defaults: an identity basic stage, no saturation, gradation without midtone
+        let c0 = chain(&s, t, None, &db);
+        assert!(c0.basic.unwrap().is_identity());
+        assert!(c0.saturation.is_none());
+        assert_eq!(c0.gradation.as_ref().unwrap().channels[0].midtone, 0.0);
+
+        s.basic_exposure = 1.0;
+        s.basic_shadows = 40.0;
+        s.basic_whites = -20.0;
+        let b = chain(&s, t, None, &db).basic.unwrap();
+        assert_eq!((b.exposure, b.shadows, b.whites), (1.0, 40.0, -20.0));
+
+        // the Histogram midtone only counts while that tool is on
+        s.hist_midtone = [50.0; 3];
+        let g = chain(&s, t, None, &db).gradation.unwrap();
+        assert_eq!(g.channels[0].midtone, 0.0);
+        s.open(Tool::Histogram);
+        let g = chain(&s, t, None, &db).gradation.unwrap();
+        assert!((g.channels[0].midtone + 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn neutral_pipette_anchors_neutralize_cast() {
+        let db = FilmProfileDb::new();
+        let t = Target {
+            dpi: 300,
+            scale: 1.0,
+            has_ir: false,
+            has_long: false,
+        };
+        let mut s = FrameSettings {
+            image_type: ImageType::Positive,
+            ..Default::default()
+        };
+        // A warm-cast grey pixel in raw linear space
+        let raw = [22_000u16, 16_000, 10_000];
+        let pre = pre_gradation_rgb(raw, &s, &db);
+        let target_y = 0.299 * pre[0] + 0.587 * pre[1] + 0.114 * pre[2];
+        s.neutral_points.push((pre, target_y));
+
+        // Sample a neighbouring pixel slightly offset from the exact anchor index
+        // (since anchor_remap interpolates neighbours smoothly around each anchor).
+        let probe = Image16::from_vec(1, 1, 3, vec![22_100, 16_080, 10_050]).unwrap();
+        let (out, _) = chain(&s, t, None, &db).run(&probe, None).unwrap();
+        let d = out.data();
+        let r = i32::from(d[0] >> 8);
+        let g = i32::from(d[1] >> 8);
+        let b = i32::from(d[2] >> 8);
+        assert!(
+            (r - g).abs() <= 2 && (g - b).abs() <= 2,
+            "expected neutralised RGB, got ({r}, {g}, {b})"
+        );
+    }
+}

@@ -1,0 +1,51 @@
+name: Flatpak
+
+# Builds run locally; this runs only when started by hand (Actions ▸ Flatpak ▸ Run
+# workflow), never on pushes or tags. It takes about 15 minutes. Local builds:
+# packaging/README.md.
+on:
+  workflow_dispatch:
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+      # Host toolchains this job never uses, mounted so the first step can delete them:
+      # the runtime, SDK and a release build of the GUI do not fit in the default space.
+      volumes:
+        - /usr/share/dotnet:/host-unused/dotnet
+        - /usr/local/lib/android:/host-unused/android
+        - /opt/ghc:/host-unused/ghc
+        - /opt/hostedtoolcache:/host-unused/hostedtoolcache
+    steps:
+      - name: Free disk space on the runner
+        run: |
+          df -h / | tail -1
+          rm -rf /host-unused/*/* || true
+          df -h / | tail -1
+
+      - uses: actions/checkout@v7
+
+      # The Flatpak build itself runs offline with the SDK's rust-stable extension, which
+      # flatpak-builder installs. Vendoring the crates beforehand needs a cargo outside the
+      # sandbox; the container image has none, so install a minimal toolchain for it.
+      - name: Install Rust (for vendoring)
+        run: |
+          command -v curl >/dev/null || dnf install -y curl
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Vendor Cargo dependencies for offline Flatpak build
+        run: |
+          mkdir -p .cargo
+          cargo vendor --locked vendor > .cargo/config.toml
+
+      - name: Build Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: ScannerCraft.flatpak
+          manifest-path: packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.yml
+          cache-key: flatpak-builder-${{ hashFiles('Cargo.lock') }}

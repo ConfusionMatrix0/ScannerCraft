@@ -1,0 +1,1857 @@
+//! Automatic frame finding on a film prescan (`research/frame-finding.md`,
+//! "frames spec" §3).
+//!
+//! Works on the raw (not inverted) prescan, in scanner orientation. Four levels are told
+//! apart [HW: measured on a 120 colour-negative strip in the GT-X980 holder]:
+//! - the holder: opaque, near 0;
+//! - open light where there is no film (holder openings, strip ends): the brightest;
+//! - film base between frames: for a negative, the brightest film; for a positive, dark;
+//! - image content.
+//!
+//! Steps (frames spec §3a):
+//! 1. Box-average to about 100 ppi.
+//! 2. Strips: runs of columns (or rows) that are mostly lit, or whose 90th percentile is
+//!    lit (dense slide film), at least 15 mm wide.
+//! 3. Per strip, a row is a negative gap when at least 97 % of the central 20–80 % of its
+//!    width is film base or open light. The base colour is the per-channel 99.5th
+//!    percentile of the film pixels; a pixel is base-like when every channel is above 88 %
+//!    of it [HW: gap rows score ≥ 0.99, image rows ≤ 0.9 on the test strip]. A row is a
+//!    slide gap candidate when 97 % of it is below 2.5 × the strip's dark floor.
+//!
+//!    3a. The strip is searched as whichever polarity has more gap runs (ties: the
+//!    requested one), so a holder with negatives and slides works [HW: GT-X980 35 mm
+//!    holder with Portra, Kentmere and pushed E100].
+//! 4. Negatives: runs of image rows are frames. Runs about k times the typical length
+//!    (touching frames with no visible gap) are split into k; slivers are dropped.
+//!    Slides: a comb of the film pitch is fitted to the gap candidates, because dense
+//!    picture content can be as dark as the gaps.
+//! 5. Each frame's extent across the strip is where image content is, so sprocket holes
+//!    and film edges are left out; a frame much narrower than its strip's median takes
+//!    the median.
+
+use crate::Image16;
+
+/// Film polarity of the raw scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Polarity {
+    /// Colour or B&W negative: unexposed film between frames is the brightest film.
+    Negative,
+    /// Slide film in strips: unexposed film between frames is dark [HW: E100 gaps ≈ 0.0012
+    /// of open light].
+    Positive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundFrame {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct FindOptions {
+    /// Resolution of the prescan.
+    pub dpi: u32,
+    pub polarity: Polarity,
+    /// Nominal frame length along the strip in mm (e.g. 36 for 35 mm, 56 for 6×6),
+    /// used to split runs of touching frames. `None`: judged from the other frames.
+    pub nominal_mm: Option<f32>,
+    /// Nominal frame size across the strip in mm (24 for 35 mm, 56 for 120 film), for the
+    /// aspect-ratio check. `None`: the strip's median frame is the reference.
+    pub across_mm: Option<f32>,
+    /// Largest accepted relative difference between a found frame's size across the strip
+    /// and the reference (0.05 = 5 %); larger differences are corrected (step 5a).
+    pub aspect_tolerance: f32,
+}
+
+/// Default for [`FindOptions::aspect_tolerance`] [I: our choice; found negatives varied
+/// by up to 3.5 % across the strip on the GT-X980].
+pub const DEFAULT_ASPECT_TOLERANCE: f32 = 0.05;
+
+impl Default for FindOptions {
+    fn default() -> Self {
+        Self {
+            dpi: 300,
+            polarity: Polarity::Negative,
+            nominal_mm: None,
+            across_mm: None,
+            aspect_tolerance: DEFAULT_ASPECT_TOLERANCE,
+        }
+    }
+}
+
+/// The nominal size across the strip for a nominal length along it: 24 mm for 35 mm
+/// film (36 mm frames), 56 mm for 120 film (6×4.5 to 6×17).
+pub fn format_across_mm(along_mm: f32) -> f32 {
+    if along_mm < 40.0 { 24.0 } else { 56.0 }
+}
+
+const WORK_DPI: f32 = 100.0;
+const GAP_FRACTION: f32 = 0.97;
+const BASE_FACTOR: f32 = 0.88;
+
+struct Work {
+    w: usize,
+    h: usize,
+    /// RGB, row-major.
+    px: Vec<[f32; 3]>,
+    /// Source pixels per work pixel.
+    k: usize,
+}
+
+impl Work {
+    fn new(img: &Image16, dpi: u32) -> Self {
+        let k = ((dpi as f32 / WORK_DPI).round() as usize).max(1);
+        let (sw, sh) = (img.width() as usize, img.height() as usize);
+        let (w, h) = (sw / k, sh / k);
+        let ch = img.channels() as usize;
+        let mut px = vec![[0f32; 3]; w * h];
+        for y in 0..h {
+            for yy in 0..k {
+                let row = img.row((y * k + yy) as u32);
+                for x in 0..w {
+                    let p = &mut px[y * w + x];
+                    for xx in 0..k {
+                        let o = (x * k + xx) * ch;
+                        for c in 0..3 {
+                            p[c] += f32::from(row[o + c.min(ch - 1)]);
+                        }
+                    }
+                }
+            }
+        }
+        let n = (k * k) as f32;
+        for p in &mut px {
+            for v in p.iter_mut() {
+                *v /= n;
+            }
+        }
+        Self { w, h, px, k }
+    }
+
+    fn transposed(&self) -> Self {
+        let mut px = vec![[0f32; 3]; self.w * self.h];
+        for y in 0..self.h {
+            for x in 0..self.w {
+                px[x * self.h + y] = self.px[y * self.w + x];
+            }
+        }
+        Self {
+            w: self.h,
+            h: self.w,
+            px,
+            k: self.k,
+        }
+    }
+
+    fn lum(&self, x: usize, y: usize) -> f32 {
+        let p = self.px[y * self.w + x];
+        (p[0] + p[1] + p[2]) / 3.0
+    }
+}
+
+fn percentile(mut v: Vec<f32>, q: f32) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let i = (((v.len() - 1) as f32) * q).round() as usize;
+    let (_, m, _) = v.select_nth_unstable_by(i, f32::total_cmp);
+    *m
+}
+
+/// Runs of `true` as (start, end exclusive), at least `min_len` long.
+fn runs(flags: &[bool], min_len: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, &f) in flags.iter().chain(std::iter::once(&false)).enumerate() {
+        match (f, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                if i - s >= min_len {
+                    out.push((s, i));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Majority filter over a window of `2r + 1`.
+fn majority(flags: &[bool], r: usize) -> Vec<bool> {
+    (0..flags.len())
+        .map(|i| {
+            let a = i.saturating_sub(r);
+            let b = (i + r + 1).min(flags.len());
+            let n = flags[a..b].iter().filter(|&&f| f).count();
+            2 * n > b - a
+        })
+        .collect()
+}
+
+/// Find frames in a raw prescan. Rectangles are in prescan pixels.
+pub fn find_frames(img: &Image16, o: &FindOptions) -> Vec<FoundFrame> {
+    find_frames_typed(img, o)
+        .into_iter()
+        .map(|(f, _)| f)
+        .collect()
+}
+
+/// Like [`find_frames`], with the polarity each frame's strip was searched as. Each strip
+/// is judged on its own (step 3a), so a holder with negatives and slides side by side
+/// gets the right search per strip; `o.polarity` only breaks ties.
+pub fn find_frames_typed(img: &Image16, o: &FindOptions) -> Vec<(FoundFrame, Polarity)> {
+    let work = Work::new(img, o.dpi);
+    if work.w < 8 || work.h < 8 {
+        return Vec::new();
+    }
+    // work pixels per millimetre
+    let mm = o.dpi as f32 / work.k as f32 / 25.4;
+    let lum: Vec<f32> = (0..work.h)
+        .flat_map(|y| (0..work.w).map(move |x| (x, y)))
+        .map(|(x, y)| work.lum(x, y))
+        .collect();
+    let top = percentile(lum.clone(), 0.999).max(1.0);
+    let lit_t = 0.01 * top;
+    let open_t = 0.6 * top;
+
+    // strips run along y (columns mostly lit); otherwise try along x
+    let mut frames = strips_along_y(&work, lit_t, open_t, mm, o);
+    let mut transposed = false;
+    if frames.is_empty() {
+        frames = strips_along_y(&work.transposed(), lit_t, open_t, mm, o);
+        transposed = true;
+    }
+    frames
+        .into_iter()
+        .map(|((x0, y0, x1, y1), pol)| {
+            let (x0, y0, x1, y1) = if transposed {
+                (y0, x0, y1, x1)
+            } else {
+                (x0, y0, x1, y1)
+            };
+            let k = work.k as u32;
+            (
+                FoundFrame {
+                    x: x0 as u32 * k,
+                    y: y0 as u32 * k,
+                    w: ((x1 - x0) as u32 * k).min(img.width() - x0 as u32 * k),
+                    h: ((y1 - y0) as u32 * k).min(img.height() - y0 as u32 * k),
+                },
+                pol,
+            )
+        })
+        .collect()
+}
+
+type Rect = (usize, usize, usize, usize);
+
+/// Frames as (x0, y0, x1, y1) in work pixels with their polarity, for strips running
+/// along y.
+fn strips_along_y(
+    work: &Work,
+    lit_t: f32,
+    open_t: f32,
+    mm: f32,
+    o: &FindOptions,
+) -> Vec<(Rect, Polarity)> {
+    let (w, h) = (work.w, work.h);
+    let lit = |x: usize, y: usize| work.lum(x, y) > lit_t;
+    // A column is film when it is lit in 40 % of its rows, or when its 90th percentile is
+    // lit: dense slide film sits mostly below 1 % of open light but its highlights do not,
+    // while the holder stays near 0 throughout [HW: E100 strip, column p90 ≥ 0.023 of open
+    // light against 0.0005 for the holder].
+    let col_lit: Vec<bool> = (0..w)
+        .map(|x| {
+            let n = (0..h).filter(|&y| lit(x, y)).count() as f32;
+            n > 0.4 * h as f32 || percentile((0..h).map(|y| work.lum(x, y)).collect(), 0.9) > lit_t
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (x0, x1) in runs(&col_lit, (15.0 * mm) as usize) {
+        // the strip's extent along y: the first to the last row that is more than half lit
+        // (a slide strip's ends are open light, so dense frames in between do not matter)
+        let row_lit: Vec<bool> = (0..h)
+            .map(|y| (x0..x1).filter(|&x| lit(x, y)).count() * 2 > x1 - x0)
+            .collect();
+        let (Some(y0), Some(y1)) = (
+            row_lit.iter().position(|&b| b),
+            row_lit.iter().rposition(|&b| b),
+        ) else {
+            continue;
+        };
+        let y1 = y1 + 1;
+        if ((y1 - y0) as f32) < 20.0 * mm {
+            continue;
+        }
+        let strip = Strip {
+            work,
+            x0,
+            x1,
+            y0,
+            y1,
+            lit_t,
+            open_t,
+            mm,
+        };
+        let Some(neg) = strip.negative_model() else {
+            continue;
+        };
+        let pos = strip.positive_model();
+
+        // 3a. polarity of this strip: where its uniform gap rows sit, at the film base
+        // (negative) or at the dark floor (positive); a tie keeps the requested polarity
+        let neg_gaps = gap_runs(&neg.gaps, mm).len();
+        let pos_gaps = gap_runs(&pos.gaps, mm).len();
+        let pol = match neg_gaps.cmp(&pos_gaps) {
+            std::cmp::Ordering::Greater => Polarity::Negative,
+            std::cmp::Ordering::Less => Polarity::Positive,
+            std::cmp::Ordering::Equal => o.polarity,
+        };
+        let rows = match pol {
+            Polarity::Negative => strip.frames_by_runs(&neg.gaps, o.nominal_mm),
+            Polarity::Positive => strip
+                .frames_by_gate(&pos, o.nominal_mm)
+                .unwrap_or_else(|| strip.frames_by_runs(&pos.gaps, o.nominal_mm)),
+        };
+        let content = |x: usize, y: usize| match pol {
+            Polarity::Negative => lit(x, y) && !neg.base_like(x, y),
+            Polarity::Positive => {
+                let l = work.lum(x, y);
+                l > pos.content_t && l < open_t
+            }
+        };
+        let mut found: Vec<Rect> = rows
+            .into_iter()
+            .map(|(a, b)| {
+                let (fx0, fx1) = strip.across(a, b, &content);
+                (fx0, a, fx1, b)
+            })
+            .collect();
+        // 5a. Aspect-ratio check: frames on one strip share their size across it, set by
+        // the film format. A frame whose size across differs from the reference by more
+        // than the tolerance (a dense slide with little visible content, a frame edge lost
+        // in a dark picture) gets the reference size, centred on the strip's frames
+        // [HW: dense E100 frames came out 14–21 mm across instead of 24].
+        if let Some((rw, centre)) =
+            across_reference(&found, o.across_mm.map(|a| a * mm), o.aspect_tolerance)
+        {
+            for f in &mut found {
+                let fw = (f.2 - f.0) as f32;
+                if (fw / rw - 1.0).abs() > o.aspect_tolerance {
+                    f.0 = ((centre - rw / 2.0).round().max(strip.x0 as f32)) as usize;
+                    f.2 = ((centre + rw / 2.0).round() as usize).min(strip.x1);
+                }
+            }
+        }
+        out.extend(found.into_iter().map(|f| (f, pol)));
+    }
+    out
+}
+
+/// One strip's search area, in work pixels.
+struct Strip<'a> {
+    work: &'a Work,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+    lit_t: f32,
+    open_t: f32,
+    mm: f32,
+}
+
+/// Gap model for a negative: rows of film base (the brightest film) or open light.
+struct NegModel {
+    base: [f32; 3],
+    px: Vec<[f32; 3]>,
+    w: usize,
+    open_t: f32,
+    /// Gap flag per row from `y0`.
+    gaps: Vec<bool>,
+}
+
+impl NegModel {
+    fn base_like(&self, x: usize, y: usize) -> bool {
+        let p = self.px[y * self.w + x];
+        (p[0] + p[1] + p[2]) / 3.0 >= self.open_t
+            || (0..3).all(|c| p[c] > BASE_FACTOR * self.base[c])
+    }
+}
+
+/// Gap model for a slide: uniform rows at the dark floor of the film (unexposed slide
+/// film is its densest part).
+struct PosModel {
+    /// Gap candidate flag per row from `y0` (open light excluded).
+    gaps: Vec<bool>,
+    /// Rows from `y0` that are film (neither open light nor holder).
+    film_rows: Vec<bool>,
+    /// Luminance above which a pixel counts as image content.
+    content_t: f32,
+}
+
+/// Dark-floor percentile and the factors on it for a slide gap row and for content
+/// [HW: E100 gaps ≈ 0.0012 of open light, uniform across the strip; the 5th percentile
+/// of the strip is about the same].
+const POS_FLOOR_Q: f32 = 0.05;
+const POS_GAP_FACTOR: f32 = 2.5;
+const POS_CONTENT_FACTOR: f32 = 3.0;
+
+impl Strip<'_> {
+    fn central(&self) -> (usize, usize) {
+        let sw = self.x1 - self.x0;
+        (self.x0 + sw / 5, self.x0 + sw * 4 / 5)
+    }
+
+    fn negative_model(&self) -> Option<NegModel> {
+        let work = self.work;
+        let (c0, c1) = self.central();
+        let film: Vec<[f32; 3]> = (self.y0..self.y1)
+            .flat_map(|y| (c0..c1).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let l = work.lum(x, y);
+                l > self.lit_t && l < self.open_t
+            })
+            .map(|(x, y)| work.px[y * work.w + x])
+            .collect();
+        if film.is_empty() {
+            return None;
+        }
+        let base: [f32; 3] =
+            std::array::from_fn(|c| percentile(film.iter().map(|p| p[c]).collect(), 0.995));
+        let mut m = NegModel {
+            base,
+            px: work.px.clone(),
+            w: work.w,
+            open_t: self.open_t,
+            gaps: Vec::new(),
+        };
+        // gap rows, cleaned up over about ±0.5 mm
+        let gaps: Vec<bool> = (self.y0..self.y1)
+            .map(|y| {
+                (c0..c1).filter(|&x| m.base_like(x, y)).count() as f32
+                    >= GAP_FRACTION * (c1 - c0) as f32
+            })
+            .collect();
+        m.gaps = majority(&gaps, self.half_mm());
+        Some(m)
+    }
+
+    fn positive_model(&self) -> PosModel {
+        let work = self.work;
+        let (c0, c1) = self.central();
+        let open_row =
+            |y: usize| (c0..c1).filter(|&x| work.lum(x, y) >= self.open_t).count() * 2 > c1 - c0;
+        let film_px: Vec<f32> = (self.y0..self.y1)
+            .filter(|&y| !open_row(y))
+            .flat_map(|y| (c0..c1).map(move |x| work.lum(x, y)))
+            .filter(|&l| l < self.open_t)
+            .collect();
+        let floor = percentile(film_px, POS_FLOOR_Q).max(1e-6);
+        let gap_t = POS_GAP_FACTOR * floor;
+        let gaps: Vec<bool> = (self.y0..self.y1)
+            .map(|y| {
+                !open_row(y)
+                    && (c0..c1).filter(|&x| work.lum(x, y) < gap_t).count() as f32
+                        >= GAP_FRACTION * (c1 - c0) as f32
+            })
+            .collect();
+        // film rows: not open light, and not the holder beyond the film's end (the holder
+        // is far below the film's dark floor)
+        let film_rows: Vec<bool> = (self.y0..self.y1)
+            .map(|y| {
+                !open_row(y)
+                    && percentile((c0..c1).map(|x| work.lum(x, y)).collect(), 0.5) > 0.5 * floor
+            })
+            .collect();
+        PosModel {
+            gaps: majority(&gaps, self.half_mm()),
+            film_rows,
+            content_t: POS_CONTENT_FACTOR * floor,
+        }
+    }
+
+    fn half_mm(&self) -> usize {
+        (0.5 * self.mm).round().max(1.0) as usize
+    }
+
+    /// Steps 4 (negatives, and slides without a pitch fit): runs of non-gap rows.
+    fn frames_by_runs(&self, gaps: &[bool], nominal_mm: Option<f32>) -> Vec<(usize, usize)> {
+        let mm = self.mm;
+        let image: Vec<bool> = gaps.iter().map(|g| !g).collect();
+        let cands: Vec<(usize, usize)> = runs(&image, (10.0 * mm) as usize)
+            .into_iter()
+            .map(|(a, b)| (a + self.y0, b + self.y0))
+            .collect();
+        if cands.is_empty() {
+            return cands;
+        }
+        // regularise: split runs that hold several touching frames, drop slivers
+        let mut lens: Vec<usize> = cands.iter().map(|(a, b)| b - a).collect();
+        lens.sort_unstable();
+        let typical = match nominal_mm {
+            Some(n) => n * mm,
+            None => lens[lens.len() / 2] as f32,
+        };
+        let mut reg = Vec::new();
+        for &(a, b) in &cands {
+            let len = (b - a) as f32;
+            let k = (len / typical).round().max(1.0) as usize;
+            if cands.len() > 1 && len < 0.4 * typical {
+                continue;
+            }
+            if k >= 2 && (len / k as f32 - typical).abs() < 0.1 * typical {
+                let step = len / k as f32;
+                for i in 0..k {
+                    let s = a + (step * i as f32).round() as usize;
+                    let e = a + (step * (i + 1) as f32).round() as usize;
+                    reg.push((s, e));
+                }
+            } else {
+                reg.push((a, b));
+            }
+        }
+        reg
+    }
+
+    /// Step 4p (slides): chain gaps one frame length apart. The camera's gate fixes the
+    /// frame length; the gaps between frames can vary from frame to frame (older
+    /// cameras), so no spacing is assumed. Starting from each gap candidate, the next gap
+    /// is looked for one frame length after the previous gap's end (and the one before,
+    /// one frame length before its start), within the gate tolerance. Dark picture rows
+    /// that happen to look like gaps are skipped because they are not a frame length from
+    /// a real gap. `None` when no chain links at least two gaps.
+    fn frames_by_gate(&self, m: &PosModel, nominal_mm: Option<f32>) -> Option<Vec<(usize, usize)>> {
+        let mm = self.mm;
+        let runs: Vec<(f32, f32)> = gap_runs(&m.gaps, mm)
+            .into_iter()
+            .map(|(a, b)| (a as f32, b as f32))
+            .collect();
+        if runs.len() < 2 {
+            return None;
+        }
+        let lengths: Vec<f32> = match nominal_mm {
+            Some(n) => vec![n],
+            None => FRAME_LENGTHS_MM.to_vec(),
+        };
+        let n = m.gaps.len() as f32;
+        let in_film = |t: f32| {
+            let i = t.round() as isize;
+            i >= 0 && (i as usize) < m.film_rows.len() && m.film_rows[i as usize]
+        };
+        // width given to a gap that was not seen (a frame edge inside a dark picture)
+        let virtual_gap = GAP_MM * mm;
+
+        // (score, chain of gaps as (start, end), frame length)
+        type Best = (i32, Vec<(f32, f32)>, f32);
+        let mut best: Option<Best> = None;
+        for &l_mm in &lengths {
+            let len = l_mm * mm;
+            let tol = (GATE_TOLERANCE_MM * mm).max(GATE_TOLERANCE_REL * len);
+            if len >= n {
+                continue;
+            }
+            for &start in &runs {
+                let mut chain = vec![start];
+                let (mut hits, mut misses) = (1i32, 0i32);
+                // forward
+                let mut end = start.1;
+                loop {
+                    let target = end + len;
+                    let next = runs
+                        .iter()
+                        .filter(|r| r.0 > end && (r.0 - target).abs() <= tol)
+                        .min_by(|a, b| (a.0 - target).abs().total_cmp(&(b.0 - target).abs()));
+                    match next {
+                        Some(&r) => {
+                            hits += 1;
+                            chain.push(r);
+                            end = r.1;
+                        }
+                        None => {
+                            if in_film(target) {
+                                misses += 1;
+                            }
+                            chain.push((target, target + virtual_gap));
+                            end = target + virtual_gap;
+                        }
+                    }
+                    if end >= n {
+                        break;
+                    }
+                }
+                // backward
+                let mut begin = start.0;
+                loop {
+                    let target = begin - len;
+                    let prev = runs
+                        .iter()
+                        .filter(|r| r.1 < begin && (r.1 - target).abs() <= tol)
+                        .min_by(|a, b| (a.1 - target).abs().total_cmp(&(b.1 - target).abs()));
+                    match prev {
+                        Some(&r) => {
+                            hits += 1;
+                            chain.insert(0, r);
+                            begin = r.0;
+                        }
+                        None => {
+                            if in_film(target) {
+                                misses += 1;
+                            }
+                            chain.insert(0, (target - virtual_gap, target));
+                            begin = target - virtual_gap;
+                        }
+                    }
+                    if begin <= 0.0 {
+                        break;
+                    }
+                }
+                let score = 2 * hits - misses;
+                if hits >= 2 && best.as_ref().is_none_or(|b| score > b.0) {
+                    best = Some((score, chain, len));
+                }
+            }
+        }
+        let (_, chain, len) = best?;
+
+        // frames lie between consecutive gaps of the chain, clipped to the film rows
+        let mut out = Vec::new();
+        for pair in chain.windows(2) {
+            let a = pair[0].1.max(0.0).round() as usize;
+            let b = (pair[1].0.round().max(0.0) as usize).min(m.film_rows.len());
+            if a >= b {
+                continue;
+            }
+            let Some(fa) = (a..b).find(|&i| m.film_rows[i]) else {
+                continue;
+            };
+            let Some(fb) = (a..b).rposition(|i| m.film_rows[i]).map(|i| a + i + 1) else {
+                continue;
+            };
+            if ((fb - fa) as f32) < 0.7 * len {
+                continue;
+            }
+            out.push((fa + self.y0, fb + self.y0));
+        }
+        if out.is_empty() { None } else { Some(out) }
+    }
+
+    /// Step 5: the frame's extent across the strip, where image content is.
+    fn across(&self, a: usize, b: usize, content: &dyn Fn(usize, usize) -> bool) -> (usize, usize) {
+        let sw = self.x1 - self.x0;
+        let cols: Vec<bool> = (self.x0..self.x1)
+            .map(|x| {
+                let n = (a..b).filter(|&y| content(x, y)).count();
+                n as f32 >= 0.2 * (b - a) as f32
+            })
+            .collect();
+        let best = runs(&cols, 1)
+            .into_iter()
+            .max_by_key(|(s, e)| e - s)
+            .map(|(s, e)| (s + self.x0, e + self.x0));
+        match best {
+            Some((s, e)) if (e - s) * 2 >= sw / 2 => (s, e),
+            _ => (self.x0, self.x1),
+        }
+    }
+}
+
+/// Nominal frame (gate) lengths along the strip tried for slides when no format is chosen:
+/// 35 mm, 6×4.5, 6×6, 6×7, 6×8, 6×9 (the same lengths as the Find Frames format entries).
+const FRAME_LENGTHS_MM: [f32; 6] = [36.0, 41.5, 56.0, 69.5, 76.0, 84.0];
+/// Tolerance on the frame length between two gaps: the larger of 1.5 mm and 4 % of the
+/// length [I: covers soft gate edges and prescan resolution; HW: E100 frames measured
+/// 36.2–36.5 mm between gaps].
+const GATE_TOLERANCE_MM: f32 = 1.5;
+const GATE_TOLERANCE_REL: f32 = 0.04;
+/// Width given to a gap that is not seen: between two dense frames, or thinner than the
+/// working resolution resolves (older cameras space frames as close as 0.5 mm) [I].
+const GAP_MM: f32 = 1.0;
+
+/// Step 5a reference size across the strip, and the centre line to place corrected frames
+/// on: the strip's median frame size when there are at least three frames and it agrees
+/// with the format's size within 10 % (or no format is given), else the format's size.
+/// `None` when there is neither a format nor enough frames.
+fn across_reference(found: &[Rect], format_px: Option<f32>, tol: f32) -> Option<(f32, f32)> {
+    let median = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+    let widths: Vec<f32> = found.iter().map(|f| (f.2 - f.0) as f32).collect();
+    let med = (found.len() >= 3).then(|| median(widths.clone()));
+    let rw = match (format_px, med) {
+        (Some(fmt), Some(mw)) if (mw / fmt - 1.0).abs() <= 0.10 => mw,
+        (Some(fmt), _) => fmt,
+        (None, Some(mw)) => mw,
+        (None, None) => return None,
+    };
+    let centres: Vec<f32> = found
+        .iter()
+        .filter(|f| ((f.2 - f.0) as f32 / rw - 1.0).abs() <= tol)
+        .map(|f| (f.0 + f.2) as f32 / 2.0)
+        .collect();
+    let centre = if centres.is_empty() {
+        median(found.iter().map(|f| (f.0 + f.2) as f32 / 2.0).collect())
+    } else {
+        median(centres)
+    };
+    Some((rw, centre))
+}
+
+/// Gap runs at least 0.5 mm long that are not the whole strip.
+fn gap_runs(gaps: &[bool], mm: f32) -> Vec<(usize, usize)> {
+    let min = (0.5 * mm).round().max(1.0) as usize;
+    runs(gaps, min)
+        .into_iter()
+        .filter(|&(a, b)| b - a < gaps.len())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------
+// Sheet film on the glass (no holder)
+
+/// Mounted 35 mm slides in a slide holder (frame-finding spec §3c, our own finder).
+///
+/// Each slide's picture is a lit rectangle about 23 × 35 mm (either way round) inside an
+/// opaque mount. The search:
+/// 1. marks work pixels brighter than [`SLIDE_LIT`] of open light (the 99.9th percentile);
+///    mounts stay below that, even dense slide film is above it;
+/// 2. grows the marks by 1 mm so the dark details of a picture join it, and labels the
+///    connected areas;
+/// 3. keeps areas whose box, after removing the growth, is 18–28 × 28–40 mm, at least half
+///    marked, and less than half open light (empty slots and holder openings fail this);
+/// 4. trims each box to the rows and columns that are at least [`SLIDE_EDGE`] marked.
+///
+/// Sizes and thresholds are our choices [I], tuned on one GT-X980 slide-holder prescan
+/// with Kodachrome and Ektachrome slides.
+pub fn find_slides(img: &Image16, o: &FindOptions) -> Vec<FoundFrame> {
+    let work = Work::new(img, o.dpi);
+    let (w, h) = (work.w, work.h);
+    if w < 8 || h < 8 {
+        return Vec::new();
+    }
+    let mm = o.dpi as f32 / work.k as f32 / 25.4;
+    let lum: Vec<f32> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| work.lum(x, y))
+        .collect();
+    let top = percentile(lum.clone(), 0.999).max(1.0);
+    let lit: Vec<bool> = lum.iter().map(|&l| l > SLIDE_LIT * top).collect();
+    // grow by r pixels (square), separably
+    let r = (mm.round() as usize).max(1);
+    let mut rows = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
+            rows[y * w + x] = (a..=b).any(|xx| lit[y * w + xx]);
+        }
+    }
+    let mut grown = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
+            grown[y * w + x] = (a..=b).any(|yy| rows[yy * w + x]);
+        }
+    }
+    let mut label = vec![false; w * h];
+    let mut stack = Vec::new();
+    let mut out: Vec<WBox> = Vec::new();
+    for start in 0..w * h {
+        if !grown[start] || label[start] {
+            continue;
+        }
+        label[start] = true;
+        stack.push(start);
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % w, i / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+            let mut visit = |j: usize| {
+                if grown[j] && !label[j] {
+                    label[j] = true;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                visit(i - 1);
+            }
+            if x + 1 < w {
+                visit(i + 1);
+            }
+            if y > 0 {
+                visit(i - w);
+            }
+            if y + 1 < h {
+                visit(i + w);
+            }
+        }
+        // remove the growth
+        let (x0, y0) = ((x0 + r).min(x1), (y0 + r).min(y1));
+        let (x1, y1) = (x1.saturating_sub(r).max(x0), y1.saturating_sub(r).max(y0));
+        if x1 <= x0 + 2 || y1 <= y0 + 2 {
+            continue;
+        }
+        let (bw, bh) = ((x1 - x0) as f32 / mm, (y1 - y0) as f32 / mm);
+        let (short, long) = (bw.min(bh), bw.max(bh));
+        if !(SLIDE_SHORT_MM.0..=SLIDE_SHORT_MM.1).contains(&short)
+            || !(SLIDE_LONG_MM.0..=SLIDE_LONG_MM.1).contains(&long)
+        {
+            continue;
+        }
+        let n = ((x1 - x0) * (y1 - y0)) as f32;
+        let marked = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| lit[y * w + x])
+            .count() as f32;
+        let open = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| lum[y * w + x] > 0.85 * top)
+            .count() as f32;
+        if marked / n < 0.5 || open / n >= 0.5 {
+            continue;
+        }
+        // trim to rows and columns that are mostly picture
+        let row_ok = |y: usize| {
+            (x0..x1).filter(|&x| lit[y * w + x]).count() as f32 >= SLIDE_EDGE * (x1 - x0) as f32
+        };
+        let col_ok = |x: usize| {
+            (y0..y1).filter(|&y| lit[y * w + x]).count() as f32 >= SLIDE_EDGE * (y1 - y0) as f32
+        };
+        let (Some(ty0), Some(ty1)) = (
+            (y0..y1).find(|&y| row_ok(y)),
+            (y0..y1).rev().find(|&y| row_ok(y)),
+        ) else {
+            continue;
+        };
+        let (Some(tx0), Some(tx1)) = (
+            (x0..x1).find(|&x| col_ok(x)),
+            (x0..x1).rev().find(|&x| col_ok(x)),
+        ) else {
+            continue;
+        };
+        out.push((tx0, ty0, tx1 + 1, ty1 + 1));
+    }
+    let boxes = slide_grid(&out, &lit, &lum, top, w, mm);
+    // fit freely, then once more against the median fitted size
+    let free: Vec<WBox> = boxes
+        .iter()
+        .map(|&b| fit_mount_edges(b, None, &lum, top, w, mm))
+        .collect();
+    let med = |v: Vec<usize>| {
+        let mut v = v;
+        v.sort_unstable();
+        v.get(v.len() / 2).copied().unwrap_or(0)
+    };
+    let std = (
+        med(free.iter().map(|b| b.2 - b.0).collect()),
+        med(free.iter().map(|b| b.3 - b.1).collect()),
+    );
+    let boxes: Vec<WBox> = boxes
+        .into_iter()
+        .map(|b| fit_mount_edges(b, Some(std), &lum, top, w, mm))
+        .collect();
+    let k = work.k as u32;
+    boxes
+        .into_iter()
+        .map(|(x0, y0, x1, y1)| FoundFrame {
+            x: x0 as u32 * k,
+            y: y0 as u32 * k,
+            w: (x1 - x0) as u32 * k,
+            h: (y1 - y0) as u32 * k,
+        })
+        .collect()
+}
+
+/// Fit a slide box's four edges to its own mount (frame-finding spec §3c step 6). Mounts
+/// differ: the picture window can sit a few millimetres higher or lower than in the
+/// neighbouring slot, and its size varies a little. Each edge is moved within ±3 mm to
+/// where the step from the dark mount (outside) to the picture (inside) is largest, in
+/// log luminance averaged over two 0.5 mm bands along the middle 80 % of the edge. The
+/// boxes are fitted twice: freely, then against the median fitted size (`std`); when a
+/// pair of edges then ends up more than 2 % from it, the edge with the clearer step is
+/// kept and the other is placed by that size.
+fn fit_mount_edges(
+    b: WBox,
+    std: Option<(usize, usize)>,
+    lum: &[f32],
+    top: f32,
+    w: usize,
+    mm: f32,
+) -> WBox {
+    let h = lum.len() / w;
+    let ll = |x: usize, y: usize| (lum[y * w + x] / top + 1e-4).ln();
+    let search = (3.0 * mm).round() as i64;
+    let band = ((0.5 * mm).round() as i64).max(1);
+    let (x0, y0, x1, y1) = (b.0 as i64, b.1 as i64, b.2 as i64, b.3 as i64);
+    let inset = |a: i64, c: i64| ((c - a) as f32 * 0.1) as i64;
+    let (cx0, cx1) = (x0 + inset(x0, x1), x1 - inset(x0, x1));
+    let (cy0, cy1) = (y0 + inset(y0, y1), y1 - inset(y0, y1));
+    let row_mean = |y: i64, xa: i64, xb: i64| -> Option<f32> {
+        if y < 0 || y >= h as i64 || xa >= xb {
+            return None;
+        }
+        Some((xa..xb).map(|x| ll(x as usize, y as usize)).sum::<f32>() / (xb - xa) as f32)
+    };
+    let col_mean = |x: i64, ya: i64, yb: i64| -> Option<f32> {
+        if x < 0 || x >= w as i64 || ya >= yb {
+            return None;
+        }
+        Some((ya..yb).map(|y| ll(x as usize, y as usize)).sum::<f32>() / (yb - ya) as f32)
+    };
+    // step at edge position e: mean of `band` lines on the inside minus the outside;
+    // `inward` is +1 when the picture lies at larger coordinates
+    let best = |e0: i64, inward: i64, line: &dyn Fn(i64) -> Option<f32>| -> (i64, f32) {
+        let mut best = (f32::MIN, e0);
+        for e in e0 - search..=e0 + search {
+            let mut inner = 0.0;
+            let mut outer = 0.0;
+            let mut ok = true;
+            for j in 0..band {
+                match (line(e + inward * j), line(e - inward * (j + 1))) {
+                    (Some(a), Some(c)) => {
+                        inner += a;
+                        outer += c;
+                    }
+                    _ => ok = false,
+                }
+            }
+            if ok && inner - outer > best.0 {
+                best = (inner - outer, e);
+            }
+        }
+        (best.1, best.0)
+    };
+    // a pair of edges: if their distance strays more than 3 % from the box's (standard)
+    // size, keep the edge with the clearer step and place the other by the size; a dark
+    // picture edge can otherwise pull an edge inwards
+    let pair = |lo: (i64, f32), hi: (i64, f32), size: Option<i64>| -> (i64, i64) {
+        let (a, c) = (lo.0, hi.0 + 1);
+        let Some(size) = size else {
+            return (a, c);
+        };
+        if ((c - a) as f32 / size.max(1) as f32 - 1.0).abs() <= 0.02 {
+            (a, c)
+        } else if lo.1 >= hi.1 {
+            (a, a + size)
+        } else {
+            (c - size, c)
+        }
+    };
+    let (ny0, ny1) = pair(
+        best(y0, 1, &|y| row_mean(y, cx0, cx1)),
+        best(y1 - 1, -1, &|y| row_mean(y, cx0, cx1)),
+        std.map(|s| s.1 as i64),
+    );
+    let (nx0, nx1) = pair(
+        best(x0, 1, &|x| col_mean(x, cy0, cy1)),
+        best(x1 - 1, -1, &|x| col_mean(x, cy0, cy1)),
+        std.map(|s| s.0 as i64),
+    );
+    if nx0 >= 0 && ny0 >= 0 && nx1 <= w as i64 && ny1 <= h as i64 && nx1 > nx0 && ny1 > ny0 {
+        (nx0 as usize, ny0 as usize, nx1 as usize, ny1 as usize)
+    } else {
+        b
+    }
+}
+
+/// Work-pixel box `(x0, y0, x1, y1)`, end exclusive.
+type WBox = (usize, usize, usize, usize);
+
+/// Snap found slides to the holder's grid (frame-finding spec §3c step 5): the slots form
+/// columns and rows, and every picture aperture has the same size. From the boxes within
+/// 8 % of the median size, the column lefts and row tops are clustered (within 4 mm).
+/// Every grid cell that overlaps a found box becomes a box of the median size there, which
+/// restores pictures trimmed by dark content at an edge. A cell with no box is checked
+/// directly: at least 30 % picture and under half open light makes it a slide. Boxes that
+/// fit no cell are kept as found. [I] One orientation per holder (the majority's).
+fn slide_grid(found: &[WBox], lit: &[bool], lum: &[f32], top: f32, w: usize, mm: f32) -> Vec<WBox> {
+    if found.len() < 2 {
+        return found.to_vec();
+    }
+    let med = |v: Vec<usize>| {
+        let mut v = v;
+        v.sort_unstable();
+        v[v.len() / 2]
+    };
+    let mw = med(found.iter().map(|b| b.2 - b.0).collect());
+    let mh = med(found.iter().map(|b| b.3 - b.1).collect());
+    let close = |a: usize, b: usize| (a as f32 - b as f32).abs() <= 0.08 * b as f32;
+    let good: Vec<&WBox> = found
+        .iter()
+        .filter(|b| close(b.2 - b.0, mw) && close(b.3 - b.1, mh))
+        .collect();
+    if good.len() < 2 {
+        return found.to_vec();
+    }
+    let tol = 4.0 * mm;
+    // cluster all boxes' lefts (tops); a cluster takes the median of its normal-size
+    // boxes, or of all its boxes when it has none
+    let cluster = |v: Vec<(usize, bool)>| -> Vec<usize> {
+        let mut v = v;
+        v.sort_unstable();
+        let mut groups: Vec<Vec<(usize, bool)>> = Vec::new();
+        for x in v {
+            match groups.last_mut() {
+                Some(g) if (x.0 as f32 - g.last().unwrap().0 as f32) <= tol => g.push(x),
+                _ => groups.push(vec![x]),
+            }
+        }
+        groups
+            .into_iter()
+            .map(|g| {
+                let pick: Vec<usize> = if g.iter().any(|p| p.1) {
+                    g.iter().filter(|p| p.1).map(|p| p.0).collect()
+                } else {
+                    g.iter().map(|p| p.0).collect()
+                };
+                pick[pick.len() / 2]
+            })
+            .collect()
+    };
+    let is_good = |b: &WBox| close(b.2 - b.0, mw) && close(b.3 - b.1, mh);
+    let cols = cluster(found.iter().map(|b| (b.0, is_good(b))).collect());
+    let rows = cluster(found.iter().map(|b| (b.1, is_good(b))).collect());
+    let h = lum.len() / w;
+    let overlap = |a: &WBox, b: &WBox| {
+        let ix = a.2.min(b.2).saturating_sub(a.0.max(b.0));
+        let iy = a.3.min(b.3).saturating_sub(a.1.max(b.1));
+        (ix * iy) as f32 / ((b.2 - b.0) * (b.3 - b.1)).max(1) as f32
+    };
+    let mut out = Vec::new();
+    let mut used = vec![false; found.len()];
+    for &y0 in &rows {
+        for &x0 in &cols {
+            let cell = (x0, y0, (x0 + mw).min(w), (y0 + mh).min(h));
+            let hit: Vec<usize> = (0..found.len())
+                .filter(|&i| overlap(&cell, &found[i]) > 0.3)
+                .collect();
+            if !hit.is_empty() {
+                for i in hit {
+                    used[i] = true;
+                }
+                out.push(cell);
+                continue;
+            }
+            let n = ((cell.2 - cell.0) * (cell.3 - cell.1)).max(1) as f32;
+            let pts =
+                || (cell.1..cell.3).flat_map(move |y| (cell.0..cell.2).map(move |x| y * w + x));
+            let marked = pts().filter(|&i| lit[i]).count() as f32 / n;
+            let open = pts().filter(|&i| lum[i] > 0.85 * top).count() as f32 / n;
+            if marked >= 0.3 && open < 0.5 {
+                out.push(cell);
+            }
+        }
+    }
+    for (i, b) in found.iter().enumerate() {
+        if !used[i] {
+            out.push(*b);
+        }
+    }
+    out
+}
+
+/// "All frames" on a holder: use the mounted-slide result instead of the strip result
+/// when it looks like a slide holder (frame-finding spec §3c): at least three slides in at
+/// least two columns and two rows, and fewer than half of the strip finder's frames are
+/// slide-sized (within 15 % of the slides' median size, either way round). A strip holder
+/// with slide film keeps the strip result, whose frames are slide-sized; a holder whose
+/// slides form one column (a slide strip beside negatives) does too.
+pub fn prefer_slides(slides: &[FoundFrame], strips: &[FoundFrame], dpi: u32) -> bool {
+    if slides.len() < 3 {
+        return false;
+    }
+    let tol = 4.0 * dpi as f32 / 25.4;
+    let distinct = |v: Vec<u32>| {
+        let mut v = v;
+        v.sort_unstable();
+        let mut n = 0;
+        let mut last: Option<u32> = None;
+        for x in v {
+            if last.is_none_or(|l| (x - l) as f32 > tol) {
+                n += 1;
+            }
+            last = Some(x);
+        }
+        n
+    };
+    if distinct(slides.iter().map(|f| f.x).collect()) < 2
+        || distinct(slides.iter().map(|f| f.y).collect()) < 2
+    {
+        return false;
+    }
+    let mut ws: Vec<u32> = slides.iter().map(|f| f.w.min(f.h)).collect();
+    let mut hs: Vec<u32> = slides.iter().map(|f| f.w.max(f.h)).collect();
+    ws.sort_unstable();
+    hs.sort_unstable();
+    let (s, l) = (ws[ws.len() / 2] as f32, hs[hs.len() / 2] as f32);
+    let sized = strips
+        .iter()
+        .filter(|f| {
+            let (a, b) = (f.w.min(f.h) as f32, f.w.max(f.h) as f32);
+            (a / s - 1.0).abs() <= 0.15 && (b / l - 1.0).abs() <= 0.15
+        })
+        .count();
+    sized * 2 < strips.len().max(1)
+}
+
+/// Mounted slides: a work pixel counts as picture above this fraction of open light.
+pub const SLIDE_LIT: f32 = 0.003;
+/// Mounted slides: picture box sizes accepted (short side, long side), mm.
+pub const SLIDE_SHORT_MM: (f32, f32) = (18.0, 28.0);
+pub const SLIDE_LONG_MM: (f32, f32) = (28.0, 40.0);
+/// Mounted slides: an edge row or column belongs to the picture when this fraction is lit.
+pub const SLIDE_EDGE: f32 = 0.35;
+
+/// Find sheets of film lying on the glass (4×5 in, 8×10 in, …): regions darker than the
+/// open light around them. `expect_mm`, if given, is the sheet's (short, long) side; regions
+/// whose size differs from it by more than 25 % are ignored. Rectangles are in prescan
+/// pixels [I: our design, frames spec Q4].
+pub fn find_sheets(
+    img: &Image16,
+    o: &FindOptions,
+    expect_mm: Option<(f32, f32)>,
+) -> Vec<FoundFrame> {
+    let work = Work::new(img, o.dpi);
+    let (w, h) = (work.w, work.h);
+    if w < 8 || h < 8 {
+        return Vec::new();
+    }
+    let mm = o.dpi as f32 / work.k as f32 / 25.4;
+    let lum: Vec<f32> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| work.lum(x, y))
+        .collect();
+    let top = percentile(lum.clone(), 0.999).max(1.0);
+    // film: lit but clearly darker than open light
+    let film: Vec<bool> = lum
+        .iter()
+        .map(|&l| l > 0.01 * top && l < 0.75 * top)
+        .collect();
+
+    // connected components (4-neighbour), bounding boxes
+    let mut label = vec![u32::MAX; w * h];
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..w * h {
+        if !film[start] || label[start] != u32::MAX {
+            continue;
+        }
+        let id = start as u32;
+        let (mut x0, mut y0, mut x1, mut y1, mut n) = (w, h, 0, 0, 0usize);
+        label[start] = id;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % w, i / w);
+            n += 1;
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+            let mut visit = |j: usize| {
+                if film[j] && label[j] == u32::MAX {
+                    label[j] = id;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                visit(i - 1);
+            }
+            if x + 1 < w {
+                visit(i + 1);
+            }
+            if y > 0 {
+                visit(i - w);
+            }
+            if y + 1 < h {
+                visit(i + w);
+            }
+        }
+        let (bw, bh) = ((x1 - x0) as f32 / mm, (y1 - y0) as f32 / mm);
+        let fill = n as f32 / ((x1 - x0) * (y1 - y0)) as f32;
+        // a sheet fills most of its box and is at least 25 mm on its short side
+        if bw.min(bh) < 25.0 || fill < 0.6 {
+            continue;
+        }
+        if let Some((s, l)) = expect_mm {
+            let (a, b) = (bw.min(bh), bw.max(bh));
+            if (a / s - 1.0).abs() > 0.25 || (b / l - 1.0).abs() > 0.25 {
+                continue;
+            }
+        }
+        let k = work.k as u32;
+        out.push(FoundFrame {
+            x: x0 as u32 * k,
+            y: y0 as u32 * k,
+            w: (x1 - x0) as u32 * k,
+            h: (y1 - y0) as u32 * k,
+        });
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------
+// Outset and numbering order (frames spec §3.6a)
+
+/// Apply the Find Frames outset (frames/prescan spec §3.6a) to every frame, inside the
+/// search area `0..img_w × 0..img_h`. Returns true if any frame's outset had to be
+/// adjusted.
+///
+/// Per frame, with f = percent / 100 and d = max(width, height) × f × 0.5:
+/// - every side moves outwards by d (inwards for a negative outset), the same amount on
+///   all four sides, taken from the frame's **longer** side;
+/// - the result must lie inside the search area. If it does not, a positive outset is
+///   retried with f reduced by 0.01 at a time; when f reaches 0 the frame stays as found.
+///   A negative outset is tried once; if it does not fit, the frame stays as found.
+/// - [I] A negative outset larger than half the shorter side would turn the frame inside
+///   out; we keep the frame as found instead.
+pub fn outset(frames: &mut [FoundFrame], percent: f32, img_w: u32, img_h: u32) -> bool {
+    if percent == 0.0 {
+        return false;
+    }
+    let mut adjusted = false;
+    let (aw, ah) = (f64::from(img_w), f64::from(img_h));
+    for fr in frames.iter_mut() {
+        let (x0, y0) = (f64::from(fr.x), f64::from(fr.y));
+        let (x1, y1) = (x0 + f64::from(fr.w), y0 + f64::from(fr.h));
+        let long = f64::from(fr.w.max(fr.h));
+        let fits = |d: f64| {
+            let (a, b, c, e) = (x0 - d, y0 - d, x1 + d, y1 + d);
+            a >= 0.0 && b >= 0.0 && c <= aw && e <= ah && c - a >= 1.0 && e - b >= 1.0
+        };
+        let mut f = f64::from(percent) * 0.01;
+        let mut first = true;
+        let chosen = if f > 0.0 {
+            loop {
+                if f <= 0.0 {
+                    break None;
+                }
+                let d = long * f * 0.5;
+                if fits(d) {
+                    break Some(d);
+                }
+                first = false;
+                f -= 0.01;
+            }
+        } else {
+            let d = long * f * 0.5;
+            if fits(d) {
+                Some(d)
+            } else {
+                first = false;
+                None
+            }
+        };
+        if !first {
+            adjusted = true;
+        }
+        if let Some(d) = chosen {
+            // whole pixels, the same margin on every side, rounded toward zero so the
+            // frame still fits
+            let d = d.trunc();
+            let (a, b) = (x0 - d, y0 - d);
+            let (c, e) = (x1 + d, y1 + d);
+            *fr = FoundFrame {
+                x: a as u32,
+                y: b as u32,
+                w: (c - a) as u32,
+                h: (e - b) as u32,
+            };
+        }
+    }
+    adjusted
+}
+
+/// The eight numbering orders, by id (frames spec §3.6a). The letters
+/// name the order inside a group first, then the order of the groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortOrder {
+    /// Columns left → right, top → bottom in each.
+    #[default]
+    Tblr = 0,
+    Tbrl = 1,
+    /// Rows top → bottom, left → right in each.
+    Lrtb = 2,
+    Lrbt = 3,
+    Rltb = 4,
+    Rlbt = 5,
+    Btlr = 6,
+    Btrl = 7,
+}
+
+impl SortOrder {
+    pub const ALL: [SortOrder; 8] = [
+        SortOrder::Tblr,
+        SortOrder::Tbrl,
+        SortOrder::Lrtb,
+        SortOrder::Lrbt,
+        SortOrder::Rltb,
+        SortOrder::Rlbt,
+        SortOrder::Btlr,
+        SortOrder::Btrl,
+    ];
+    pub fn from_id(id: u8) -> Self {
+        Self::ALL.get(id as usize).copied().unwrap_or_default()
+    }
+    pub fn label(self) -> &'static str {
+        [
+            "TBLR", "TBRL", "LRTB", "LRBT", "RLTB", "RLBT", "BTLR", "BTRL",
+        ][self as usize]
+    }
+    /// (groups are columns, groups reversed, in-group descending)
+    fn parts(self) -> (bool, bool, bool) {
+        let id = self as u8;
+        let columns = matches!(id, 0 | 1 | 6 | 7);
+        let reversed = id % 2 == 1;
+        let descending = id >= 4;
+        (columns, reversed, descending)
+    }
+}
+
+/// Order frames for numbering (frames spec §3.6a). `centres` are the frame centres and
+/// `first_size` the first frame's (width, height), all in display coordinates (pixels).
+/// Returns frame indices in numbering order.
+pub fn numbering_order(
+    centres: &[(f32, f32)],
+    first_size: (f32, f32),
+    order: SortOrder,
+) -> Vec<usize> {
+    if centres.is_empty() {
+        return Vec::new();
+    }
+    let (columns, reversed, descending) = order.parts();
+    let tol = 0.4 * first_size.0.max(first_size.1) as f64;
+    let group_coord = |i: usize| f64::from(if columns { centres[i].0 } else { centres[i].1 });
+    let inner_coord = |i: usize| f64::from(if columns { centres[i].1 } else { centres[i].0 });
+    let near = |k: f64, c: f64| k - tol < c && c < k + tol;
+
+    // pass 1: first matching group in creation order
+    let mut groups: Vec<(f64, Vec<usize>)> = Vec::new();
+    for i in 0..centres.len() {
+        let c = group_coord(i);
+        match groups.iter_mut().find(|(k, _)| near(*k, c)) {
+            Some((_, m)) => m.push(i),
+            None => groups.push((c, vec![i])),
+        }
+    }
+    // pass 2: refine multi-member keys to their mean
+    let mut refined: Vec<(f64, Vec<usize>)> = Vec::new();
+    let mut singles = Vec::new();
+    for (k, m) in groups {
+        if m.len() > 1 {
+            let mean = m.iter().map(|&i| group_coord(i)).sum::<f64>() / m.len() as f64;
+            refined.push((mean, m));
+        } else {
+            singles.push((k, m[0]));
+        }
+    }
+    // pass 3: singles against the refined keys
+    for (k, i) in singles {
+        let c = group_coord(i);
+        match refined.iter_mut().find(|(rk, _)| near(*rk, c)) {
+            Some((_, m)) => m.push(i),
+            None => refined.push((k, vec![i])),
+        }
+    }
+    refined.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if reversed {
+        refined.reverse();
+    }
+    let mut out = Vec::with_capacity(centres.len());
+    for (_, mut m) in refined {
+        // integer-truncated keys, stable for ties
+        m.sort_by_key(|&i| inner_coord(i) as i64);
+        if descending {
+            m.sort_by_key(|&i| std::cmp::Reverse(inner_coord(i) as i64));
+        }
+        out.extend(m);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slide holder at 100 ppi (3.94 px/mm): 3 × 2 slots 53 × 58 mm apart, black mounts,
+    /// a 23.5 × 34.5 mm picture in each, one slot empty (open light), one picture dark at
+    /// its right third, one bright tab between rows.
+    fn slide_holder() -> (Image16, Vec<(u32, u32)>) {
+        let dpi = 100.0_f32;
+        let px = |mm: f32| (mm * dpi / 25.4).round() as u32;
+        let (w, h) = (px(160.0), px(130.0));
+        let mut d = vec![20u16; (w * h * 3) as usize];
+        let mut set = |x0: u32, y0: u32, x1: u32, y1: u32, v: u16| {
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    let i = ((y * w + x) * 3) as usize;
+                    d[i..i + 3].fill(v);
+                }
+            }
+        };
+        let mut pics = Vec::new();
+        for row in 0..2 {
+            for col in 0..3 {
+                let (sx, sy) = (px(5.0 + 53.0 * col as f32), px(10.0 + 58.0 * row as f32));
+                if (row, col) == (0, 2) {
+                    set(sx, sy, sx + px(45.0), sy + px(45.0), 65000); // empty slot
+                    continue;
+                }
+                set(
+                    sx + px(8.0),
+                    sy + px(5.0),
+                    sx + px(8.0 + 23.5),
+                    sy + px(5.0 + 34.5),
+                    9000,
+                );
+                if (row, col) == (1, 0) {
+                    // dark right third of the picture (above the mount level, below lit)
+                    set(
+                        sx + px(24.0),
+                        sy + px(5.0),
+                        sx + px(31.5),
+                        sy + px(39.5),
+                        60,
+                    );
+                }
+                pics.push((sx + px(8.0), sy + px(5.0)));
+            }
+        }
+        set(px(5.0), px(52.0), px(15.0), px(58.0), 64000); // a holder tab
+        (Image16::from_vec(w, h, 3, d).unwrap(), pics)
+    }
+
+    #[test]
+    fn mounted_slides_are_found_and_snapped_to_the_grid() {
+        let (img, pics) = slide_holder();
+        let o = FindOptions {
+            dpi: 100,
+            ..Default::default()
+        };
+        let found = find_slides(&img, &o);
+        assert_eq!(found.len(), 5, "{found:?}");
+        let mm = |p: u32| p as f32 * 25.4 / 100.0;
+        for f in &found {
+            assert!(
+                (mm(f.w) - 23.5).abs() < 1.5 && (mm(f.h) - 34.5).abs() < 1.5,
+                "{f:?}"
+            );
+            assert!(
+                pics.iter().any(|&(x, y)| (f.x as i64 - x as i64).abs() <= 4
+                    && (f.y as i64 - y as i64).abs() <= 4),
+                "{f:?}"
+            );
+        }
+        let strips: Vec<FoundFrame> = Vec::new();
+        assert!(prefer_slides(&found, &strips, 100));
+        // a strip result made of slide-sized frames keeps the strip finder
+        assert!(!prefer_slides(&found, &found, 100));
+    }
+
+    /// A synthetic 300 ppi negative strip: black holder, open light at the ends, orange
+    /// base, frames of varied content.
+    fn strip(
+        frames: usize,
+        frame_mm: f32,
+        gap_mm: f32,
+        film_w_mm: f32,
+        image_w_mm: f32,
+    ) -> Image16 {
+        let dpi = 300.0;
+        let px = |mm: f32| (mm / 25.4 * dpi).round() as u32;
+        let (w, h) = (
+            px(120.0),
+            px(30.0 + frames as f32 * (frame_mm + gap_mm) + 30.0),
+        );
+        let mut im = Image16::new(w, h, 3);
+        let sx0 = px(30.0);
+        let (fx0, fx1) = (sx0, sx0 + px(film_w_mm));
+        let img_off = px((film_w_mm - image_w_mm) / 2.0);
+        let base = [31000u16, 14000, 7000];
+        for y in 0..h {
+            for x in fx0.min(w)..fx1.min(w) {
+                let o = (x * 3) as usize;
+                let row = im.row_mut(y);
+                let ymm = y as f32 / dpi * 25.4;
+                // open light for the first and last 10 mm of the opening
+                let in_open = (20.0..30.0).contains(&ymm)
+                    || (ymm > 30.0 + frames as f32 * (frame_mm + gap_mm)
+                        && ymm < 40.0 + frames as f32 * (frame_mm + gap_mm));
+                if ymm < 20.0 || ymm > 40.0 + frames as f32 * (frame_mm + gap_mm) {
+                    continue; // holder
+                }
+                if in_open {
+                    row[o..o + 3].fill(64000);
+                    continue;
+                }
+                let t = ymm - 30.0;
+                let pos = t % (frame_mm + gap_mm);
+                let in_img_x = x >= fx0 + img_off && x < fx1 - img_off;
+                let in_frame = t >= 0.0 && pos >= gap_mm && in_img_x;
+                let v = if in_frame {
+                    let k = 0.15 + 0.6 * (((x * 7 + y * 3) % 97) as f32 / 97.0);
+                    base.map(|b| (b as f32 * k) as u16)
+                } else {
+                    base
+                };
+                row[o..o + 3].copy_from_slice(&v);
+            }
+        }
+        im
+    }
+
+    #[test]
+    fn finds_six_35mm_frames() {
+        // 35 mm film, 36 mm frames, 2 mm gaps, 24 mm image across
+        let im = strip(6, 36.0, 2.0, 35.0, 24.0);
+        let f = find_frames(
+            &im,
+            &FindOptions {
+                dpi: 300,
+                polarity: Polarity::Negative,
+                nominal_mm: None,
+                ..Default::default()
+            },
+        );
+        assert_eq!(f.len(), 6, "{f:?}");
+        let mm = |p: u32| p as f32 / 300.0 * 25.4;
+        for fr in &f {
+            assert!((mm(fr.h) - 36.0).abs() < 2.0, "{}", mm(fr.h));
+            assert!((mm(fr.w) - 24.0).abs() < 2.0, "{}", mm(fr.w));
+        }
+    }
+
+    #[test]
+    fn splits_touching_frames() {
+        // gaps too thin to see at 100 ppi: 0.2 mm
+        let im = strip(3, 56.0, 0.2, 61.5, 56.0);
+        let one = find_frames(
+            &im,
+            &FindOptions {
+                dpi: 300,
+                polarity: Polarity::Negative,
+                nominal_mm: None,
+                ..Default::default()
+            },
+        );
+        assert_eq!(one.len(), 1, "no gaps and no nominal size: one long frame");
+        let f = find_frames(
+            &im,
+            &FindOptions {
+                dpi: 300,
+                polarity: Polarity::Negative,
+                nominal_mm: Some(56.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(f.len(), 3, "{f:?}");
+    }
+
+    /// Paint a 300 ppi strip of slide film into `im` at `sx0_mm`: the holder near 0, open
+    /// light for 10 mm at each end, unexposed gaps at about 0.0012 of open light (as the
+    /// E100 strip measured) and dense frames, mostly at the dark floor with a few bright
+    /// patches and one fully dark band inside a frame. `gaps_mm[i]` is the gap before
+    /// frame i, so uneven spacing (older cameras) can be painted.
+    fn paint_slides(im: &mut Image16, sx0_mm: f32, frame_mm: f32, gaps_mm: &[f32]) {
+        let dpi = 300.0;
+        let px = |mm: f32| (mm / 25.4 * dpi).round() as u32;
+        let (fx0, fx1) = (px(sx0_mm), px(sx0_mm + 35.0));
+        // (gap start, frame start) of each frame, from the film start
+        let mut starts = Vec::new();
+        let mut t = 0.0;
+        for &g in gaps_mm {
+            starts.push((t, t + g));
+            t += g + frame_mm;
+        }
+        let film_len = t;
+        for y in 0..im.height() {
+            let ymm = y as f32 / dpi * 25.4;
+            for x in fx0..fx1.min(im.width()) {
+                let xmm = x as f32 / dpi * 25.4 - sx0_mm;
+                let v: u16 = if !(20.0..40.0 + film_len).contains(&ymm) {
+                    continue; // holder
+                } else if ymm < 30.0 || ymm >= 30.0 + film_len {
+                    64000 // open light
+                } else {
+                    let t = ymm - 30.0;
+                    let &(_, fs) = starts.iter().rev().find(|s| s.0 <= t).unwrap();
+                    let in_gap = t < fs;
+                    let pos = t - fs;
+                    let in_img = (5.5..29.5).contains(&xmm);
+                    if in_gap || !in_img {
+                        75 // unexposed: 0.0012 of open light
+                    } else if (10.0..13.0).contains(&pos) {
+                        80 // a dark band of picture as dense as the gaps
+                    } else if (x + 3 * y) % 11 < 3 {
+                        9000 + ((x * 31 + y * 7) % 7000) as u16 // highlights
+                    } else {
+                        110 + ((x * 13 + y) % 90) as u16 // dense picture
+                    }
+                };
+                let o = (x * 3) as usize;
+                im.row_mut(y)[o..o + 3].fill(v);
+            }
+        }
+    }
+
+    #[test]
+    fn finds_dense_slides_by_their_pitch() {
+        let dpi = 300.0;
+        let px = |mm: f32| (mm / 25.4 * dpi).round() as u32;
+        let mut im = Image16::new(px(80.0), px(60.0 + 6.0 * 38.0 + 10.0), 3);
+        paint_slides(&mut im, 20.0, 36.0, &[2.0; 6]);
+        for polarity in [Polarity::Positive, Polarity::Negative] {
+            let f = find_frames_typed(
+                &im,
+                &FindOptions {
+                    dpi: 300,
+                    polarity,
+                    nominal_mm: None,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(f.len(), 6, "{polarity:?}: {f:?}");
+            let mm = |p: u32| p as f32 / 300.0 * 25.4;
+            for (fr, pol) in &f {
+                assert_eq!(*pol, Polarity::Positive);
+                assert!((mm(fr.h) - 36.0).abs() < 2.5, "{}", mm(fr.h));
+                assert!((mm(fr.w) - 24.0).abs() < 3.0, "{}", mm(fr.w));
+            }
+        }
+    }
+
+    #[test]
+    fn uneven_slide_spacing_is_followed() {
+        // gaps from 0.6 to 4.5 mm (an older camera); 36 mm frames throughout
+        let gaps = [3.0, 0.6, 4.5, 1.2, 3.8, 0.8];
+        let dpi = 300.0;
+        let px = |mm: f32| (mm / 25.4 * dpi).round() as u32;
+        let mut im = Image16::new(px(80.0), px(60.0 + 6.0 * 36.0 + 14.0 + 10.0), 3);
+        paint_slides(&mut im, 20.0, 36.0, &gaps);
+        let mm = |p: u32| p as f32 / 300.0 * 25.4;
+        for nominal_mm in [None, Some(36.0)] {
+            let f = find_frames_typed(
+                &im,
+                &FindOptions {
+                    dpi: 300,
+                    nominal_mm,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(f.len(), 6, "{nominal_mm:?}: {f:?}");
+            // every frame starts where its painted gap ends (within the 100 ppi work grid)
+            let mut start = 30.0;
+            for ((fr, _), g) in f.iter().zip(gaps) {
+                start += g;
+                assert!((mm(fr.y) - start).abs() < 0.8, "{} vs {start}", mm(fr.y));
+                assert!((mm(fr.h) - 36.0).abs() < 1.0, "{}", mm(fr.h));
+                start += 36.0;
+            }
+        }
+    }
+
+    #[test]
+    fn aspect_check_corrects_a_narrow_frame() {
+        let frames = [
+            (10, 0, 90, 100),
+            (10, 110, 90, 210),
+            (30, 220, 80, 320), // content lost at one side: 50 wide instead of 80
+            (11, 330, 91, 430),
+        ];
+        let r = across_reference(&frames, None, 0.05).unwrap();
+        assert_eq!(r.0, 80.0);
+        assert!((r.1 - 50.0).abs() <= 0.5, "{r:?}");
+        // a format size that disagrees with the frames by more than 10 % wins
+        let r = across_reference(&frames, Some(100.0), 0.05).unwrap();
+        assert_eq!(r.0, 100.0);
+        assert!(across_reference(&frames[..2], None, 0.05).is_none());
+    }
+
+    #[test]
+    fn mixed_holder_gets_each_strip_right() {
+        // a negative strip on the left (the shared helper), slides at 70 mm
+        let mut im = strip(6, 36.0, 2.0, 35.0, 24.0);
+        let dpi = 300.0;
+        let px = |mm: f32| (mm / 25.4 * dpi).round() as u32;
+        let mut wide = Image16::new(px(120.0), im.height(), 3);
+        for y in 0..im.height() {
+            let n = (im.width() * 3) as usize;
+            wide.row_mut(y)[..n].copy_from_slice(&im.row(y)[..n]);
+        }
+        paint_slides(&mut wide, 75.0, 36.0, &[2.0; 6]);
+        im = wide;
+        let f = find_frames_typed(
+            &im,
+            &FindOptions {
+                dpi: 300,
+                polarity: Polarity::Negative,
+                nominal_mm: Some(36.0),
+                ..Default::default()
+            },
+        );
+        let neg = f.iter().filter(|(_, p)| *p == Polarity::Negative).count();
+        let pos = f.iter().filter(|(_, p)| *p == Polarity::Positive).count();
+        assert_eq!((neg, pos), (6, 6), "{f:?}");
+    }
+
+    #[test]
+    fn empty_holder_finds_nothing() {
+        let im = Image16::new(600, 900, 3);
+        assert!(
+            find_frames(
+                &im,
+                &FindOptions {
+                    dpi: 300,
+                    polarity: Polarity::Negative,
+                    nominal_mm: None,
+                    ..Default::default()
+                }
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn numbering_orders() {
+        // a 2 × 3 grid: columns at x 100, 300; rows at y 100, 300, 500 (slightly jittered)
+        let c = [
+            (300.0, 105.0),
+            (100.0, 500.0),
+            (102.0, 100.0),
+            (298.0, 498.0),
+            (100.0, 302.0),
+            (301.0, 300.0),
+        ];
+        let size = (150.0, 150.0);
+        let at = |o: SortOrder| {
+            numbering_order(&c, size, o)
+                .iter()
+                .map(|&i| c[i])
+                .collect::<Vec<_>>()
+        };
+        // TBLR: down the left column, then down the right one
+        let t = at(SortOrder::Tblr);
+        assert_eq!(t[0], (102.0, 100.0));
+        assert_eq!(t[2], (100.0, 500.0));
+        assert_eq!(t[3], (300.0, 105.0));
+        // LRTB: across the top row first
+        let l = at(SortOrder::Lrtb);
+        assert_eq!(&l[..2], &[(102.0, 100.0), (300.0, 105.0)]);
+        // BTRL: up the right column first
+        let b = at(SortOrder::Btrl);
+        assert_eq!(b[0], (298.0, 498.0));
+        assert_eq!(b[5], (102.0, 100.0));
+        // RLBT: bottom row first, right to left
+        let r = at(SortOrder::Rlbt);
+        assert_eq!(&r[..2], &[(298.0, 498.0), (100.0, 500.0)]);
+        assert_eq!(SortOrder::from_id(9), SortOrder::Tblr);
+    }
+
+    #[test]
+    fn outset_uses_the_longer_side_on_all_four_sides() {
+        // 100 × 50 frame, +10 %: d = 100 × 0.10 × 0.5 = 5 px on every side
+        let mut f = [FoundFrame {
+            x: 20,
+            y: 20,
+            w: 100,
+            h: 50,
+        }];
+        assert!(!outset(&mut f, 10.0, 1000, 1000));
+        assert_eq!(
+            f[0],
+            FoundFrame {
+                x: 15,
+                y: 15,
+                w: 110,
+                h: 60
+            }
+        );
+        // negative narrows by the same rule: −10 % → 5 px in from each side
+        let mut f = [FoundFrame {
+            x: 20,
+            y: 20,
+            w: 100,
+            h: 50,
+        }];
+        assert!(!outset(&mut f, -10.0, 1000, 1000));
+        assert_eq!(
+            f[0],
+            FoundFrame {
+                x: 25,
+                y: 25,
+                w: 90,
+                h: 40
+            }
+        );
+    }
+
+    #[test]
+    fn outset_is_reduced_until_it_fits() {
+        // 3 px from the left edge: +10 % (5 px per side) does not fit, so the outset is
+        // stepped down 1 % at a time until it does (floating-point steps)
+        let mut f = [FoundFrame {
+            x: 3,
+            y: 50,
+            w: 100,
+            h: 50,
+        }];
+        assert!(outset(&mut f, 10.0, 1000, 1000));
+        let r = f[0];
+        assert!(r.w > 100 && r.w < 110, "{r:?}");
+        assert_eq!(r.w - 100, r.h - 50, "same margin on both axes");
+        assert!(r.x as i64 <= 3 && r.x + r.w <= 1000);
+        // touching the edge: nothing above 0 % fits, so the frame stays as found
+        let mut f = [FoundFrame {
+            x: 0,
+            y: 50,
+            w: 100,
+            h: 50,
+        }];
+        assert!(outset(&mut f, 10.0, 1000, 1000));
+        assert_eq!(
+            f[0],
+            FoundFrame {
+                x: 0,
+                y: 50,
+                w: 100,
+                h: 50
+            }
+        );
+    }
+
+    #[test]
+    fn finds_a_sheet_on_the_glass() {
+        // 4×5 in sheet (102 × 127 mm) on open light, 150 ppi
+        let dpi = 150.0;
+        let px = |mm: f32| (mm / 25.4 * dpi).round() as u32;
+        let (w, h) = (px(200.0), px(250.0));
+        let mut im = Image16::from_vec(w, h, 3, vec![63000; (w * h * 3) as usize]).unwrap();
+        let (x0, y0) = (px(40.0), px(60.0));
+        for y in y0..y0 + px(127.0) {
+            for x in x0..x0 + px(102.0) {
+                let o = (x * 3) as usize;
+                let v = (12000 + ((x * 13 + y * 7) % 9000)) as u16;
+                im.row_mut(y)[o..o + 3].fill(v);
+            }
+        }
+        let o = FindOptions {
+            dpi: 150,
+            polarity: Polarity::Negative,
+            nominal_mm: None,
+            ..Default::default()
+        };
+        let f = find_sheets(&im, &o, Some((102.0, 127.0)));
+        assert_eq!(f.len(), 1, "{f:?}");
+        let mm = |p: u32| p as f32 / dpi * 25.4;
+        assert!(
+            (mm(f[0].w) - 102.0).abs() < 2.0 && (mm(f[0].h) - 127.0).abs() < 2.0,
+            "{f:?}"
+        );
+        // an 8×10 expectation rejects it
+        assert!(find_sheets(&im, &o, Some((203.0, 254.0))).is_empty());
+    }
+}

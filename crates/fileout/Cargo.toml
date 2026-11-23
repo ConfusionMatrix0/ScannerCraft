@@ -1,0 +1,22 @@
+[package]
+name = "fileout"
+description = "File output: TIFF, RAW with infrared, Linear DNG, PNG, JPEG, JPEG 2000, PDF, PSD"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+imgproc.workspace = true
+tiff.workspace = true
+png = "0.18"
+jpeg-encoder = "0.6"
+# JPEG 2000: pure-Rust port of OpenJPEG (BSD-2-Clause), used through its safe API
+openjp2 = { version = "0.7.2", default-features = false, features = ["image", "rayon"] }
+image = { version = "0.25", default-features = false }
+# PDF image streams (FlateDecode)
+miniz_oxide = "0.8"
+thiserror.workspace = true
+
+[lints]
+workspace = true

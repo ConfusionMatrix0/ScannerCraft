@@ -1,0 +1,2984 @@
+//! Left column: the four drop-down buttons, the docked panel stack and Scanner Status
+//! (ui-layout spec §3a "Panel stack" and "Panel contents observed"), the status bar, the
+//! small windows, and the `eframe::App` glue.
+//!
+//! Every tool panel shows the **active frame's** tool: its values, its enable checkbox and
+//! whether it is in that frame's stack at all (frames/prescan spec §2.5).
+
+use super::*;
+
+/// Output resolutions offered by the Res. slider (ppi).
+const OUTPUT_PPI: &[u32] = &[
+    150, 200, 216, 240, 266, 300, 320, 350, 360, 400, 480, 600, 720, 800, 900, 1200, 1600, 1800,
+    2400, 3200, 4800, 6400,
+];
+
+/// Densitometer units: label and pixels → unit factor given the resolution.
+pub(super) const UNITS: &[&str] = &["inch", "mm", "cm", "pixel"];
+
+pub(super) const CHANNEL_COLOURS: [Color32; 4] = [
+    Color32::from_gray(150),
+    Color32::from_rgb(220, 50, 50),
+    Color32::from_rgb(50, 190, 60),
+    Color32::from_rgb(50, 90, 230),
+];
+
+/// What a panel header reported.
+#[derive(Default)]
+struct HeaderEvents {
+    enabled: Option<bool>,
+    closed: bool,
+    reset: bool,
+    focused: bool,
+    load_frameset: Option<String>,
+    /// The Info button in the Scan Dimensions header was clicked.
+    info: bool,
+}
+
+/// A small square button showing one of our icons.
+pub(super) fn icon_small(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    let vis = ui.style().interact(&resp);
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(3), vis.weak_bg_fill);
+    }
+    icons::paint(ui.painter(), rect.shrink(1.0), icon, vis.text_color());
+    resp.on_hover_text(tip)
+}
+
+/// A compact square icon toggle button (used for Portrait / Landscape in Scan Dimensions).
+pub(super) fn icon_toggle(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    selected: bool,
+    tip: &str,
+) -> egui::Response {
+    icon_toggle_sense(ui, icon, selected, tip, Sense::click())
+}
+
+/// [`icon_toggle`] with a chosen sense: `Sense::drag()` for press-and-hold buttons, which
+/// stay "down" however long they are held (a click sense lets go after egui's click window,
+/// `max_click_duration`, 0.8 s).
+pub(super) fn icon_toggle_sense(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    selected: bool,
+    tip: &str,
+    sense: Sense,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), sense);
+    let vis = ui.style().interact(&resp);
+    let bg = if selected {
+        Color32::from_rgb(56, 110, 186)
+    } else if resp.hovered() {
+        vis.weak_bg_fill
+    } else {
+        Color32::from_gray(48)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+    if selected {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0, Color32::from_rgb(100, 170, 255)),
+            StrokeKind::Inside,
+        );
+    }
+    let fg = if selected {
+        Color32::WHITE
+    } else {
+        vis.text_color()
+    };
+    icons::paint(ui.painter(), rect.shrink(2.0), icon, fg);
+    resp.on_hover_text(tip)
+}
+
+/// Compact animated pill toggle switch for tool enable/disable (dark/blue theme palette).
+fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let size = Vec2::new(28.0, 15.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let lerp = |a: Color32, b: Color32| {
+        let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+        Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+    };
+    let track_off = if resp.hovered() {
+        Color32::from_rgb(68, 73, 82)
+    } else {
+        Color32::from_rgb(54, 58, 66)
+    };
+    let track_on = if resp.hovered() {
+        Color32::from_rgb(86, 158, 248)
+    } else {
+        Color32::from_rgb(66, 138, 232)
+    };
+    let thumb_off = Color32::from_rgb(150, 158, 170);
+    let thumb_on = Color32::from_rgb(26, 30, 38);
+
+    let radius = rect.height() * 0.5;
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(radius.round() as u8),
+        lerp(track_off, track_on),
+    );
+    let pad = 2.0;
+    let thumb_r = radius - pad;
+    let cx = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
+    ui.painter().circle_filled(
+        Pos2::new(cx, rect.center().y),
+        thumb_r,
+        lerp(thumb_off, thumb_on),
+    );
+    resp
+}
+
+/// Channel selector buttons: grey (all / master), R, G, B.
+/// When `All` (`0`) is selected, all four buttons highlight in blue (TC-08, screenshot 15).
+fn channel_buttons(ui: &mut egui::Ui, sel: &mut usize) {
+    ui.horizontal(|ui| {
+        for (i, c) in CHANNEL_COLOURS.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::click());
+            ui.painter()
+                .rect_filled(rect.shrink(3.0), CornerRadius::same(2), *c);
+            if *sel == i || (*sel == 0 && i > 0) {
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(3),
+                    Stroke::new(1.5, Color32::from_rgb(90, 160, 255)),
+                    StrokeKind::Inside,
+                );
+            }
+            let tip = ["All channels", "Red", "Green", "Blue"][i];
+            if resp.on_hover_text(tip).clicked() {
+                *sel = i;
+            }
+        }
+    });
+}
+
+/// Two-state letter toggle placed beside a slider (e.g. Midtone `N`/`L`, Saturation `A`/`C`) in a panel row.
+struct ModeToggle<'a> {
+    flag: &'a mut bool,
+    when_false: &'static str,
+    when_true: &'static str,
+    /// Highlight subtly when in the non-default state (`flag != default_val`).
+    default_val: bool,
+    tip: &'static str,
+}
+
+/// Paint a compact 22×18 two-state letter toggle button (`N`/`L`, `A`/`C`).
+fn mode_toggle_button(ui: &mut egui::Ui, t: ModeToggle<'_>) -> egui::Response {
+    let text = if *t.flag { t.when_true } else { t.when_false };
+    let non_default = *t.flag != t.default_val;
+    let resp = ui
+        .add_sized([22.0, 18.0], egui::Button::new(text).selected(non_default))
+        .on_hover_text(t.tip);
+    if resp.clicked() {
+        *t.flag = !*t.flag;
+    }
+    resp
+}
+
+fn slider_row_ex(
+    ui: &mut egui::Ui,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    decimals: usize,
+    toggle: Option<ModeToggle<'_>>,
+) -> egui::Response {
+    let default = if range.contains(&0.0) {
+        0.0
+    } else {
+        *range.start()
+    };
+    slider_row_def(ui, label, v, range, default, decimals, toggle)
+}
+
+fn slider_row_def(
+    ui: &mut egui::Ui,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    default: f32,
+    decimals: usize,
+    toggle: Option<ModeToggle<'_>>,
+) -> egui::Response {
+    let sp = ui.spacing().item_spacing.x;
+    let lbl_w = if ui.spacing().interact_size.y > 24.0 {
+        86.0
+    } else {
+        76.0
+    };
+    let box_w = if ui.spacing().interact_size.y > 24.0 {
+        52.0
+    } else {
+        44.0
+    };
+    ui.horizontal(|ui| {
+        ui.add_sized([lbl_w, 20.0], egui::Label::new(label));
+        if let Some(t) = toggle {
+            mode_toggle_button(ui, t);
+        } else {
+            ui.allocate_exact_size(Vec2::new(22.0, 20.0), Sense::hover());
+        }
+        let slider_w = (ui.available_width() - box_w - sp - 6.0).max(56.0);
+        ui.spacing_mut().slider_width = slider_w;
+        let mut resp = ui.add(egui::Slider::new(v, range.clone()).show_value(false));
+        let dbl = ui.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+        }) && resp.contains_pointer();
+        if dbl {
+            *v = default;
+            resp.mark_changed();
+        }
+        if typed_f32(ui, ("sr", label), v, range, decimals, box_w) {
+            resp.mark_changed();
+        }
+        resp
+    })
+    .inner
+}
+
+impl App {
+    /// A docked panel. Header: collapse triangle, title; at the right, Reset, animated
+    /// enable toggle, and Close (for closeable tools), or Reset in the upper-right corner
+    /// for non-closeable panels with reset.
+    #[allow(clippy::too_many_arguments)]
+    fn panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        enabled: Option<bool>,
+        tool: bool,
+        has_reset: bool,
+        default_open: bool,
+        body: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) -> HeaderEvents {
+        let id = ui.make_persistent_id(title);
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            default_open,
+        );
+        if let Some(open) = self.dock_open {
+            state.set_open(open);
+        }
+        let mut ev = HeaderEvents::default();
+        let mut en = enabled;
+        let frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(4));
+        let panel_resp = frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            state
+                .show_header(ui, |ui| {
+                    ui.strong(title);
+                    if tool || has_reset {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if tool {
+                                if icon_small(
+                                    ui,
+                                    Icon::Cancel,
+                                    "Close (the tool no longer applies to this frame)",
+                                )
+                                .clicked()
+                                {
+                                    ev.closed = true;
+                                }
+                                if let Some(e) = en.as_mut() {
+                                    toggle_switch(ui, e)
+                                        .on_hover_text("Use this tool on the active frame");
+                                }
+                            }
+                            if has_reset
+                                && icon_small(ui, Icon::Reset, "Reset values to default").clicked()
+                            {
+                                ev.reset = true;
+                            }
+                            if title == "Scan Dimensions" {
+                                if icon_small(
+                                    ui,
+                                    Icon::Info,
+                                    "Info: report of the active frame's settings",
+                                )
+                                .clicked()
+                                {
+                                    ev.info = true;
+                                }
+                                let r = icon_small(ui, Icon::FrameSet, "Load a saved frame set");
+                                egui::Popup::menu(&r).show(|ui| {
+                                    if self.framesets.is_empty() {
+                                        ui.weak("No saved frame sets");
+                                    } else {
+                                        for name in self.framesets.clone() {
+                                            if ui.button(&name).clicked() {
+                                                ev.load_frameset = Some(name);
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .body(|ui| body(self, ui));
+        });
+        if ui.input(|i| i.pointer.any_pressed()) && panel_resp.response.contains_pointer() {
+            ev.focused = true;
+        }
+        if en != enabled {
+            ev.enabled = en;
+        }
+        ev
+    }
+
+    /// Run `edit` on a copy of the active frame's settings; store it if it changed.
+    fn edit_settings(&mut self, edit: impl FnOnce(&mut FrameSettings)) -> bool {
+        let mut s = self.settings().clone();
+        edit(&mut s);
+        if s != *self.settings() {
+            *self.settings_mut() = s;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn left_column(&mut self, ui: &mut egui::Ui) {
+        // four drop-down buttons: Holder, image type, colour depth, Frame
+        ui.horizontal(|ui| {
+            let sp = ui.spacing().item_spacing.x;
+            let w = ((ui.available_width() - 3.0 * sp) / 4.0).max(52.0);
+            let r = self.icon_button(
+                ui,
+                Icon::Holder,
+                self.holder.label().split(':').next().unwrap_or(""),
+                w,
+            );
+            egui::Popup::menu(&r).show(|ui| self.holder_menu(ui));
+            let r = self.icon_button(ui, Icon::ImageType, self.settings().image_type.label(), w);
+            egui::Popup::menu(&r).show(|ui| self.type_menu(ui));
+            let r = self.icon_button(ui, Icon::Depth, self.settings().depth.label(), w);
+            egui::Popup::menu(&r).show(|ui| self.depth_menu(ui));
+            let r = self.icon_button(ui, Icon::Frame, "Frame", w);
+            egui::Popup::menu(&r).show(|ui| self.frame_menu(ui));
+        });
+        ui.separator();
+
+        egui::Panel::bottom("scanner_status")
+            .resizable(false)
+            .show(ui, |ui| self.scanner_status(ui));
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let ev = self.panel(ui, "Scan Dimensions", None, false, true, true, |a, ui| {
+                    a.scan_dimensions(ui)
+                });
+                if ev.focused {
+                    self.cancel_interactive_modes();
+                }
+                if let Some(fs_name) = ev.load_frameset {
+                    self.apply_frameset(&fs_name);
+                }
+                if ev.info {
+                    self.show_info = true;
+                }
+                if ev.reset {
+                    let def = Output::default();
+                    let fdef = FrameSettings::default();
+                    self.output.ppi = def.ppi;
+                    self.output.zoom_pct = def.zoom_pct;
+                    self.output.embed_profile = def.embed_profile;
+                    let s = self.settings_mut();
+                    s.file_type = fdef.file_type;
+                    s.jpeg_quality = fdef.jpeg_quality;
+                    s.depth = fdef.depth;
+                    self.dim_unit = 0;
+                    self.ppi_unit_ppcm = false;
+                    self.dirty = true;
+                }
+                // Docked Job Manager panel: visible whenever more than 1 frame is present.
+                if self.frames.len() > 1 {
+                    let ev = self.panel(ui, "Job Manager", None, false, false, true, |a, ui| {
+                        a.job_manager_panel(ui)
+                    });
+                    if ev.focused {
+                        self.cancel_interactive_modes();
+                    }
+                }
+                // The Densitometer's functions moved to the Loupe and the preview status bar
+                // (ui spec §5a). The Navigator starts collapsed (TC-10, screenshot 01).
+                let ev = self.panel(ui, "Navigator", None, false, false, false, |a, ui| {
+                    a.navigator(ui)
+                });
+                if ev.focused {
+                    self.cancel_interactive_modes();
+                }
+                if self.settings().image_type == ImageType::Negative {
+                    let ev = self.panel(ui, "Negative", None, false, true, true, |a, ui| {
+                        a.negative_panel(ui)
+                    });
+                    if ev.focused {
+                        self.cancel_interactive_modes();
+                    }
+                    if ev.reset {
+                        self.settings_mut().reset_negative();
+                        self.refresh_negative_levels();
+                    }
+                }
+                if self.settings().image_type != ImageType::Negative && !self.active_is_raw() {
+                    let ev = self.panel(ui, "Slide Film", None, false, true, true, |a, ui| {
+                        a.slide_film_panel(ui)
+                    });
+                    if ev.focused {
+                        self.cancel_interactive_modes();
+                    }
+                    if ev.reset {
+                        self.settings_mut().reset_slide_film();
+                    }
+                }
+                let ev = self.panel(ui, "Picture Settings", None, false, true, true, |a, ui| {
+                    a.picture_settings(ui)
+                });
+                if ev.focused {
+                    self.cancel_interactive_modes();
+                }
+                if ev.reset {
+                    self.settings_mut().reset_picture();
+                }
+                // the Shadow Recovery tool was retired for the Picture Settings Shadows
+                // slider; frames saved with it no longer show it
+                for t in self.settings().tools.clone() {
+                    // retired tool; and the Input Histogram is hidden for RAW scans (it
+                    // stays in the list and returns when the frame is no longer RAW)
+                    if t == Tool::Shadows || !self.tool_available(t) {
+                        continue;
+                    }
+                    let reveal = matches!(self.reveal_tool, Some((r, _)) if r == t);
+                    // the enlarged Loupe's buttons collapse the tools that enlarged it
+                    if self.collapse_detail_tools && super::loupe::enlarges_loupe(t) {
+                        let id = ui.make_persistent_id(t.title());
+                        let mut st =
+                            egui::collapsing_header::CollapsingState::load_with_default_open(
+                                ui.ctx(),
+                                id,
+                                true,
+                            );
+                        st.set_open(false);
+                        st.store(ui.ctx());
+                    }
+                    if reveal {
+                        // expand it if it was collapsed (same id as `panel` uses)
+                        let id = ui.make_persistent_id(t.title());
+                        let mut st =
+                            egui::collapsing_header::CollapsingState::load_with_default_open(
+                                ui.ctx(),
+                                id,
+                                true,
+                            );
+                        st.set_open(true);
+                        st.store(ui.ctx());
+                    }
+                    let top = ui.cursor().min.y;
+                    let ir_disabled_for_raw_ir = t == Tool::IrDust
+                        && self.settings().depth == Depth::Raw48Ir
+                        && self.settings().file_type.supports_raw();
+                    let enabled = if ir_disabled_for_raw_ir {
+                        None
+                    } else {
+                        Some(self.settings().enabled(t))
+                    };
+                    let ev = self.panel(
+                        ui,
+                        t.title(),
+                        enabled,
+                        true,
+                        !ir_disabled_for_raw_ir,
+                        true,
+                        |a, ui| a.tool_body(t, ui),
+                    );
+                    if reveal {
+                        let rect = egui::Rect::from_x_y_ranges(
+                            ui.max_rect().x_range(),
+                            top..=ui.cursor().min.y,
+                        );
+                        ui.scroll_to_rect(rect, None);
+                        if let Some((_, n)) = self.reveal_tool.as_mut() {
+                            *n = n.saturating_sub(1);
+                            if *n == 0 {
+                                self.reveal_tool = None;
+                            } else {
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    }
+                    if ev.focused {
+                        self.focus_tool(t);
+                    }
+                    if let Some(e) = ev.enabled {
+                        self.settings_mut().set_enabled(t, e);
+                        if !e {
+                            self.on_tool_deactivated(t);
+                        }
+                    }
+                    if ev.reset {
+                        self.settings_mut().reset(t);
+                    }
+                    if ev.closed {
+                        self.close_tool(t);
+                    }
+                }
+            });
+        self.dock_open = None;
+    }
+
+    /// Clear any active canvas interaction mode tied to `t` when `t` is disabled or closed.
+    fn on_tool_deactivated(&mut self, t: Tool) {
+        self.on_tool_deactivated_app(t);
+    }
+
+    /// Docked Job Manager panel (visible when `frames.len() > 1`), unified with Batch Scan.
+    fn job_manager_panel(&mut self, ui: &mut egui::Ui) {
+        let total = self.frames.len();
+        let queued_n = self.frames.iter().filter(|f| f.queued).count();
+        ui.horizontal(|ui| {
+            ui.weak(format!("{queued_n} of {total} queued"));
+            if ui.small_button("All").clicked() {
+                for f in &mut self.frames {
+                    f.queued = true;
+                }
+            }
+            if ui.small_button("None").clicked() {
+                for f in &mut self.frames {
+                    f.queued = false;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        queued_n > 0 && !self.busy,
+                        egui::Button::new(format!("Batch Scan ({queued_n})")).small(),
+                    )
+                    .clicked()
+                {
+                    self.show_batch_dialog = true;
+                }
+            });
+        });
+        ui.add_space(3.0);
+        let mut swap_pair: Option<(usize, usize)> = None;
+        let mut select_idx: Option<usize> = None;
+        // no jumping to another frame (or reordering) while a zoom prescan is running
+        let locked = self.zoom_prescan_running();
+        let wait = |r: egui::Response| {
+            if locked {
+                r.on_disabled_hover_text("Wait for the zoom prescan to finish")
+            } else {
+                r
+            }
+        };
+        for i in 0..total {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.frames[i].queued, "");
+                let is_active = i == self.active;
+                let label = format!(
+                    "{}. {}  ({}, {})",
+                    i + 1,
+                    self.frames[i].name,
+                    self.frames[i].settings.file_types_label(),
+                    self.frames[i].settings.depth.label()
+                );
+                if wait(ui.add_enabled(!locked, egui::Button::selectable(is_active, label)))
+                    .clicked()
+                {
+                    select_idx = Some(i);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if wait(
+                        ui.add_enabled(!locked && i + 1 < total, egui::Button::new("↓").small()),
+                    )
+                    .clicked()
+                    {
+                        swap_pair = Some((i, i + 1));
+                    }
+                    if wait(ui.add_enabled(!locked && i > 0, egui::Button::new("↑").small()))
+                        .clicked()
+                    {
+                        swap_pair = Some((i, i - 1));
+                    }
+                });
+            });
+        }
+        if let Some(i) = select_idx
+            && i != self.active
+        {
+            self.active = i;
+            self.cancel_interactive_modes();
+            if self.zoom_rect.is_some() {
+                self.zoom_to_active_frame();
+            } else {
+                self.dirty = true;
+            }
+        }
+        if let Some((a, b)) = swap_pair {
+            self.frames.swap(a, b);
+            if self.active == a {
+                self.active = b;
+            } else if self.active == b {
+                self.active = a;
+            }
+        }
+    }
+
+    fn scan_dimensions(&mut self, ui: &mut egui::Ui) {
+        /// Standard film/sheet formats as `(label, short_side_mm, long_side_mm)`.
+        const FORMAT_PRESETS: &[(&str, f32, f32)] = &[
+            ("35 mm (24 × 36 mm)", 24.0, 36.0),
+            ("6 × 4.5 cm (41.5 × 56 mm)", 41.5, 56.0),
+            ("6 × 6 cm (56 × 56 mm)", 56.0, 56.0),
+            ("6 × 7 cm (56 × 69.5 mm)", 56.0, 69.5),
+            ("6 × 9 cm (56 × 84 mm)", 56.0, 84.0),
+            ("4 × 5 inch (102 × 127 mm)", 102.0, 127.0),
+            ("8 × 10 inch (203 × 254 mm)", 203.0, 254.0),
+        ];
+        const RES_PRESETS: &[(&str, u32)] = &[
+            ("300 ppi (Print)", 300),
+            ("600 ppi", 600),
+            ("1200 ppi", 1200),
+            ("2400 ppi (Film)", 2400),
+            ("3200 ppi", 3200),
+            ("4800 ppi", 4800),
+            ("6400 ppi (Max)", 6400),
+        ];
+
+        let mut flip_orient = false;
+        let mut apply_preset_orient: Option<(usize, bool)> = None;
+        egui::Grid::new("scan_dims").num_columns(2).show(ui, |ui| {
+            // Per-frame filename & file type following the active frame
+            ui.label("Name");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.frames[self.active].name)
+                        .desired_width(140.0),
+                );
+                let cur_ft = self.settings().file_type;
+                egui::ComboBox::from_id_salt(("ftype", self.active))
+                    .selected_text(cur_ft.label())
+                    .width(64.0)
+                    .show_ui(ui, |ui| {
+                        for ft in FileType::ALL {
+                            if ui.selectable_label(cur_ft == ft, ft.label()).clicked()
+                                && self.settings_mut().set_file_type(ft)
+                            {
+                                self.dirty = true;
+                            }
+                        }
+                    });
+            });
+            ui.end_row();
+            // the second format sits on its own row so the Name field keeps its full width
+            ui.label("Second File");
+            ui.horizontal(|ui| {
+                let mut on = self.settings().second_file_type.is_some();
+                let text = if on {
+                    "Also save as"
+                } else {
+                    "Also save in a second format"
+                };
+                if ui
+                    .checkbox(&mut on, text)
+                    .on_hover_text(
+                        "Saves the same scan a second time in another format, without \
+                         scanning again. JPEG is always 8-bit.",
+                    )
+                    .changed()
+                {
+                    let s = self.settings_mut();
+                    // default to JPEG (or the first format offered)
+                    s.second_file_type = on
+                        .then(|| {
+                            let c = s.second_choices();
+                            c.iter()
+                                .copied()
+                                .find(|&f| f == FileType::Jpeg)
+                                .or(c.first().copied())
+                        })
+                        .flatten();
+                    self.dirty = true;
+                }
+                if let Some(cur2) = self.settings().second_file_type {
+                    let choices = self.settings().second_choices();
+                    let first = self.settings().file_type;
+                    egui::ComboBox::from_id_salt(("ftype2", self.active))
+                        .selected_text(cur2.label())
+                        .width(64.0)
+                        .show_ui(ui, |ui| {
+                            // every other format is listed; those that cannot hold HDR RAW
+                            // data are greyed out with the reason, rather than missing
+                            for ft in FileType::ALL.into_iter().filter(|&f| f != first) {
+                                let ok = choices.contains(&ft);
+                                if ui
+                                    .add_enabled(
+                                        ok,
+                                        egui::Button::selectable(cur2 == ft, ft.label()),
+                                    )
+                                    .on_disabled_hover_text(format!(
+                                        "{} cannot hold HDR RAW data. Set the depth to a \
+                                         non-RAW one (e.g. 48 Bit) to save a second file as {}.",
+                                        ft.label(),
+                                        ft.label()
+                                    ))
+                                    .clicked()
+                                {
+                                    self.settings_mut().second_file_type = Some(ft);
+                                    self.dirty = true;
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Second file format: the same scan saved again");
+                }
+            });
+            ui.end_row();
+            if self.settings().file_type == FileType::Jpeg
+                || self.settings().second() == Some(FileType::Jpeg)
+            {
+                ui.label("Quality");
+                ui.horizontal(|ui| {
+                    let mut q = f32::from(self.settings().jpeg_quality);
+                    let sw = (ui.available_width() - 52.0).max(80.0);
+                    ui.spacing_mut().slider_width = sw;
+                    ui.add(egui::Slider::new(&mut q, 50.0..=100.0).show_value(false));
+                    typed_f32(ui, ("jpeg_q", self.active), &mut q, 50.0..=100.0, 0, 40.0);
+                    self.settings_mut().jpeg_quality = q.round().clamp(50.0, 100.0) as u8;
+                });
+                ui.end_row();
+            }
+            ui.label("Path");
+            ui.horizontal(|ui| {
+                let mut p = self.output.folder.display().to_string();
+                ui.add(
+                    egui::TextEdit::singleline(&mut p)
+                        .desired_width(170.0)
+                        .interactive(false),
+                );
+                if icon_small(ui, Icon::Folder, "Choose folder").clicked()
+                    && let Some(d) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.output.folder = d;
+                }
+            });
+            ui.end_row();
+            // Format preset + Portrait / Landscape icon toggles (TC-07, screenshot 08)
+            ui.label("Format");
+            ui.horizontal(|ui| {
+                let (in_w_in, in_h_in) = self.active_frame_inches();
+                let (in_w_mm, in_h_mm) = (in_w_in * 25.4, in_h_in * 25.4);
+                let (cur_short, cur_long) = (in_w_mm.min(in_h_mm), in_w_mm.max(in_h_mm));
+                let is_square = (in_w_in - in_h_in).abs() < 0.01;
+                let is_portrait = if is_square {
+                    self.dim_portrait
+                } else {
+                    in_h_in > in_w_in
+                };
+                let bed = self.source_inches();
+                let swaps = self.orientation.swaps();
+                let (disp_bed_w, disp_bed_h) = if swaps { (bed.1, bed.0) } else { bed };
+                // Match exact physical size OR uniformly bed-fitted preset (e.g. 8×10 on 6×9.5)
+                let matched_idx = FORMAT_PRESETS.iter().position(|&(_, s, l)| {
+                    if (cur_short - s).abs() < 0.6 && (cur_long - l).abs() < 0.6 {
+                        return true;
+                    }
+                    let (req_w, req_h) = if is_portrait {
+                        (s / 25.4, l / 25.4)
+                    } else {
+                        (l / 25.4, s / 25.4)
+                    };
+                    let fit = (disp_bed_w / req_w).min(disp_bed_h / req_h);
+                    if fit < 1.0 {
+                        let fw = req_w * fit * 25.4;
+                        let fh = req_h * fit * 25.4;
+                        (in_w_mm - fw).abs() < 0.6 && (in_h_mm - fh).abs() < 0.6
+                    } else {
+                        false
+                    }
+                });
+                let fmt_text = matched_idx.map(|i| FORMAT_PRESETS[i].0).unwrap_or("Custom");
+
+                egui::ComboBox::from_id_salt("dim_fmt")
+                    .selected_text(fmt_text)
+                    .width(146.0)
+                    .show_ui(ui, |ui| {
+                        let _ = ui.selectable_label(matched_idx.is_none(), "Custom");
+                        for (idx, &(label, short_mm, long_mm)) in FORMAT_PRESETS.iter().enumerate()
+                        {
+                            if ui
+                                .selectable_label(matched_idx == Some(idx), label)
+                                .clicked()
+                            {
+                                let (disp_w_mm, disp_h_mm) = if is_portrait {
+                                    (short_mm, long_mm)
+                                } else {
+                                    (long_mm, short_mm)
+                                };
+                                let r = self.frames[self.active].rect;
+                                self.frames[self.active].rect = set_frame_display_inches(
+                                    r,
+                                    disp_w_mm / 25.4,
+                                    disp_h_mm / 25.4,
+                                    bed,
+                                    swaps,
+                                );
+                                self.refresh_negative_levels();
+                            }
+                        }
+                    });
+                if icon_toggle(ui, Icon::Portrait, is_portrait, "Portrait orientation").clicked() {
+                    self.dim_portrait = true;
+                    if let Some(idx) = matched_idx {
+                        apply_preset_orient = Some((idx, true));
+                    } else if !is_square && in_w_in > in_h_in {
+                        flip_orient = true;
+                    }
+                }
+                if icon_toggle(ui, Icon::Landscape, !is_portrait, "Landscape orientation").clicked()
+                {
+                    self.dim_portrait = false;
+                    if let Some(idx) = matched_idx {
+                        apply_preset_orient = Some((idx, false));
+                    } else if !is_square && in_h_in > in_w_in {
+                        flip_orient = true;
+                    }
+                }
+            });
+            ui.end_row();
+            // Preset resolution + typed PPI/PPCM box (TC-07, screenshot 08)
+            ui.label("Preset");
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("res_preset")
+                    .selected_text(format!("{} ppi", self.output.ppi))
+                    .width(92.0)
+                    .show_ui(ui, |ui| {
+                        for &(label, ppi) in RES_PRESETS {
+                            ui.selectable_value(&mut self.output.ppi, ppi, label);
+                        }
+                    });
+                let mut shown_res = if self.ppi_unit_ppcm {
+                    (self.output.ppi as f32 / 2.54).round().max(1.0) as u32
+                } else {
+                    self.output.ppi
+                };
+                if typed_u32(ui, "dim_ppi_box", &mut shown_res, 20..=12800, 48.0) {
+                    self.output.ppi = if self.ppi_unit_ppcm {
+                        (shown_res as f32 * 2.54).round().clamp(50.0, 12800.0) as u32
+                    } else {
+                        shown_res.clamp(50, 12800)
+                    };
+                }
+                egui::ComboBox::from_id_salt("ppi_unit")
+                    .selected_text(if self.ppi_unit_ppcm { "ppcm" } else { "ppi" })
+                    .width(48.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.ppi_unit_ppcm, false, "ppi");
+                        ui.selectable_value(&mut self.ppi_unit_ppcm, true, "ppcm");
+                    });
+            });
+            ui.end_row();
+            // Res.: a slider over the listed resolutions, value and file size beside it
+            ui.label("Res.");
+            ui.horizontal(|ui| {
+                let mut idx = OUTPUT_PPI
+                    .iter()
+                    .position(|&r| r >= self.output.ppi)
+                    .unwrap_or(OUTPUT_PPI.len() - 1);
+                if ui
+                    .add(egui::Slider::new(&mut idx, 0..=OUTPUT_PPI.len() - 1).show_value(false))
+                    .changed()
+                {
+                    self.output.ppi = OUTPUT_PPI[idx];
+                }
+                ui.label(format!("{}ppi", self.output.ppi));
+                if let Some((w, h, uncomp, est, is_est)) = self.output_size() {
+                    let txt = if is_est {
+                        format!("~{}", human_mib(est))
+                    } else {
+                        human_mib(uncomp)
+                    };
+                    let tip = if is_est {
+                        format!("{w} × {h} pixels (uncompressed: {})", human_mib(uncomp))
+                    } else {
+                        format!("{w} × {h} pixels")
+                    };
+                    ui.weak(txt).on_hover_text(tip);
+                }
+            });
+            ui.end_row();
+        });
+        if let Some((idx, portrait)) = apply_preset_orient {
+            let (_, short_mm, long_mm) = FORMAT_PRESETS[idx];
+            let (disp_w_mm, disp_h_mm) = if portrait {
+                (short_mm, long_mm)
+            } else {
+                (long_mm, short_mm)
+            };
+            let bed = self.source_inches();
+            let swaps = self.orientation.swaps();
+            let r = self.frames[self.active].rect;
+            self.frames[self.active].rect =
+                set_frame_display_inches(r, disp_w_mm / 25.4, disp_h_mm / 25.4, bed, swaps);
+            self.refresh_negative_levels();
+        } else if flip_orient {
+            self.do_action(Action::FlipOrientation, &ui.ctx().clone());
+        }
+        // Expert Settings: editable Input / Zoom % / Output dimensions + Unit selector
+        // matching the reference software `08 - Scan Dimensions.png`.
+        egui::CollapsingHeader::new("Expert Settings")
+            .default_open(false)
+            .show(ui, |ui| {
+                const DIM_UNITS: [&str; 4] = ["mm", "cm", "inch", "pixel"];
+                let dim_unit = self.dim_unit;
+                let (in_w_in, in_h_in) = self.active_frame_inches();
+                let to_unit = |inches: f32, ppi: u32| match dim_unit {
+                    0 => inches * 25.4,
+                    1 => inches * 2.54,
+                    2 => inches,
+                    _ => inches * ppi as f32,
+                };
+                let from_unit = |val: f32, ppi: u32| match dim_unit {
+                    0 => val / 25.4,
+                    1 => val / 2.54,
+                    2 => val,
+                    _ => val / ppi.max(1) as f32,
+                };
+                let dec = if dim_unit == 3 { 0 } else { 2 };
+                let eff_ppi = ((self.output.ppi as f32) * (self.output.zoom_pct / 100.0))
+                    .round()
+                    .clamp(50.0, 6400.0) as u32;
+
+                let mut in_w = to_unit(in_w_in, self.output.ppi);
+                let mut in_h = to_unit(in_h_in, self.output.ppi);
+                let mut zoom_w = self.output.zoom_pct;
+                let mut zoom_h = self.output.zoom_pct;
+                let mut out_w = to_unit(in_w_in * (self.output.zoom_pct / 100.0), eff_ppi);
+                let mut out_h = to_unit(in_h_in * (self.output.zoom_pct / 100.0), eff_ppi);
+                let mut in_changed = false;
+                let mut zoom_changed = None;
+                let mut out_changed = None;
+
+                egui::Grid::new("dim_expert")
+                    .num_columns(5)
+                    .spacing([6.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("");
+                        ui.weak("Input");
+                        ui.weak("Zoom %");
+                        ui.weak("Output");
+                        ui.label("");
+                        ui.end_row();
+
+                        ui.label("Width");
+                        in_changed |= typed_f32(
+                            ui,
+                            ("exp_in_w", self.active, self.dim_unit),
+                            &mut in_w,
+                            1.0..=50000.0,
+                            dec,
+                            56.0,
+                        );
+                        if typed_f32(
+                            ui,
+                            ("exp_zm_w", self.active),
+                            &mut zoom_w,
+                            10.0..=1600.0,
+                            0,
+                            44.0,
+                        ) {
+                            zoom_changed = Some(zoom_w);
+                        }
+                        if typed_f32(
+                            ui,
+                            ("exp_out_w", self.active, self.dim_unit),
+                            &mut out_w,
+                            1.0..=100000.0,
+                            dec,
+                            56.0,
+                        ) {
+                            out_changed = Some((out_w, in_w.max(1e-4)));
+                        }
+                        egui::ComboBox::from_id_salt("dim_unit")
+                            .selected_text(DIM_UNITS[self.dim_unit])
+                            .width(54.0)
+                            .show_ui(ui, |ui| {
+                                for (i, u) in DIM_UNITS.iter().enumerate() {
+                                    ui.selectable_value(&mut self.dim_unit, i, *u);
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("Height");
+                        in_changed |= typed_f32(
+                            ui,
+                            ("exp_in_h", self.active, self.dim_unit),
+                            &mut in_h,
+                            1.0..=50000.0,
+                            dec,
+                            56.0,
+                        );
+                        if typed_f32(
+                            ui,
+                            ("exp_zm_h", self.active),
+                            &mut zoom_h,
+                            10.0..=1600.0,
+                            0,
+                            44.0,
+                        ) {
+                            zoom_changed = Some(zoom_h);
+                        }
+                        if typed_f32(
+                            ui,
+                            ("exp_out_h", self.active, self.dim_unit),
+                            &mut out_h,
+                            1.0..=100000.0,
+                            dec,
+                            56.0,
+                        ) {
+                            out_changed = Some((out_h, in_h.max(1e-4)));
+                        }
+                        ui.label("");
+                        ui.end_row();
+                    });
+
+                if in_changed {
+                    let new_w_in = from_unit(in_w, self.output.ppi);
+                    let new_h_in = from_unit(in_h, self.output.ppi);
+                    let bed = self.source_inches();
+                    let swaps = self.orientation.swaps();
+                    let r = self.frames[self.active].rect;
+                    self.frames[self.active].rect =
+                        set_frame_display_inches(r, new_w_in, new_h_in, bed, swaps);
+                    if (new_w_in - new_h_in).abs() >= 0.01 {
+                        self.dim_portrait = new_h_in > new_w_in;
+                    }
+                    self.refresh_negative_levels();
+                } else if let Some(z) = zoom_changed {
+                    self.output.zoom_pct = z.clamp(10.0, 1600.0);
+                } else if let Some((new_out, cur_in)) = out_changed {
+                    self.output.zoom_pct = ((new_out / cur_in) * 100.0).clamp(10.0, 1600.0);
+                }
+            });
+        ui.checkbox(&mut self.output.embed_profile, "Embed color profile");
+    }
+
+    /// Physical (width, height) of the active frame in inches in display orientation.
+    pub(super) fn active_frame_inches(&self) -> (f32, f32) {
+        let f = &self.frames[self.active];
+        let (rw, rh) = ((f.rect[2] - f.rect[0]).abs(), (f.rect[3] - f.rect[1]).abs());
+        let (aw, ah) = self.source_inches();
+        let (w, h) = (rw * aw, rh * ah);
+        if self.orientation.swaps() {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
+
+    /// Output size of the active frame: `(w, h, uncompressed_bytes, estimated_bytes, is_estimated)`
+    /// accounting for depth, file format, and TIFF/DNG compression preference.
+    fn output_size(&self) -> Option<(u32, u32, f64, f64, bool)> {
+        let src = self.source.as_ref()?;
+        let f = &self.frames[self.active];
+        let (_, _, w, h) = f.pixels(src.full.width(), src.full.height());
+        let k = self.output.ppi as f32 / src.dpi as f32;
+        let (ow, oh) = ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32);
+        let bpp = match f.settings.depth {
+            Depth::Gray8 => 1.0,
+            Depth::Gray16 | Depth::GrayRaw16 => 2.0,
+            Depth::To24 => 3.0,
+            Depth::Bits48 | Depth::Raw48 => 6.0,
+            Depth::Raw48Ir => 8.0,
+        };
+        let uncomp = f64::from(ow) * f64::from(oh) * bpp;
+        let factor = match f.settings.file_type {
+            FileType::Tiff => match self.output.tiff_compression {
+                crate::state::TiffCompPref::None => None,
+                crate::state::TiffCompPref::Lzw => Some(0.78),
+                crate::state::TiffCompPref::Deflate => Some(0.70),
+            },
+            FileType::Dng => match self.output.dng_compression {
+                crate::state::DngCompPref::Uncompressed => None,
+                crate::state::DngCompPref::LosslessJpeg => Some(0.75),
+            },
+            FileType::Png => Some(0.65),
+            FileType::Jpeg => Some(0.12),
+            FileType::Psd => None,
+            FileType::Pdf => Some(0.65),
+            FileType::Jpeg2000 => {
+                let j = self.output.jp2;
+                if j.lossless {
+                    Some(0.55)
+                } else {
+                    match j.lossy {
+                        crate::state::Jp2Lossy::Quality => Some(0.10),
+                        crate::state::Jp2Lossy::Ratio => Some(1.0 / f64::from(j.ratio.max(1))),
+                        crate::state::Jp2Lossy::Size => {
+                            Some((f64::from(j.size_kb) * 1024.0 / uncomp.max(1.0)).min(1.0))
+                        }
+                    }
+                }
+            }
+        };
+        match factor {
+            Some(c) => Some((ow, oh, uncomp, uncomp * c, true)),
+            None => Some((ow, oh, uncomp, uncomp, false)),
+        }
+    }
+
+    fn navigator(&mut self, ui: &mut egui::Ui) {
+        let Some(tex) = self.overview_texture.as_ref().or(self.texture.as_ref()) else {
+            ui.weak("No preview.");
+            return;
+        };
+        let s = tex.size_vec2();
+        // As wide as the panel allows, up to 320 px tall, so a tall holder prescan still
+        // gives frames big enough to click (ui spec §5c)
+        let k = (ui.available_width() / s.x).min(320.0 / s.y);
+        let size = s * k;
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        ui.painter().image(
+            tex.id(),
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        let v = self.view_display_rect();
+        let vr = Rect::from_min_max(
+            rect.min + Vec2::new(v.min.x * rect.width(), v.min.y * rect.height()),
+            rect.min + Vec2::new(v.max.x * rect.width(), v.max.y * rect.height()),
+        );
+        ui.painter().rect_stroke(
+            vr,
+            CornerRadius::ZERO,
+            Stroke::new(1.5, Color32::YELLOW),
+            StrokeKind::Middle,
+        );
+        // Frame outlines, the active one highlighted, so the frames read as click targets
+        let to_nav = |d: Rect| {
+            Rect::from_min_max(
+                rect.min + Vec2::new(d.min.x * rect.width(), d.min.y * rect.height()),
+                rect.min + Vec2::new(d.max.x * rect.width(), d.max.y * rect.height()),
+            )
+        };
+        let frame_rects: Vec<Rect> = self
+            .frames
+            .iter()
+            .map(|f| to_nav(self.display_rect_of(f.rect)))
+            .collect();
+        for (i, fr) in frame_rects.iter().enumerate() {
+            let (w, col) = if i == self.active {
+                (1.5, Color32::from_rgb(90, 160, 255))
+            } else {
+                (1.0, Color32::from_gray(170))
+            };
+            ui.painter().rect_stroke(
+                *fr,
+                CornerRadius::ZERO,
+                Stroke::new(w, col),
+                StrokeKind::Inside,
+            );
+        }
+        if !resp.clicked() {
+            return;
+        }
+        // Clicking a frame makes it active and shows it zoomed (ui spec §5c); the smallest
+        // frame under the pointer wins where frames overlap. A click outside every frame
+        // keeps the old behaviour: zoom in or out.
+        let hit = resp.interact_pointer_pos().and_then(|p| {
+            frame_rects
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.contains(p))
+                .min_by(|a, b| a.1.area().total_cmp(&b.1.area()))
+                .map(|(i, _)| i)
+        });
+        let Some(i) = hit else {
+            self.toggle_zoom();
+            return;
+        };
+        if self.zoom_prescan_running() {
+            self.status = "Wait for the zoom prescan to finish before changing frames.".into();
+            return;
+        }
+        if i == self.active && self.zoom_rect.is_some() && !self.zoom_dirty {
+            return;
+        }
+        if i != self.active {
+            self.active = i;
+            self.cancel_interactive_modes();
+        }
+        self.zoom_to_active_frame();
+    }
+
+    /// Slide film colour from the film's dye spectra (colour adjust spec §3b).
+    fn slide_film_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::state::SlideFilm;
+        self.edit_settings(|s| {
+            ui.horizontal(|ui| {
+                ui.label("Film");
+                egui::ComboBox::from_id_salt("slide_film")
+                    .selected_text(s.slide_film.label())
+                    .show_ui(ui, |ui| {
+                        for f in SlideFilm::ALL {
+                            ui.selectable_value(&mut s.slide_film, f, f.label());
+                        }
+                    });
+            });
+            ui.add_enabled_ui(s.slide_film != SlideFilm::None, |ui| {
+                slider_row_def(
+                    ui,
+                    "Strength",
+                    &mut s.slide_film_strength,
+                    0.0..=100.0,
+                    100.0,
+                    0,
+                    None,
+                );
+            });
+        });
+    }
+
+    fn negative_panel(&mut self, ui: &mut egui::Ui) {
+        let mut remeasure = false;
+        let db = self.film_db.clone();
+        self.edit_settings(|s| {
+            let src = build::SCANNER_SOURCE;
+            // Filter film profiles by B&W vs Colour based on the selected bit depth:
+            // 16-bit / 8-bit greyscale depths show B&W profiles only; 64/48/24-bit show colour only.
+            let want_mono = s.depth.is_gray();
+            let matches_cat = |v: &str, b: &str, t: &str| {
+                db.get(src, v, b, t)
+                    .is_some_and(|p| p.is_monochrome == want_mono)
+            };
+            let filter_vendors = || -> Vec<&str> {
+                let all = db.vendors(src);
+                let filtered: Vec<&str> = all
+                    .iter()
+                    .copied()
+                    .filter(|&v| {
+                        db.brands(src, v).into_iter().any(|b| {
+                            db.film_types(src, v, b)
+                                .into_iter()
+                                .any(|t| matches_cat(v, b, t))
+                        })
+                    })
+                    .collect();
+                if filtered.is_empty() { all } else { filtered }
+            };
+            let filter_brands = |v: &str| -> Vec<&str> {
+                let all = db.brands(src, v);
+                let filtered: Vec<&str> = all
+                    .iter()
+                    .copied()
+                    .filter(|&b| {
+                        db.film_types(src, v, b)
+                            .into_iter()
+                            .any(|t| matches_cat(v, b, t))
+                    })
+                    .collect();
+                if filtered.is_empty() { all } else { filtered }
+            };
+            let filter_isos = |v: &str, b: &str| -> Vec<&str> {
+                let all = db.film_types(src, v, b);
+                let filtered: Vec<&str> = all
+                    .iter()
+                    .copied()
+                    .filter(|&t| matches_cat(v, b, t))
+                    .collect();
+                if filtered.is_empty() { all } else { filtered }
+            };
+
+            let vendors = filter_vendors();
+            if !vendors.is_empty() && !vendors.contains(&s.neg_vendor.as_str()) {
+                s.neg_vendor = vendors[0].to_string();
+                remeasure = true;
+            }
+            let brands = filter_brands(&s.neg_vendor);
+            if !brands.is_empty() && !brands.contains(&s.neg_type.as_str()) {
+                s.neg_type = brands[0].to_string();
+                remeasure = true;
+            }
+            let isos = filter_isos(&s.neg_vendor, &s.neg_type);
+            if !isos.is_empty() && !isos.contains(&s.neg_iso.as_str()) {
+                s.neg_iso = isos[0].to_string();
+                remeasure = true;
+            }
+
+            egui::Grid::new("neg").num_columns(2).show(ui, |ui| {
+                ui.label("Vendor");
+                egui::ComboBox::from_id_salt("neg_vendor")
+                    .selected_text(s.neg_vendor.as_str())
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for &v in &vendors {
+                            if ui
+                                .selectable_value(&mut s.neg_vendor, v.to_string(), v)
+                                .changed()
+                            {
+                                let next_brands = filter_brands(&s.neg_vendor);
+                                if let Some(&b) = next_brands.first() {
+                                    s.neg_type = b.to_string();
+                                }
+                                let next_isos = filter_isos(&s.neg_vendor, &s.neg_type);
+                                if let Some(&t) = next_isos.first() {
+                                    s.neg_iso = t.to_string();
+                                }
+                                remeasure = true;
+                            }
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Type");
+                let brands = filter_brands(&s.neg_vendor);
+                egui::ComboBox::from_id_salt("neg_type")
+                    .selected_text(s.neg_type.as_str())
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for &b in &brands {
+                            if ui
+                                .selectable_value(&mut s.neg_type, b.to_string(), b)
+                                .changed()
+                            {
+                                let next_isos = filter_isos(&s.neg_vendor, &s.neg_type);
+                                if let Some(&t) = next_isos.first() {
+                                    s.neg_iso = t.to_string();
+                                }
+                                remeasure = true;
+                            }
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("ISO/ASA");
+                let isos = filter_isos(&s.neg_vendor, &s.neg_type);
+                egui::ComboBox::from_id_salt("neg_iso")
+                    .selected_text(s.neg_iso.as_str())
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for &t in &isos {
+                            if ui
+                                .selectable_value(&mut s.neg_iso, t.to_string(), t)
+                                .changed()
+                            {
+                                remeasure = true;
+                            }
+                        }
+                    });
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                remeasure |= ui.checkbox(&mut s.neg_ccr, "CCR").changed();
+                remeasure |= ui.checkbox(&mut s.neg_auto, "Auto").changed();
+            });
+            let exp_r = slider_row_def(
+                ui,
+                "Exposure",
+                &mut s.neg_exposure,
+                -3.0..=3.0,
+                0.0,
+                2,
+                None,
+            );
+            remeasure |= exp_r.drag_stopped() || exp_r.double_clicked();
+            let tol_r = slider_row_def(
+                ui,
+                "Tolerance",
+                &mut s.neg_tolerance,
+                0.0..=100.0,
+                16.0,
+                0,
+                None,
+            );
+            remeasure |= tol_r.drag_stopped() || tol_r.double_clicked();
+        });
+        if remeasure {
+            self.refresh_negative_levels();
+        }
+        if self.settings().neg_levels.is_none() {
+            ui.weak("No film-base levels yet.");
+        }
+        // film base readout (negative spec §5.4b); its controls are in the status bar
+        let nb = self.settings().neg_base.clone();
+        ui.horizontal(|ui| {
+            ui.label("Film base");
+            let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 12.0), Sense::hover());
+            match nb.value {
+                Some(b) => {
+                    let g = |x: f64| (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(g(b[0]), g(b[1]), g(b[2])),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{:.1} {:.1} {:.1} %",
+                            b[0] * 100.0,
+                            b[1] * 100.0,
+                            b[2] * 100.0
+                        ))
+                        .monospace(),
+                    );
+                }
+                None => {
+                    ui.painter().rect_stroke(
+                        r,
+                        CornerRadius::ZERO,
+                        Stroke::new(1.0, Color32::from_gray(90)),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
+        });
+        let label = nb.source_label();
+        if nb.not_found() {
+            ui.colored_label(Color32::from_rgb(240, 170, 60), label)
+                .on_hover_text("No bare film was found around the frame. Use Pick film base in the status bar to choose it.");
+        } else {
+            ui.weak(label);
+        }
+        ui.add_space(4.0);
+        if ui
+            .small_button("Edit / Save Custom Profile…")
+            .on_hover_text("Create a custom film stock curve, saved to profiles.filmdb in the ScannerCraft settings folder")
+            .clicked()
+        {
+            self.open_neg_profile_editor();
+        }
+    }
+
+    /// Picture Settings: the basic tone controls (exposure in EV, the rest −100..+100;
+    /// double-click a slider to reset it).
+    fn picture_settings(&mut self, ui: &mut egui::Ui) {
+        self.edit_settings(|s| {
+            slider_row_ex(ui, "Exposure", &mut s.basic_exposure, -5.0..=5.0, 2, None)
+                .on_hover_text("Brightens or darkens the whole image, in stops");
+            slider_row_ex(
+                ui,
+                "Contrast",
+                &mut s.basic_contrast,
+                -100.0..=100.0,
+                0,
+                None,
+            );
+            slider_row_ex(
+                ui,
+                "Highlights",
+                &mut s.basic_highlights,
+                -100.0..=100.0,
+                0,
+                None,
+            )
+            .on_hover_text("Darkens (−) or brightens (+) the bright areas");
+            slider_row_ex(ui, "Shadows", &mut s.basic_shadows, -100.0..=100.0, 0, None)
+                .on_hover_text("Lifts (+) or deepens (−) the dark areas, keeping their detail");
+            slider_row_ex(ui, "Whites", &mut s.basic_whites, -100.0..=100.0, 0, None)
+                .on_hover_text("Moves the white end of the tone range");
+            slider_row_ex(ui, "Blacks", &mut s.basic_blacks, -100.0..=100.0, 0, None)
+                .on_hover_text("Moves the black end of the tone range");
+        });
+    }
+
+    fn tool_body(&mut self, t: Tool, ui: &mut egui::Ui) {
+        match t {
+            Tool::Histogram => self.histogram_panel(ui),
+            Tool::ColorToGray => {
+                const HUES: [&str; 6] = ["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"];
+                self.edit_settings(|s| {
+                    ui.horizontal(|ui| {
+                        ui.label("Filter");
+                        egui::ComboBox::from_id_salt("c2g_preset")
+                            .selected_text(s.c2g_preset.as_str())
+                            .width(130.0)
+                            .show_ui(ui, |ui| {
+                                for &(name, weights) in crate::state::C2G_PRESETS {
+                                    if ui.selectable_label(s.c2g_preset == name, name).clicked() {
+                                        s.c2g_preset = name.into();
+                                        s.c2g_weights = weights;
+                                    }
+                                }
+                                let _ = ui.selectable_label(s.c2g_preset == "Custom", "Custom");
+                            });
+                    });
+                    let mut changed = false;
+                    for (i, label) in HUES.iter().enumerate() {
+                        changed |= slider_row_ex(
+                            ui,
+                            label,
+                            &mut s.c2g_weights[i],
+                            -100.0..=100.0,
+                            0,
+                            None,
+                        )
+                        .changed();
+                    }
+                    if changed {
+                        s.c2g_preset = "Custom".into();
+                    }
+                    ui.separator();
+                    slider_row_ex(ui, "Tint Hue", &mut s.c2g_tint_hue, 0.0..=360.0, 0, None);
+                    slider_row_ex(
+                        ui,
+                        "Tint Amt",
+                        &mut s.c2g_tint_strength,
+                        0.0..=100.0,
+                        0,
+                        None,
+                    );
+                });
+            }
+            Tool::Usm => {
+                self.edit_settings(|s| {
+                    use crate::state::{USM_DEFAULT_PRESET, USM_PRESETS, usm_preset_name};
+                    let current = usm_preset_name(s.usm_power, s.usm_radius, s.usm_threshold);
+                    ui.horizontal(|ui| {
+                        ui.label("Presets");
+                        egui::ComboBox::from_id_salt("usm_preset")
+                            .selected_text(current)
+                            .width(140.0)
+                            .show_ui(ui, |ui| {
+                                for (name, power, radius) in USM_PRESETS {
+                                    if ui.selectable_label(current == *name, *name).clicked() {
+                                        s.usm_power = *power;
+                                        s.usm_radius = *radius;
+                                        s.usm_threshold = 0.0;
+                                    }
+                                }
+                                let _ = ui.selectable_label(current == "Custom", "Custom");
+                            });
+                    });
+                    // USM spec §1: Power 0–400 %, Radius 0.1–3.5 px (user's ranges)
+                    let (_, def_power, def_radius) = USM_PRESETS[USM_DEFAULT_PRESET];
+                    slider_row_def(
+                        ui,
+                        "Power",
+                        &mut s.usm_power,
+                        0.0..=400.0,
+                        def_power,
+                        0,
+                        None,
+                    );
+                    slider_row_def(
+                        ui,
+                        "Radius",
+                        &mut s.usm_radius,
+                        0.1..=3.5,
+                        def_radius,
+                        1,
+                        None,
+                    );
+                    slider_row_def(
+                        ui,
+                        "Threshold",
+                        &mut s.usm_threshold,
+                        0.0..=100.0,
+                        0.0,
+                        0,
+                        None,
+                    );
+                });
+                // Sharpening reuses the Loupe: switched on, enlarged and magnified while
+                // this panel is expanded (ui spec §5a)
+                self.want_large_loupe();
+            }
+            Tool::IrDust => {
+                // the dust tools reuse the enlarged Loupe to inspect specks (ui spec §5a)
+                self.want_large_loupe();
+                if self.settings().depth == Depth::Raw48Ir
+                    && self.settings().file_type.supports_raw()
+                {
+                    ui.colored_label(
+                        Color32::from_rgb(240, 190, 90),
+                        "This tool is unavailable during RAW with infrared scans.",
+                    );
+                    return;
+                }
+                let has_ir = self.has_live_ir();
+                let can_scan_ir =
+                    self.source.is_some() && self.holder != Holder::Reflective && !self.busy;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(can_scan_ir, egui::Button::new("Scan IR Preview"))
+                        .on_hover_text(
+                            "Scan the active frame with infrared so IR Dust Removal and masks preview live",
+                        )
+                        .clicked()
+                    {
+                        self.scan_active_frame_ir_preview();
+                    }
+                    if has_ir {
+                        ui.colored_label(Color32::from_rgb(100, 215, 130), "IR ready");
+                    } else {
+                        ui.weak("No IR pass yet");
+                    }
+                });
+                let mut mask_edit = self.mask_edit;
+                self.edit_settings(|s| {
+                    ui.horizontal(|ui| {
+                        ui.label("Mode");
+                        egui::ComboBox::from_id_salt("dust_mode")
+                            .selected_text(s.dust_mode.label())
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for m in crate::state::DustMode::ALL {
+                                    ui.selectable_value(&mut s.dust_mode, m, m.label());
+                                }
+                            });
+                        ui.checkbox(&mut s.dust_auto, "Automatic");
+                    });
+                    // Detection remains adjustable even when Automatic is checked
+                    // (TC-09, screenshot 13).
+                    let mut d = f32::from(s.dust_detection);
+                    if slider_row_def(ui, "Detection", &mut d, 1.0..=20.0, 12.0, 0, None).changed()
+                    {
+                        s.dust_detection = d.round() as u8;
+                    }
+                    ui.add_enabled_ui(!s.dust_auto, |ui| {
+                        let mut z = f32::from(s.dust_size);
+                        if slider_row_def(ui, "Defect size", &mut z, 1.0..=10.0, 5.0, 0, None)
+                            .changed()
+                        {
+                            s.dust_size = z.round() as u8;
+                        }
+                    });
+                    region_mask_ui(
+                        ui,
+                        "irdust_mask",
+                        &mut s.dust_mask,
+                        &mut mask_edit,
+                        super::MaskEdit::IrDust,
+                    );
+                });
+                self.mask_edit = mask_edit;
+            }
+            Tool::SoftDust => {
+                self.want_large_loupe();
+                let ignore_active = self.pipette == super::Pipette::SoftDustIgnore;
+                let ignore_count = self.settings().soft_dust_ignore.len();
+                let mut clear_ignore = false;
+                self.edit_settings(|s| {
+                    ui.horizontal(|ui| {
+                        ui.label("Mode");
+                        egui::ComboBox::from_id_salt("soft_dust_mode")
+                            .selected_text(s.soft_dust_mode.label())
+                            .width(90.0)
+                            .show_ui(ui, |ui| {
+                                for m in crate::state::SoftDustMode::ALL {
+                                    ui.selectable_value(&mut s.soft_dust_mode, m, m.label());
+                                }
+                            });
+                        ui.label("Defects");
+                        egui::ComboBox::from_id_salt("soft_dust_pol")
+                            .selected_text(s.soft_dust_polarity.label())
+                            .width(72.0)
+                            .show_ui(ui, |ui| {
+                                for p in crate::state::SoftDustPolarity::ALL {
+                                    ui.selectable_value(&mut s.soft_dust_polarity, p, p.label());
+                                }
+                            });
+                    });
+                    let mut d = f32::from(s.soft_dust_detection);
+                    if slider_row_def(ui, "Detection", &mut d, 1.0..=20.0, 10.0, 0, None).changed()
+                    {
+                        s.soft_dust_detection = d.round() as u8;
+                    }
+                    let mut z = f32::from(s.soft_dust_size);
+                    if slider_row_def(ui, "Defect size", &mut z, 1.0..=10.0, 3.0, 0, None).changed()
+                    {
+                        s.soft_dust_size = z.round() as u8;
+                    }
+                    let mut e = f32::from(s.soft_dust_extension);
+                    if slider_row_def(ui, "Extension", &mut e, 0.0..=10.0, 2.0, 0, None).changed() {
+                        s.soft_dust_extension = e.round() as u8;
+                    }
+                    slider_row_def(
+                        ui,
+                        "Brush %",
+                        &mut s.soft_dust_brush_radius,
+                        1.0..=15.0,
+                        4.0,
+                        1,
+                        None,
+                    );
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(ignore_active, "Ignore Brush")
+                        .on_hover_text(
+                            "Paint areas on the active frame to exclude from Software Dust Removal (checkerboard overlay; Esc/right-click exits)",
+                        )
+                        .clicked()
+                    {
+                        self.pipette = if ignore_active {
+                            super::Pipette::None
+                        } else {
+                            super::Pipette::SoftDustIgnore
+                        };
+                    }
+                    if ignore_count > 0 {
+                        if ui
+                            .small_button("Clear")
+                            .on_hover_text("Clear all Software Dust ignore-brush areas")
+                            .clicked()
+                        {
+                            clear_ignore = true;
+                        }
+                        ui.weak(format!("{ignore_count} pts"));
+                    }
+                });
+                if clear_ignore {
+                    self.settings_mut().soft_dust_ignore.clear();
+                }
+                ui.weak(
+                    "Software dust removal for B&W silver film, positive slide film, and prints.",
+                );
+            }
+            Tool::Clone => {
+                let pick_src = self.pipette == super::Pipette::CloneSource;
+                let stamping = self.pipette == super::Pipette::CloneStamp;
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(pick_src, "Pick Source")
+                        .on_hover_text("Click a clean spot on the preview (or Alt+Click while stamping)")
+                        .clicked()
+                    {
+                        self.pipette = if pick_src {
+                            super::Pipette::None
+                        } else {
+                            super::Pipette::CloneSource
+                        };
+                    }
+                    if ui
+                        .selectable_label(stamping, "Stamp")
+                        .on_hover_text("Click dust spots on the active frame to clone over them (Esc/right-click stops)")
+                        .clicked()
+                    {
+                        self.pipette = if stamping {
+                            super::Pipette::None
+                        } else if self.clone_src.is_some() {
+                            super::Pipette::CloneStamp
+                        } else {
+                            super::Pipette::CloneSource
+                        };
+                    }
+                });
+                let mut undo_last = false;
+                let mut clear_all = false;
+                let count = self.settings().clone_strokes.len();
+                self.edit_settings(|s| {
+                    slider_row_def(ui, "Radius %", &mut s.clone_radius, 0.2..=8.0, 1.5, 1, None);
+                    slider_row_def(
+                        ui,
+                        "Feather",
+                        &mut s.clone_feather,
+                        0.0..=100.0,
+                        50.0,
+                        0,
+                        None,
+                    );
+                    slider_row_def(
+                        ui,
+                        "Opacity",
+                        &mut s.clone_opacity,
+                        10.0..=100.0,
+                        100.0,
+                        0,
+                        None,
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.weak(format!(
+                        "{count} stamp{}",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                    if ui
+                        .add_enabled(count > 0, egui::Button::new("Undo Last").small())
+                        .clicked()
+                    {
+                        undo_last = true;
+                    }
+                    if ui
+                        .add_enabled(count > 0, egui::Button::new("Clear").small())
+                        .clicked()
+                    {
+                        clear_all = true;
+                    }
+                });
+                if undo_last {
+                    self.settings_mut().clone_strokes.pop();
+                }
+                if clear_all {
+                    self.settings_mut().clone_strokes.clear();
+                }
+            }
+            Tool::Shadows => {
+                self.edit_settings(|s| {
+                    let mut st = f32::from(s.shadows_strength);
+                    slider_row_def(ui, "Strength", &mut st, 0.0..=100.0, 50.0, 0, None);
+                    s.shadows_strength = st.round().clamp(0.0, 100.0) as u8;
+                    let mut wd = f32::from(s.shadows_width);
+                    slider_row_def(ui, "Width", &mut wd, 0.0..=100.0, 25.0, 0, None);
+                    s.shadows_width = wd.round().clamp(0.0, 100.0) as u8;
+                });
+            }
+            Tool::Grain => {
+                self.edit_settings(|s| {
+                    slider_row_def(ui, "Power", &mut s.grain_power, 0.0..=100.0, 19.0, 0, None);
+                });
+                ui.weak("About 19 pulls grain onto the blur; higher overshoots.");
+            }
+            Tool::MultiExposure => {
+                // like IR Dust's "Scan IR Preview": scan a long pass for the live preview
+                let has_long = self.has_live_long();
+                let can_scan = self.source.as_ref().is_some_and(|s| s.from_scanner) && !self.busy;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(can_scan, egui::Button::new("Scan ME Preview"))
+                        .on_hover_text(
+                            "Scan the active frame again with a longer exposure so the merge previews live",
+                        )
+                        .on_disabled_hover_text(
+                            "Needs a prescan from the scanner (and no task running)",
+                        )
+                        .clicked()
+                    {
+                        self.scan_active_frame_me_preview();
+                    }
+                    if has_long {
+                        ui.colored_label(Color32::from_rgb(100, 215, 130), "ME ready");
+                    } else {
+                        ui.weak("No ME pass yet");
+                    }
+                });
+                match (has_long, self.me_factor) {
+                    (true, Some(f)) => {
+                        ui.label(format!("Measured exposure factor {f:.2}."));
+                    }
+                    _ => {
+                        ui.weak("Scan and Batch Scan make the long pass when this tool is on.");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pre-Gradation input histogram of the active frame, per channel (0..256 bins).
+    /// Computed from `src.preview` (always full-bed) + tone input, cached per frame/input
+    /// settings so it works identically whether zoomed in or at overview and never shifts
+    /// when Shadow/Midtone/Highlight are adjusted (TC-03).
+    fn frame_histogram(&mut self) -> Option<[[u32; 256]; 3]> {
+        let src = self.source.as_ref()?;
+        let f = &self.frames[self.active];
+        let s = &f.settings;
+        let key = format!(
+            "{:p}|{:?}|{:?}|{}|{}|{}|{:?}|{:.3}",
+            Arc::as_ptr(&src.preview),
+            f.rect,
+            s.image_type,
+            s.neg_vendor,
+            s.neg_type,
+            s.neg_iso,
+            s.neg_levels,
+            s.neg_exposure
+        );
+        if let Some((cached_key, hist)) = &self.input_hist_cache
+            && *cached_key == key
+        {
+            return Some(*hist);
+        }
+        let (x, y, w, h) = f.pixels(src.preview.width(), src.preview.height());
+        let crop = src.preview.crop(x, y, w, h);
+        let tone_chain = pipeline::chain::Chain {
+            tone_input: build::tone_input(s, &self.film_db),
+            ..Default::default()
+        };
+        let input_img = tone_chain
+            .run(&crop, None)
+            .map(|(im, _)| im)
+            .unwrap_or(crop);
+        let mut hist = [[0u32; 256]; 3];
+        let ch = input_img.channels() as usize;
+        for py in (0..input_img.height()).step_by(2) {
+            let row = input_img.row(py);
+            for px in (0..input_img.width()).step_by(2) {
+                for (c, hc) in hist.iter_mut().enumerate() {
+                    hc[(row[px as usize * ch + c.min(ch - 1)] >> 8) as usize] += 1;
+                }
+            }
+        }
+        self.input_hist_cache = Some((key, hist));
+        Some(hist)
+    }
+
+    fn histogram_panel(&mut self, ui: &mut egui::Ui) {
+        // Grey depths (16 Bit, 16->8 Bit, 16 Bit RAW) have one channel: a single grey
+        // histogram, no R / G / B choice (ui spec §5b)
+        let sel = if self.settings().depth.is_gray() {
+            0
+        } else {
+            channel_buttons(ui, &mut self.hist_channel);
+            self.hist_channel
+        };
+        let hist = self.frame_histogram();
+        let bar_w = (ui.available_width() - 22.0).clamp(160.0, 286.0);
+        let plot_h = 110.0;
+        let plot_rect = ui
+            .horizontal(|ui| {
+                // Vertical histogram-height zoom slider on the left (TC-08, screenshot 15)
+                ui.add_sized(
+                    [16.0, plot_h],
+                    egui::Slider::new(&mut self.hist_scale, 0.5..=4.0)
+                        .vertical()
+                        .show_value(false),
+                )
+                .on_hover_text("Histogram height scale");
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, plot_h), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::ZERO, Color32::from_gray(25));
+                if let Some(hist) = hist {
+                    let chans: Vec<usize> = if sel == 0 {
+                        vec![0, 1, 2]
+                    } else {
+                        vec![sel - 1]
+                    };
+                    let bins: Vec<f32> = (0..256)
+                        .map(|i| chans.iter().map(|&c| hist[c][i] as f32).sum::<f32>())
+                        .collect();
+                    let peak = bins.iter().copied().fold(1.0, f32::max);
+                    let col = CHANNEL_COLOURS[sel].gamma_multiply(0.85);
+                    for (i, v) in bins.iter().enumerate() {
+                        let hgt = ((v / peak).sqrt() * self.hist_scale).min(1.0) * rect.height();
+                        let x = rect.left() + i as f32 / 256.0 * rect.width();
+                        let bw = rect.width() / 256.0 + 0.5;
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(x, rect.bottom() - hgt),
+                                Pos2::new(x + bw, rect.bottom()),
+                            ),
+                            CornerRadius::ZERO,
+                            col,
+                        );
+                    }
+                }
+                rect
+            })
+            .inner;
+
+        let s = self.settings().clone();
+        let ci = sel.saturating_sub(1);
+        let sh_x = plot_rect.left() + s.shadow[ci] / 255.0 * plot_rect.width();
+        let hi_x = plot_rect.left() + s.highlight[ci] / 255.0 * plot_rect.width();
+        let mid_t = (0.5 - s.hist_midtone[ci] / 200.0).clamp(0.0, 1.0);
+        let mid_x = sh_x + mid_t * (hi_x - sh_x);
+        for (x, col) in [
+            (sh_x, Color32::from_rgb(240, 200, 60)),
+            (mid_x, Color32::from_gray(200)),
+            (hi_x, Color32::from_rgb(240, 200, 60)),
+        ] {
+            ui.painter().line_segment(
+                [
+                    Pos2::new(x, plot_rect.top()),
+                    Pos2::new(x, plot_rect.bottom()),
+                ],
+                Stroke::new(1.0, col),
+            );
+        }
+
+        // Black-to-white gradient bar with 3 draggable triangles (Shadow, Midtone, Highlight)
+        // directly beneath the histogram (TC-08, screenshot 15).
+        // Hit-tests only on the triangles, preserves grab offset (no snap jump), allows the
+        // full ±100 midtone range, and double-clicking a triangle resets that handle.
+        let (grad_rect, grad_resp) = ui
+            .horizontal(|ui| {
+                ui.add_space(22.0);
+                ui.allocate_exact_size(Vec2::new(bar_w, 22.0), Sense::click_and_drag())
+            })
+            .inner;
+        let strip = Rect::from_min_size(grad_rect.min, Vec2::new(grad_rect.width(), 8.0));
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(strip.left_top(), Color32::BLACK);
+        mesh.colored_vertex(strip.right_top(), Color32::WHITE);
+        mesh.colored_vertex(strip.right_bottom(), Color32::WHITE);
+        mesh.colored_vertex(strip.left_bottom(), Color32::BLACK);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(mesh);
+        ui.painter().rect_stroke(
+            strip,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, Color32::from_gray(90)),
+            StrokeKind::Inside,
+        );
+        let draw_tri = |x: f32, fill: Color32| {
+            let y0 = strip.bottom() + 1.0;
+            let y1 = grad_rect.bottom() - 1.0;
+            let pts = vec![
+                Pos2::new(x, y0),
+                Pos2::new(x - 5.5, y1),
+                Pos2::new(x + 5.5, y1),
+            ];
+            ui.painter().add(egui::Shape::convex_polygon(
+                pts,
+                fill,
+                Stroke::new(1.0, Color32::WHITE),
+            ));
+        };
+        draw_tri(sh_x, Color32::from_gray(20));
+        draw_tri(mid_x, Color32::from_gray(130));
+        draw_tri(hi_x, Color32::from_gray(245));
+
+        let hit_r = if self.tablet_mode { 18.0 } else { 10.0 };
+        let hit_tri = |px: f32| -> Option<(u8, f32)> {
+            let candidates = [(0u8, sh_x), (1u8, mid_x), (2u8, hi_x)];
+            candidates
+                .into_iter()
+                .filter(|&(_, tx)| (px - tx).abs() <= hit_r)
+                .min_by(|a, b| (px - a.1).abs().total_cmp(&(px - b.1).abs()))
+                .map(|(w, tx)| (w, px - tx))
+        };
+        let drag_id = ui.make_persistent_id("hist_tri_drag");
+        if grad_resp.double_clicked()
+            && let Some(p) = grad_resp.interact_pointer_pos()
+            && let Some((which, _)) = hit_tri(p.x)
+        {
+            let chans: Vec<usize> = if sel == 0 {
+                vec![0, 1, 2]
+            } else {
+                vec![sel - 1]
+            };
+            self.edit_settings(|s| match which {
+                0 => {
+                    for c in chans {
+                        s.shadow[c] = 0.0;
+                    }
+                    s.auto = false;
+                }
+                2 => {
+                    for c in chans {
+                        s.highlight[c] = 255.0;
+                    }
+                    s.auto = false;
+                }
+                _ => {
+                    for c in chans {
+                        s.hist_midtone[c] = 0.0;
+                    }
+                }
+            });
+        }
+        if grad_resp.drag_started()
+            && let Some(p) = ui
+                .input(|i| i.pointer.press_origin())
+                .or(grad_resp.interact_pointer_pos())
+        {
+            if let Some(hit) = hit_tri(p.x) {
+                ui.data_mut(|d| d.insert_temp(drag_id, hit));
+            } else {
+                ui.data_mut(|d| d.remove::<(u8, f32)>(drag_id));
+            }
+        }
+        if grad_resp.dragged()
+            && let Some(p) = grad_resp.interact_pointer_pos()
+            && let Some((which, grab_off)) = ui.data(|d| d.get_temp::<(u8, f32)>(drag_id))
+        {
+            let target_x = p.x - grab_off;
+            let norm = ((target_x - grad_rect.left()) / grad_rect.width().max(1.0)).clamp(0.0, 1.0);
+            let chans: Vec<usize> = if sel == 0 {
+                vec![0, 1, 2]
+            } else {
+                vec![sel - 1]
+            };
+            self.edit_settings(|s| match which {
+                0 => {
+                    let v = (norm * 255.0)
+                        .round()
+                        .clamp(0.0, s.highlight[chans[0]] - 1.0);
+                    for c in chans {
+                        s.shadow[c] = v;
+                    }
+                    s.auto = false;
+                }
+                2 => {
+                    let v = (norm * 255.0)
+                        .round()
+                        .clamp(s.shadow[chans[0]] + 1.0, 255.0);
+                    for c in chans {
+                        s.highlight[c] = v;
+                    }
+                    s.auto = false;
+                }
+                _ => {
+                    let lo = s.shadow[chans[0]] / 255.0;
+                    let hi = s.highlight[chans[0]] / 255.0;
+                    let t = ((norm - lo) / (hi - lo).max(1e-4)).clamp(0.0, 1.0);
+                    let m = ((0.5 - t) * 200.0).round().clamp(-100.0, 100.0);
+                    for c in chans {
+                        s.hist_midtone[c] = m;
+                    }
+                }
+            });
+        }
+        if grad_resp.drag_stopped() {
+            ui.data_mut(|d| d.remove::<(u8, f32)>(drag_id));
+        }
+
+        let mut clear_neutrals = false;
+        let neutral_count = self.settings().neutral_points.len();
+        ui.horizontal(|ui| {
+            ui.label("Pipettes");
+            for (mode, icon, tip) in [
+                (
+                    super::Pipette::Shadow,
+                    Icon::PipetteShadow,
+                    "Shadow pipette: click preview to set black point (Esc/right-click cancels)",
+                ),
+                (
+                    super::Pipette::Neutral,
+                    Icon::PipetteNeutral,
+                    "Neutral pipette: click neutral grey on preview to remove cast (up to 4 points; Shift+click keeps active)",
+                ),
+                (
+                    super::Pipette::Highlight,
+                    Icon::PipetteHighlight,
+                    "Highlight pipette: click preview to set white point (Esc/right-click cancels)",
+                ),
+            ] {
+                let active = self.pipette == mode;
+                if icon_toggle(ui, icon, active, tip).clicked() {
+                    self.pipette = if active { super::Pipette::None } else { mode };
+                }
+            }
+            if neutral_count > 0 {
+                ui.weak(format!("{neutral_count}/4"));
+                if ui
+                    .small_button("Clear")
+                    .on_hover_text("Clear neutral pipette points")
+                    .clicked()
+                {
+                    clear_neutrals = true;
+                }
+            }
+        });
+        if clear_neutrals {
+            self.settings_mut().neutral_points.clear();
+            self.status = "Cleared neutral pipette points.".into();
+        }
+
+        let mut auto_clicked = false;
+        self.edit_settings(|s| {
+            ui.horizontal(|ui| {
+                // grey edits all three channels together; plain typed boxes (no DragValue)
+                let chans: Vec<usize> = if sel == 0 {
+                    vec![0, 1, 2]
+                } else {
+                    vec![sel - 1]
+                };
+                let mut sh = s.shadow[chans[0]];
+                let mut hm = s.hist_midtone[chans[0]];
+                let mut hi = s.highlight[chans[0]];
+                ui.label("S");
+                let a = typed_f32(ui, ("hist_sh", sel), &mut sh, 0.0..=254.0, 0, 38.0);
+                mode_toggle_button(
+                    ui,
+                    ModeToggle {
+                        flag: &mut s.midtone_log,
+                        when_false: "N",
+                        when_true: "L",
+                        default_val: false,
+                        tip: "Midtone curve: (N) normal or (L) logarithmic",
+                    },
+                );
+                let m_chg = typed_f32(ui, ("hist_mid", sel), &mut hm, -100.0..=100.0, 0, 42.0);
+                ui.label("H");
+                let b = typed_f32(ui, ("hist_hi", sel), &mut hi, 1.0..=255.0, 0, 38.0);
+                if a || b {
+                    for &c in &chans {
+                        s.shadow[c] = sh;
+                        s.highlight[c] = hi.max(sh + 1.0);
+                    }
+                    s.auto = false;
+                }
+                if m_chg {
+                    for &c in &chans {
+                        s.hist_midtone[c] = hm;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut s.cast_removal_on, "Color Cast Removal");
+                ui.add_enabled_ui(s.cast_removal_on, |ui| {
+                    let sw = (ui.available_width() - 48.0).max(60.0);
+                    ui.spacing_mut().slider_width = sw;
+                    let ccr_r = ui
+                        .add(egui::Slider::new(&mut s.cast_removal, 0.0..=100.0).show_value(false));
+                    if ui.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                    }) && ccr_r.contains_pointer()
+                    {
+                        s.cast_removal = 100.0;
+                    }
+                    typed_f32(ui, "hist_ccr", &mut s.cast_removal, 0.0..=100.0, 0, 40.0);
+                });
+            });
+            ui.horizontal(|ui| {
+                auto_clicked = ui.button("Auto").clicked();
+                ui.checkbox(&mut s.auto, "Automatic levels");
+            });
+        });
+        if auto_clicked {
+            self.do_action(Action::Auto, &ui.ctx().clone());
+        }
+    }
+
+    /// Scanner Status (frames/prescan spec §2.5): thumbnail, "<ppi> PPI → file", counter,
+    /// busy indicator, progress bar, status text, and cancel (or show the file when done).
+    fn scanner_status(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.strong("Scanner Status");
+        let st = self.scan_status.clone().unwrap_or_default();
+        ui.horizontal_top(|ui| {
+            let (thumb, _) = ui.allocate_exact_size(Vec2::new(64.0, 64.0), Sense::hover());
+            ui.painter()
+                .rect_filled(thumb, CornerRadius::ZERO, Color32::from_gray(30));
+            if let Some(t) = &self.live_thumb {
+                let s = t.size_vec2();
+                let k = (thumb.width() / s.x).min(thumb.height() / s.y);
+                ui.painter().image(
+                    t.id(),
+                    Rect::from_center_size(thumb.center(), s * k),
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&st.title).small()).truncate());
+                });
+                if let Some((k, n)) = st.counter {
+                    ui.label(format!("Frame {k} of {n}"));
+                }
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 28.0).max(40.0);
+                    ui.add(
+                        egui::ProgressBar::new(st.fraction)
+                            .desired_width(w)
+                            .show_percentage(),
+                    );
+                    if self.busy {
+                        if icon_small(ui, Icon::Cancel, "Cancel scan").clicked() {
+                            self.do_action(Action::Cancel, &ui.ctx().clone());
+                        }
+                    } else if let Some(p) = self.saved.first().cloned()
+                        && icon_small(ui, Icon::Folder, "Show the file").clicked()
+                    {
+                        reveal(&p);
+                    }
+                });
+                let progress_text = if st.text.is_empty() {
+                    "Ready"
+                } else {
+                    st.text.as_str()
+                };
+                ui.label(progress_text);
+            });
+        });
+        let status_trimmed = self.status.trim();
+        let progress_text = if st.text.is_empty() {
+            "Ready"
+        } else {
+            st.text.as_str()
+        };
+        if !status_trimmed.is_empty() && status_trimmed != progress_text {
+            ui.weak(status_trimmed);
+        }
+        ui.add_space(4.0);
+    }
+
+    pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(format!("{:.0}%", self.zoom_percent(ui.ctx())));
+            ui.separator();
+            let neg = self.settings().image_type == ImageType::Negative;
+            ui.add_enabled_ui(!neg, |ui| {
+                ui.label("Input Profile:");
+                // the same rule the chain uses: grey output has no colour conversion
+                let mut p = if !neg {
+                    String::from("Scanner RGB")
+                } else if build::cms_in(self.settings(), &self.film_db).is_some() {
+                    String::from("Adobe RGB (1998) — negative")
+                } else {
+                    String::from("None (grey output)")
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut p)
+                        .desired_width(175.0)
+                        .interactive(false),
+                )
+                .on_disabled_hover_text(
+                    "Ignored in Negative mode: negative inversion uses Adobe RGB (1998) input (CMS spec §4.1)",
+                );
+            });
+            ui.separator();
+            ui.label(format!(
+                "Frame {} of {}  ·  {}  ·  {}",
+                self.active + 1,
+                self.frames.len(),
+                self.settings().image_type.label(),
+                self.settings().depth.label()
+            ));
+        });
+    }
+
+    /// The Info report: every setting of the active frame (ui-layout spec, Info window).
+    fn info_report(&self) -> String {
+        use std::fmt::Write;
+        let s = self.settings();
+        let mut r = String::new();
+        let on = |b: bool| if b { "on" } else { "off" };
+        let _ = writeln!(r, "General");
+        match &self.source {
+            Some(src) => {
+                let _ = writeln!(
+                    r,
+                    "  Source: {}",
+                    src.path
+                        .as_ref()
+                        .map_or("scanner prescan".into(), |p| p.display().to_string())
+                );
+                let _ = writeln!(r, "  Scanner: Epson GT-X980 (Perfection V800/V850)");
+                let _ = writeln!(
+                    r,
+                    "  Input: {} × {} px at {} ppi",
+                    src.full.width(),
+                    src.full.height(),
+                    src.dpi
+                );
+                let _ = writeln!(
+                    r,
+                    "  Infrared: {}",
+                    if src.ir.is_some() { "yes" } else { "no" }
+                );
+            }
+            None => {
+                let _ = writeln!(r, "  No image loaded");
+            }
+        }
+        let _ = writeln!(r, "  Name: {}", self.frames[self.active].name);
+        let _ = writeln!(r, "  Path: {}", self.output.folder.display());
+        let _ = writeln!(r, "  File format: {}", s.file_types_label());
+        let _ = writeln!(r, "  Scan resolution: {} ppi", self.output.ppi);
+        if let Some((w, h, b, _, _)) = self.output_size() {
+            let _ = writeln!(r, "  Width: {w} px  Height: {h} px  ({})", human_mib(b));
+        }
+        let _ = writeln!(r, "  Depth: {}", s.depth.label());
+        let _ = writeln!(r, "  Frame: {} of {}", self.active + 1, self.frames.len());
+        let _ = writeln!(r, "  Image type: {}", s.image_type.label());
+        if s.image_type == ImageType::Negative {
+            let _ = writeln!(r, "\nNegative");
+            let _ = writeln!(
+                r,
+                "  Vendor: {}  Type: {}  ISO: {}",
+                s.neg_vendor, s.neg_type, s.neg_iso
+            );
+            let _ = writeln!(
+                r,
+                "  Exposure: {:.2}  Tolerance: {:.0}  CCR: {}",
+                s.neg_exposure,
+                s.neg_tolerance,
+                on(s.neg_ccr)
+            );
+        }
+        let _ = writeln!(r, "\nPicture Settings");
+        let _ = writeln!(
+            r,
+            "  Exposure: {:+.2} EV  Contrast: {:.0}  Highlights: {:.0}  Shadows: {:.0}  \
+             Whites: {:.0}  Blacks: {:.0}",
+            s.basic_exposure,
+            s.basic_contrast,
+            s.basic_highlights,
+            s.basic_shadows,
+            s.basic_whites,
+            s.basic_blacks
+        );
+        let _ = writeln!(r, "\nTools on this frame");
+        if s.tools.is_empty() {
+            let _ = writeln!(r, "  none");
+        }
+        for &t in &s.tools {
+            let _ = writeln!(r, "  {}: {}", t.title(), on(s.enabled(t)));
+            match t {
+                Tool::Histogram => {
+                    for (c, n) in ["R", "G", "B"].iter().enumerate() {
+                        let _ = writeln!(
+                            r,
+                            "    {n}: shadow {:.0}, highlight {:.0}",
+                            s.shadow[c], s.highlight[c]
+                        );
+                    }
+                    let _ = writeln!(
+                        r,
+                        "    Automatic: {}  Color cast removal: {} ({:.0})",
+                        on(s.auto),
+                        on(s.cast_removal_on),
+                        s.cast_removal
+                    );
+                }
+                Tool::ColorToGray => {
+                    let _ = writeln!(
+                        r,
+                        "    Filter: {}  Weights: {:?}  Tint: {:.0}° ({:.0}%)",
+                        s.c2g_preset, s.c2g_weights, s.c2g_tint_hue, s.c2g_tint_strength
+                    );
+                }
+                Tool::Usm => {
+                    let _ = writeln!(
+                        r,
+                        "    Preset: {}  Power: {:.0}  Radius: {:.1}  Threshold: {:.0}",
+                        crate::state::usm_preset_name(s.usm_power, s.usm_radius, s.usm_threshold),
+                        s.usm_power,
+                        s.usm_radius,
+                        s.usm_threshold
+                    );
+                }
+                Tool::IrDust => {
+                    let _ = writeln!(
+                        r,
+                        "    Mode: {}  Automatic: {}  Detection: {}  Defect size: {}",
+                        s.dust_mode.label(),
+                        on(s.dust_auto),
+                        s.dust_detection,
+                        s.dust_size
+                    );
+                }
+                Tool::SoftDust => {
+                    let _ = writeln!(
+                        r,
+                        "    Mode: {}  Polarity: {}  Detection: {}  Size: {}  Extension: {}",
+                        s.soft_dust_mode.label(),
+                        s.soft_dust_polarity.label(),
+                        s.soft_dust_detection,
+                        s.soft_dust_size,
+                        s.soft_dust_extension
+                    );
+                }
+                Tool::Clone => {
+                    let _ = writeln!(
+                        r,
+                        "    Stamps: {}  Radius: {:.1}%  Feather: {:.0}%  Opacity: {:.0}%",
+                        s.clone_strokes.len(),
+                        s.clone_radius,
+                        s.clone_feather,
+                        s.clone_opacity
+                    );
+                }
+                Tool::Shadows => {
+                    let _ = writeln!(
+                        r,
+                        "    Strength: {}  Width: {}",
+                        s.shadows_strength, s.shadows_width
+                    );
+                }
+                Tool::Grain => {
+                    let _ = writeln!(r, "    Power: {:.0}", s.grain_power);
+                }
+                Tool::MultiExposure => {
+                    if let Some(f) = self.me_factor {
+                        let _ = writeln!(r, "    Measured factor: {f:.2}");
+                    }
+                }
+            }
+        }
+        let _ = writeln!(r, "\nColour management");
+        let _ = writeln!(r, "  Input: scanner RGB → working: linear → output: sRGB");
+        let _ = writeln!(r, "  Embed profile: {}", on(self.output.embed_profile));
+        r
+    }
+
+    pub(super) fn windows(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_info;
+        let report = self.info_report();
+        let mut close = false;
+        egui::Window::new("Info")
+            .open(&mut open)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(420.0)
+                        .max_width(380.0)
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(&report).monospace().size(11.0),
+                            ));
+                        });
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked()
+                        && let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Text", &["txt"])
+                            .set_file_name("info.txt")
+                            .save_file()
+                        && let Err(e) = std::fs::write(&p, &report)
+                    {
+                        self.status = format!("Error: {e}");
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        self.show_info = open && !close;
+        egui::Window::new("Shortcuts")
+            .open(&mut self.show_shortcuts)
+            .show(ctx, |ui| {
+                egui::Grid::new("sc").striped(true).show(ui, |ui| {
+                    for (_, a, t) in SHORTCUTS {
+                        ui.monospace(*t);
+                        ui.label(format!("{a:?}"));
+                        ui.end_row();
+                    }
+                });
+            });
+        egui::Window::new("About ScannerCraft")
+            .open(&mut self.show_about)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.heading("ScannerCraft");
+                ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+                ui.label("Film scanning for the Epson GT-X980 / Perfection V800/V850.");
+            });
+        if let Some(log_buf) = self.debug_log.clone() {
+            let mut open = self.show_debug_log;
+            egui::Window::new("ScannerCraft Debug Log")
+                .open(&mut open)
+                .default_width(640.0)
+                .default_height(320.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if let Ok(lines) = log_buf.lock() {
+                                for line in lines.iter() {
+                                    ui.monospace(line);
+                                }
+                            }
+                        });
+                });
+            self.show_debug_log = open;
+        }
+        self.batch_export_window(ctx);
+    }
+
+    /// Batch Export confirmation dialog (TC-06, screenshot 07).
+    fn batch_export_window(&mut self, ctx: &egui::Context) {
+        if !self.show_batch_dialog {
+            return;
+        }
+        let mut open = self.show_batch_dialog;
+        let mut do_export = false;
+        let mut cancel = false;
+        egui::Window::new("Batch Export")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let queued_n = self.frames.iter().filter(|f| f.queued).count();
+                ui.label(format!(
+                    "Export {} queued frame(s) from the Job Manager ({} total):",
+                    queued_n,
+                    self.frames.len()
+                ));
+                ui.add_space(4.0);
+                egui::Grid::new("batch_export")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("File Format");
+                        let all_same = self
+                            .frames
+                            .first()
+                            .map(|f| f.settings.file_type)
+                            .filter(|ft| self.frames.iter().all(|f| f.settings.file_type == *ft));
+                        let fmt_label = all_same.map(|ft| ft.label()).unwrap_or("Per-frame");
+                        egui::ComboBox::from_id_salt("batch_ftype")
+                            .selected_text(fmt_label)
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for ft in FileType::ALL {
+                                    if ui
+                                        .selectable_label(all_same == Some(ft), ft.label())
+                                        .clicked()
+                                    {
+                                        for f in &mut self.frames {
+                                            if f.settings.set_file_type(ft) {
+                                                self.dirty = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                        // second format for every frame (the same scan saved again)
+                        ui.label("Second Format");
+                        let second_same = self
+                            .frames
+                            .first()
+                            .map(|f| f.settings.second())
+                            .filter(|s| self.frames.iter().all(|f| f.settings.second() == *s));
+                        let second_label = match second_same {
+                            Some(Some(ft)) => ft.label(),
+                            Some(None) => "Off",
+                            None => "Per-frame",
+                        };
+                        egui::ComboBox::from_id_salt("batch_ftype2")
+                            .selected_text(second_label)
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(second_same == Some(None), "Off")
+                                    .clicked()
+                                {
+                                    for f in &mut self.frames {
+                                        f.settings.second_file_type = None;
+                                    }
+                                    self.dirty = true;
+                                }
+                                for ft in FileType::ALL {
+                                    if ui
+                                        .selectable_label(second_same == Some(Some(ft)), ft.label())
+                                        .clicked()
+                                    {
+                                        // frames whose first format or depth rules it out
+                                        // keep theirs
+                                        for f in &mut self.frames {
+                                            if f.settings.second_choices().contains(&ft) {
+                                                f.settings.second_file_type = Some(ft);
+                                            }
+                                        }
+                                        self.dirty = true;
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                        if self
+                            .frames
+                            .iter()
+                            .any(|f| f.queued && f.settings.second().is_some())
+                        {
+                            ui.label("Second Format Subfolder");
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.output.second_in_subfolder, "");
+                                ui.add_enabled(
+                                    self.output.second_in_subfolder,
+                                    egui::TextEdit::singleline(&mut self.output.second_subfolder)
+                                        .hint_text("named after the format")
+                                        .desired_width(196.0),
+                                );
+                            });
+                            ui.end_row();
+                        }
+                        // JPEG quality for the queued JPEG frames (one value for all of them)
+                        let jpeg: Vec<usize> = self
+                            .frames
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| {
+                                f.queued
+                                    && (f.settings.file_type == FileType::Jpeg
+                                        || f.settings.second() == Some(FileType::Jpeg))
+                            })
+                            .map(|(i, _)| i)
+                            .collect();
+                        if let Some(&first) = jpeg.first() {
+                            ui.label("Quality");
+                            ui.horizontal(|ui| {
+                                let mut q = f32::from(self.frames[first].settings.jpeg_quality);
+                                ui.spacing_mut().slider_width = 168.0;
+                                ui.add(egui::Slider::new(&mut q, 50.0..=100.0).show_value(false));
+                                typed_f32(ui, "batch_jpeg_q", &mut q, 50.0..=100.0, 0, 40.0);
+                                let q = q.round().clamp(50.0, 100.0) as u8;
+                                for &i in &jpeg {
+                                    if self.frames[i].settings.jpeg_quality != q {
+                                        self.frames[i].settings.jpeg_quality = q;
+                                        self.dirty = true;
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        }
+                        ui.label("File Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.output.name).desired_width(220.0),
+                        );
+                        ui.end_row();
+                        ui.label("Export To");
+                        ui.horizontal(|ui| {
+                            let mut p = self.output.folder.display().to_string();
+                            ui.add(
+                                egui::TextEdit::singleline(&mut p)
+                                    .desired_width(196.0)
+                                    .interactive(false),
+                            );
+                            if icon_small(ui, Icon::Folder, "Choose folder").clicked()
+                                && let Some(d) = rfd::FileDialog::new().pick_folder()
+                            {
+                                self.output.folder = d;
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Put in Subfolder");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.batch_subfolder, "");
+                            ui.add_enabled(
+                                self.batch_subfolder,
+                                egui::TextEdit::singleline(&mut self.batch_subfolder_name)
+                                    .desired_width(196.0),
+                            );
+                        });
+                        ui.end_row();
+                    });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Export").clicked() {
+                            do_export = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+        self.show_batch_dialog = open && !cancel && !do_export;
+        if do_export {
+            let folder = if self.batch_subfolder && !self.batch_subfolder_name.trim().is_empty() {
+                self.output.folder.join(self.batch_subfolder_name.trim())
+            } else {
+                self.output.folder.clone()
+            };
+            self.export_to(true, folder);
+        }
+    }
+}
+
+pub(super) fn radius_label(r: u32) -> String {
+    match r {
+        0 => "1 Pixel".into(),
+        n => format!("{0} × {0} px", 2 * n + 1),
+    }
+}
+
+/// File sizes in binary megabytes, "MB" [V: 2400 ppi 24-bit
+/// frame shows 80 MB where 6 bytes per pixel in decimal MB gave 172].
+fn human_mib(bytes: f64) -> String {
+    let mib = bytes / 1_048_576.0;
+    if mib >= 1024.0 {
+        format!("{:.1} GB", mib / 1024.0)
+    } else {
+        format!("{mib:.0} MB")
+    }
+}
+
+/// Show a written file in the system file manager.
+fn reveal(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    let r = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path))
+        .spawn();
+    if let Err(e) = r {
+        log::warn!("could not open the file manager: {e}");
+    }
+}
+
+/// Compact region-mask selector + bounds editor + on-canvas Edit Mask toggle for IR Dust.
+fn region_mask_ui(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + Copy + std::fmt::Debug,
+    mask: &mut crate::state::RegionMask,
+    mask_edit: &mut super::MaskEdit,
+    target: super::MaskEdit,
+) {
+    ui.horizontal(|ui| {
+        ui.label("Mask");
+        egui::ComboBox::from_id_salt((id_salt, "shape"))
+            .selected_text(mask.shape.label())
+            .width(86.0)
+            .show_ui(ui, |ui| {
+                for sh in crate::state::MaskShapeKind::ALL {
+                    ui.selectable_value(&mut mask.shape, sh, sh.label());
+                }
+            });
+        if mask.shape != crate::state::MaskShapeKind::None {
+            ui.checkbox(&mut mask.invert, "Invert");
+            let editing = *mask_edit == target;
+            if ui
+                .selectable_label(editing, "Edit Mask")
+                .on_hover_text(
+                    "Drag on the preview to draw/resize this mask without moving the red frame (Esc or right-click exits)",
+                )
+                .clicked()
+            {
+                *mask_edit = if editing {
+                    super::MaskEdit::None
+                } else {
+                    target
+                };
+            }
+        } else if *mask_edit == target {
+            *mask_edit = super::MaskEdit::None;
+        }
+    });
+    if mask.shape != crate::state::MaskShapeKind::None {
+        ui.horizontal(|ui| {
+            let mut l = mask.rect[0] * 100.0;
+            let mut t = mask.rect[1] * 100.0;
+            let mut r = mask.rect[2] * 100.0;
+            let mut b = mask.rect[3] * 100.0;
+            ui.small("L");
+            if typed_f32(ui, (id_salt, "l"), &mut l, 0.0..=99.0, 0, 34.0) {
+                mask.rect[0] = (l / 100.0).min(mask.rect[2] - 0.02).max(0.0);
+            }
+            ui.small("T");
+            if typed_f32(ui, (id_salt, "t"), &mut t, 0.0..=99.0, 0, 34.0) {
+                mask.rect[1] = (t / 100.0).min(mask.rect[3] - 0.02).max(0.0);
+            }
+            ui.small("R");
+            if typed_f32(ui, (id_salt, "r"), &mut r, 1.0..=100.0, 0, 34.0) {
+                mask.rect[2] = (r / 100.0).max(mask.rect[0] + 0.02).min(1.0);
+            }
+            ui.small("B");
+            if typed_f32(ui, (id_salt, "b"), &mut b, 1.0..=100.0, 0, 34.0) {
+                mask.rect[3] = (b / 100.0).max(mask.rect[1] + 0.02).min(1.0);
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // Apply Tablet Mode spacing & typography overrides dynamically.
+        ctx.style_mut_of(ctx.theme(), |st| {
+            if self.tablet_mode {
+                st.spacing.interact_size = Vec2::new(44.0, 34.0);
+                st.spacing.item_spacing = Vec2::new(10.0, 8.0);
+                st.spacing.button_padding = Vec2::new(10.0, 6.0);
+                st.spacing.slider_rail_height = 8.0;
+                st.text_styles
+                    .insert(egui::TextStyle::Body, FontId::proportional(14.5));
+                st.text_styles
+                    .insert(egui::TextStyle::Button, FontId::proportional(14.0));
+                st.text_styles
+                    .insert(egui::TextStyle::Small, FontId::proportional(12.0));
+            } else {
+                st.spacing.interact_size = Vec2::new(40.0, 18.0);
+                st.spacing.item_spacing = Vec2::new(8.0, 3.0);
+                st.spacing.button_padding = Vec2::new(4.0, 1.0);
+                st.spacing.slider_rail_height = 6.0;
+                st.text_styles
+                    .insert(egui::TextStyle::Body, FontId::proportional(12.5));
+                st.text_styles
+                    .insert(egui::TextStyle::Button, FontId::proportional(12.5));
+                st.text_styles
+                    .insert(egui::TextStyle::Small, FontId::proportional(10.0));
+            }
+        });
+        self.poll(&ctx);
+        self.handle_shortcuts(&ctx);
+        self.sync_gray_output();
+        if self.dirty {
+            self.request_preview();
+        }
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let strip_w = if self.tablet_mode { 86.0 } else { 66.0 };
+        egui::Panel::left("tool_strip")
+            .exact_size(strip_w)
+            .resizable(false)
+            .show(ui, |ui| {
+                let r = ui.interact(ui.max_rect(), ui.scope_id().with("strip"), Sense::click());
+                r.context_menu(|ui| self.strip_menu(ui));
+                self.tool_strip(ui);
+            });
+        let right_default = if self.tablet_mode { 500.0 } else { 370.0 };
+        egui::Panel::right("right_column")
+            .default_size(right_default)
+            .size_range(300.0..=860.0)
+            .show(ui, |ui| self.left_column(ui));
+        self.collapse_detail_tools = false;
+        // no inner margin: the status bar and the embedded Loupe sit flush with the edges
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(ui.style()).inner_margin(0))
+            .show(ui, |ui| {
+                // status bar under the preview: X, Y, Unit; black / white point buttons
+                egui::Panel::bottom("preview_status")
+                    .resizable(false)
+                    .show(ui, |ui| self.preview_status_bar(ui));
+                // what is left above the status bar (max_rect would include it)
+                let preview = ui.available_rect_before_wrap();
+                self.canvas(ui);
+                self.loupe_window(ui, preview);
+            });
+        self.loupe_large = false;
+        self.windows(&ctx);
+        self.options_window(&ctx);
+        self.preset_dialogs(&ctx);
+        self.it8_window(&ctx);
+        self.metadata_window(&ctx);
+        self.neg_profile_editor_window(&ctx);
+        self.debug_screenshot(&ctx);
+        self.track_history(&ctx);
+        if self.dirty {
+            self.request_preview();
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(
+            "icon_size",
+            match self.icon_size {
+                IconSize::Normal => "normal",
+                IconSize::Medium => "medium",
+                IconSize::Small => "small",
+            }
+            .into(),
+        );
+        storage.set_string(
+            "text_visible",
+            if self.text_visible { "1" } else { "0" }.into(),
+        );
+        self.save_all_state();
+    }
+}

@@ -1,0 +1,46 @@
+id: io.github.confusionmatrix0.ScannerCraft
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: ScannerCraft
+
+finish-args:
+  # Wayland with X11 fallback + shared IPC (matches LightCraft / SolidCraft)
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # GPU acceleration for egui/glow
+  - --device=dri
+  # Direct USB scanner access (/dev/bus/usb via nusb); host needs packaging/linux/70-scannercraft-epson.rules
+  - --device=all
+  # Default scan output folder; all other paths go through XDG Desktop Portal
+  - --filesystem=xdg-pictures
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  # No debug-info extension: it doubles the build's disk use, and CI runners are small.
+  no-debuginfo: true
+  strip: true
+  env:
+    CARGO_HOME: /run/build/ScannerCraft/cargo
+    CARGO_PROFILE_RELEASE_DEBUG: '0'
+
+modules:
+  - name: ScannerCraft
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release -p gui -p app --bin ScannerCraft --bin scannercraft-cli
+      - install -Dm755 target/release/ScannerCraft /app/bin/ScannerCraft
+      - install -Dm755 target/release/scannercraft-cli /app/bin/scannercraft-cli
+      - install -Dm644 profiles.filmdb /app/share/scannercraft/profiles.filmdb
+      - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.desktop /app/share/applications/io.github.confusionmatrix0.ScannerCraft.desktop
+      - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.metainfo.xml /app/share/metainfo/io.github.confusionmatrix0.ScannerCraft.metainfo.xml
+      - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.svg /app/share/icons/hicolor/scalable/apps/io.github.confusionmatrix0.ScannerCraft.svg
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target

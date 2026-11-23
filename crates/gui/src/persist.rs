@@ -1,0 +1,586 @@
+//! Persistent user preferences, named frame presets, frame sets, and cached prescans
+//!.
+//!
+//! Stored as human-readable `.ron` files (plus 16-bit TIFFs for cached prescans) under:
+//! - Windows: `%APPDATA%\ScannerCraft\`
+//! - macOS:   `$HOME/Library/Application Support/ScannerCraft/`
+//! - Linux:   `$XDG_CONFIG_HOME/scannercraft/` or `$HOME/.config/scannercraft/`
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use imgproc::Image16;
+use serde::{Deserialize, Serialize};
+
+use crate::state::{
+    Frame, FrameNumberCorners, FrameSettings, Holder, MetadataFields, Orientation, Output, Source,
+};
+
+/// Application-level persistent preferences (`prefs.ron`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub holder: Holder,
+    pub orientation: Orientation,
+    pub output: Output,
+    pub dim_unit: usize,
+    pub dim_ppcm: bool,
+    pub find_sort: u8,
+    pub find_outset: f32,
+    pub find_custom_mm: (f32, f32),
+    /// Find Frames aspect-ratio tolerance in percent.
+    pub find_aspect_tolerance: f32,
+    pub densito_unit: usize,
+    pub densito_radius: u32,
+    pub cms_input: String,
+    pub cms_working: String,
+    pub cms_intent: usize,
+    pub cms_soft_proof: bool,
+    /// Touchscreen-friendly layout with larger icons, controls, and spacing.
+    pub tablet_mode: bool,
+    /// Magnification of the Loupe when Sharpening or a dust tool enlarges it (2–8×).
+    pub loupe_zoom: f32,
+    /// The Loupe tool is shown (docked at the lower left of the preview).
+    pub loupe_on: bool,
+    /// When a frame has Software Dust Removal in Mark mode, switch it to Correct on scan.
+    /// Read from the earlier key name too, so existing preferences keep their value.
+    #[serde(alias = "auto_soft_dust_correct_on_scan")]
+    pub auto_soft_dust_correct_on_scan: bool,
+    /// Which corners of each frame show the frame number badge.
+    pub frame_number_corners: FrameNumberCorners,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            holder: Holder::Film,
+            orientation: Orientation::default(),
+            output: Output::default(),
+            dim_unit: 0,
+            dim_ppcm: false,
+            find_sort: 0,
+            find_outset: 0.0,
+            find_custom_mm: (56.0, 56.0),
+            find_aspect_tolerance: imgproc::frames::DEFAULT_ASPECT_TOLERANCE * 100.0,
+            densito_unit: 0,
+            densito_radius: 0,
+            cms_input: "Built-in (sRGB)".into(),
+            cms_working: "sRGB".into(),
+            cms_intent: 0,
+            cms_soft_proof: false,
+            tablet_mode: false,
+            loupe_zoom: DEFAULT_LOUPE_ZOOM,
+            loupe_on: false,
+            auto_soft_dust_correct_on_scan: true,
+            frame_number_corners: FrameNumberCorners::default(),
+        }
+    }
+}
+
+/// Named per-frame tool & processing preset (`presets/<name>.ron`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresetFile {
+    pub name: String,
+    pub settings: FrameSettings,
+}
+
+/// Named multi-frame layout + settings (`framesets/<name>.ron`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameSetFile {
+    pub name: String,
+    pub holder: Holder,
+    pub orientation: Orientation,
+    pub frames: Vec<Frame>,
+    pub active: usize,
+}
+
+/// Sidecar metadata for a cached prescan (`cache/prescan_<mode>.ron`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CachedPrescanMeta {
+    pub dpi: u32,
+    pub holder: Holder,
+    pub orientation: Orientation,
+    pub frames: Vec<Frame>,
+    pub active: usize,
+}
+
+/// Default magnification of the Sharpening loupe.
+pub const DEFAULT_LOUPE_ZOOM: f32 = 3.0;
+/// Allowed loupe magnifications.
+pub const LOUPE_ZOOM_RANGE: std::ops::RangeInclusive<f32> = 2.0..=8.0;
+
+/// Root configuration directory for ScannerCraft.
+pub fn config_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(app_data) = std::env::var_os("APPDATA") {
+            return PathBuf::from(app_data).join("ScannerCraft");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("ScannerCraft");
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            return PathBuf::from(xdg).join("scannercraft");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".config").join("scannercraft");
+        }
+    }
+    PathBuf::from(".scannercraft")
+}
+
+fn holder_slug(h: Holder) -> &'static str {
+    match h {
+        Holder::Reflective => "reflective",
+        Holder::Film => "film",
+        Holder::Glass => "glass",
+    }
+}
+
+fn sanitize_name(name: &str) -> String {
+    let s: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty() { "unnamed".into() } else { s }
+}
+
+fn write_ron<T: Serialize>(path: &Path, val: &T) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let pretty = ron::ser::PrettyConfig::default();
+    let text = ron::ser::to_string_pretty(val, pretty).context("serialising RON")?;
+    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+}
+
+fn read_ron<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    ron::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
+// ---------------------------------------------------------------------------
+// Preferences
+// ---------------------------------------------------------------------------
+
+pub fn load_prefs_in(root: &Path) -> Prefs {
+    read_ron(&root.join("prefs.ron")).unwrap_or_default()
+}
+
+pub fn save_prefs_in(root: &Path, prefs: &Prefs) -> Result<()> {
+    write_ron(&root.join("prefs.ron"), prefs)
+}
+
+pub fn load_prefs() -> Prefs {
+    load_prefs_in(&config_dir())
+}
+
+pub fn save_prefs(prefs: &Prefs) -> Result<()> {
+    save_prefs_in(&config_dir(), prefs)
+}
+
+// ---------------------------------------------------------------------------
+// Frame presets
+// ---------------------------------------------------------------------------
+
+pub fn list_presets_in(root: &Path) -> Vec<String> {
+    let dir = root.join("presets");
+    let mut names = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("ron") {
+                if let Ok(pf) = read_ron::<PresetFile>(&p) {
+                    names.push(pf.name);
+                } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    names.push(stem.to_string());
+                }
+            }
+        }
+    }
+    names.sort_by_key(|s| s.to_lowercase());
+    names
+}
+
+pub fn save_preset_in(root: &Path, name: &str, settings: &FrameSettings) -> Result<()> {
+    let clean = name.trim();
+    anyhow::ensure!(!clean.is_empty(), "preset name cannot be empty");
+    let path = root
+        .join("presets")
+        .join(format!("{}.ron", sanitize_name(clean)));
+    write_ron(
+        &path,
+        &PresetFile {
+            name: clean.to_string(),
+            settings: settings.clone(),
+        },
+    )
+}
+
+pub fn load_preset_in(root: &Path, name: &str) -> Result<FrameSettings> {
+    let path = root
+        .join("presets")
+        .join(format!("{}.ron", sanitize_name(name)));
+    let pf: PresetFile = read_ron(&path)?;
+    Ok(pf.settings)
+}
+
+pub fn delete_preset_in(root: &Path, name: &str) -> Result<()> {
+    let path = root
+        .join("presets")
+        .join(format!("{}.ron", sanitize_name(name)));
+    if path.exists() {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+pub fn list_presets() -> Vec<String> {
+    list_presets_in(&config_dir())
+}
+
+pub fn save_preset(name: &str, settings: &FrameSettings) -> Result<()> {
+    save_preset_in(&config_dir(), name, settings)
+}
+
+pub fn load_preset(name: &str) -> Result<FrameSettings> {
+    load_preset_in(&config_dir(), name)
+}
+
+pub fn delete_preset(name: &str) -> Result<()> {
+    delete_preset_in(&config_dir(), name)
+}
+
+// ---------------------------------------------------------------------------
+// Frame sets
+// ---------------------------------------------------------------------------
+
+pub fn list_framesets_in(root: &Path) -> Vec<String> {
+    let dir = root.join("framesets");
+    let mut names = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("ron") {
+                if let Ok(fs) = read_ron::<FrameSetFile>(&p) {
+                    names.push(fs.name);
+                } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    names.push(stem.to_string());
+                }
+            }
+        }
+    }
+    names.sort_by_key(|s| s.to_lowercase());
+    names
+}
+
+pub fn save_frameset_in(root: &Path, set: &FrameSetFile) -> Result<()> {
+    let clean = set.name.trim();
+    anyhow::ensure!(!clean.is_empty(), "frame set name cannot be empty");
+    let path = root
+        .join("framesets")
+        .join(format!("{}.ron", sanitize_name(clean)));
+    write_ron(&path, set)
+}
+
+pub fn load_frameset_in(root: &Path, name: &str) -> Result<FrameSetFile> {
+    let path = root
+        .join("framesets")
+        .join(format!("{}.ron", sanitize_name(name)));
+    read_ron(&path)
+}
+
+pub fn delete_frameset_in(root: &Path, name: &str) -> Result<()> {
+    let path = root
+        .join("framesets")
+        .join(format!("{}.ron", sanitize_name(name)));
+    if path.exists() {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+pub fn list_framesets() -> Vec<String> {
+    list_framesets_in(&config_dir())
+}
+
+pub fn save_frameset(set: &FrameSetFile) -> Result<()> {
+    save_frameset_in(&config_dir(), set)
+}
+
+pub fn load_frameset(name: &str) -> Result<FrameSetFile> {
+    load_frameset_in(&config_dir(), name)
+}
+
+pub fn delete_frameset(name: &str) -> Result<()> {
+    delete_frameset_in(&config_dir(), name)
+}
+
+// ---------------------------------------------------------------------------
+// Cached prescans
+// ---------------------------------------------------------------------------
+
+fn cache_paths(root: &Path, holder: Holder) -> (PathBuf, PathBuf) {
+    let slug = holder_slug(holder);
+    let dir = root.join("cache");
+    (
+        dir.join(format!("prescan_{slug}.tif")),
+        dir.join(format!("prescan_{slug}.ron")),
+    )
+}
+
+pub fn save_cached_prescan_in(
+    root: &Path,
+    holder: Holder,
+    img: &Image16,
+    meta: &CachedPrescanMeta,
+) -> Result<()> {
+    let (tif, ron_path) = cache_paths(root, holder);
+    if let Some(parent) = tif.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let opts = fileout::TiffOptions {
+        dpi: meta.dpi,
+        ..Default::default()
+    };
+    let f = std::fs::File::create(&tif).with_context(|| format!("creating {}", tif.display()))?;
+    fileout::write_tiff(f, img, &opts).with_context(|| format!("writing {}", tif.display()))?;
+    write_ron(&ron_path, meta)
+}
+
+/// Update only the cached prescan's frame/settings sidecar if a cached TIFF already exists.
+pub fn save_cached_meta_in(root: &Path, holder: Holder, meta: &CachedPrescanMeta) -> Result<()> {
+    let (tif, ron_path) = cache_paths(root, holder);
+    if tif.exists() {
+        write_ron(&ron_path, meta)?;
+    }
+    Ok(())
+}
+
+pub fn load_cached_prescan_in(root: &Path, holder: Holder) -> Option<(Source, CachedPrescanMeta)> {
+    let (tif, ron_path) = cache_paths(root, holder);
+    if !tif.exists() || !ron_path.exists() {
+        return None;
+    }
+    let meta: CachedPrescanMeta = read_ron(&ron_path).ok()?;
+    let img = fileout::load_tiff16(&tif).ok()?;
+    if img.channels() != 3 {
+        return None;
+    }
+    let src = Source::new(img, None, None, meta.dpi.max(50), None, true);
+    Some((src, meta))
+}
+
+pub fn clear_cached_prescan_in(root: &Path, holder: Holder) {
+    let (tif, ron_path) = cache_paths(root, holder);
+    let _ = std::fs::remove_file(tif);
+    let _ = std::fs::remove_file(ron_path);
+}
+
+pub fn save_cached_prescan(holder: Holder, img: &Image16, meta: &CachedPrescanMeta) -> Result<()> {
+    save_cached_prescan_in(&config_dir(), holder, img, meta)
+}
+
+pub fn save_cached_meta(holder: Holder, meta: &CachedPrescanMeta) -> Result<()> {
+    save_cached_meta_in(&config_dir(), holder, meta)
+}
+
+pub fn load_cached_prescan(holder: Holder) -> Option<(Source, CachedPrescanMeta)> {
+    load_cached_prescan_in(&config_dir(), holder)
+}
+
+pub fn clear_cached_prescan(holder: Holder) {
+    clear_cached_prescan_in(&config_dir(), holder)
+}
+
+// ---------------------------------------------------------------------------
+// IPTC / XMP Metadata Presets (`meta_presets/<name>.ron`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaPresetFile {
+    pub name: String,
+    pub metadata: MetadataFields,
+}
+
+pub fn list_meta_presets() -> Vec<String> {
+    let dir = config_dir().join("meta_presets");
+    let mut names = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("ron") {
+                if let Ok(mp) = read_ron::<MetaPresetFile>(&p) {
+                    names.push(mp.name);
+                } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    names.push(stem.to_string());
+                }
+            }
+        }
+    }
+    names.sort_by_key(|s| s.to_lowercase());
+    names
+}
+
+pub fn save_meta_preset(name: &str, metadata: &MetadataFields) -> Result<()> {
+    let clean = name.trim();
+    anyhow::ensure!(!clean.is_empty(), "metadata preset name cannot be empty");
+    let path = config_dir()
+        .join("meta_presets")
+        .join(format!("{}.ron", sanitize_name(clean)));
+    write_ron(
+        &path,
+        &MetaPresetFile {
+            name: clean.to_string(),
+            metadata: metadata.clone(),
+        },
+    )
+}
+
+pub fn load_meta_preset(name: &str) -> Result<MetadataFields> {
+    let path = config_dir()
+        .join("meta_presets")
+        .join(format!("{}.ron", sanitize_name(name)));
+    let mp: MetaPresetFile = read_ron(&path)?;
+    Ok(mp.metadata)
+}
+
+pub fn delete_meta_preset(name: &str) -> Result<()> {
+    let path = config_dir()
+        .join("meta_presets")
+        .join(format!("{}.ron", sanitize_name(name)));
+    if path.exists() {
+        std::fs::remove_file(&path)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{Depth, FileType, Tool};
+
+    fn tmp_root(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("scannercraft-persist-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn prefs_from_earlier_builds_keep_the_soft_dust_setting() {
+        let p: Prefs = ron::from_str("(auto_soft_dust_correct_on_scan: false)").unwrap();
+        assert!(!p.auto_soft_dust_correct_on_scan);
+    }
+
+    #[test]
+    fn prefs_round_trip() {
+        let root = tmp_root("prefs");
+        let p = Prefs {
+            holder: Holder::Glass,
+            dim_unit: 2,
+            dim_ppcm: true,
+            find_outset: 3.5,
+            densito_radius: 2,
+            ..Default::default()
+        };
+        save_prefs_in(&root, &p).unwrap();
+        let got = load_prefs_in(&root);
+        assert_eq!(got, p);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn presets_listing_removed_tools_still_load() {
+        let s: FrameSettings =
+            ron::from_str("(tools: [Histogram, Gradation, GlobalCc, SelectiveCc, Usm])").unwrap();
+        assert_eq!(s.tools, vec![Tool::Histogram, Tool::Usm]);
+    }
+
+    #[test]
+    fn preset_and_frameset_round_trip() {
+        let root = tmp_root("presets");
+        let mut s = FrameSettings {
+            file_type: FileType::Jpeg,
+            depth: Depth::To24,
+            midtone_log: true,
+            saturation: -25.0,
+            ..Default::default()
+        };
+        s.open(Tool::Histogram);
+        s.neutral_points.push(([0.52, 0.48, 0.41], 0.48));
+        save_preset_in(&root, "Portra 400 Soft", &s).unwrap();
+        assert_eq!(list_presets_in(&root), vec!["Portra 400 Soft"]);
+        let loaded = load_preset_in(&root, "Portra 400 Soft").unwrap();
+        assert_eq!(loaded, s);
+
+        let f = Frame {
+            rect: [0.1, 0.2, 0.8, 0.9],
+            angle: 1.5,
+            name: "Strip 1".into(),
+            queued: true,
+            settings: s,
+        };
+        let set = FrameSetFile {
+            name: "6x6 Holder".into(),
+            holder: Holder::Film,
+            orientation: Orientation {
+                turns: 1,
+                flip_h: false,
+                flip_v: true,
+            },
+            frames: vec![f],
+            active: 0,
+        };
+        save_frameset_in(&root, &set).unwrap();
+        assert_eq!(list_framesets_in(&root), vec!["6x6 Holder"]);
+        assert_eq!(load_frameset_in(&root, "6x6 Holder").unwrap(), set);
+
+        delete_preset_in(&root, "Portra 400 Soft").unwrap();
+        delete_frameset_in(&root, "6x6 Holder").unwrap();
+        assert!(list_presets_in(&root).is_empty());
+        assert!(list_framesets_in(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cached_prescan_round_trip() {
+        let root = tmp_root("cache");
+        let img = Image16::from_vec(16, 12, 3, vec![32_000; 16 * 12 * 3]).unwrap();
+        let meta = CachedPrescanMeta {
+            dpi: 300,
+            holder: Holder::Film,
+            orientation: Orientation::default(),
+            frames: vec![Frame::default_for_area()],
+            active: 0,
+        };
+        save_cached_prescan_in(&root, Holder::Film, &img, &meta).unwrap();
+        let (src, got_meta) = load_cached_prescan_in(&root, Holder::Film).unwrap();
+        assert_eq!(src.dpi, 300);
+        assert!(src.from_scanner);
+        assert_eq!((src.full.width(), src.full.height()), (16, 12));
+        assert_eq!(got_meta, meta);
+        clear_cached_prescan_in(&root, Holder::Film);
+        assert!(load_cached_prescan_in(&root, Holder::Film).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

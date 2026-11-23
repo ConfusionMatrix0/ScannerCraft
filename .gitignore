@@ -1,0 +1,42 @@
+# Rust build output
+target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Google Drive / OS clutter
+desktop.ini
+.tmp.drivedownload/
+.tmp.driveupload/
+Thumbs.db
+.DS_Store
+
+# Editors
+.vscode/
+.idea/
+
+# Never commit vendor binaries, scans or analysis databases
+*.exe
+*.dll
+*.gpr
+*.rep/
+scans/
+*.tif
+*.tiff
+*.dng
+
+# Vendor literature (manuals, PDFs) stays out of the repo
+*.pdf
+
+screenshots/
+
+# Local test data (hardware prescans and scans), kept out of GitHub
+testdata/
+
+# Flatpak offline build: vendored crates and the generated Cargo source config
+vendor/
+.cargo/config.toml

@@ -1,0 +1,29 @@
+[package]
+name = "gui"
+description = "Desktop front end with the familiar scanner-software layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ScannerCraft"
+path = "src/main.rs"
+
+[dependencies]
+imgproc.workspace = true
+pipeline.workspace = true
+fileout.workspace = true
+colormgmt.workspace = true
+scan-proto.workspace = true
+scan-usb.workspace = true
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+rfd = "0.18"
+log.workspace = true
+env_logger.workspace = true
+anyhow.workspace = true
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+
+[lints]
+workspace = true

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.confusionmatrix0.ScannerCraft</id>
+  <name>ScannerCraft</name>
+  <summary>Film and flatbed scanning for Epson GT-X980 / Perfection V800/V850</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <description>
+    <p>
+      ScannerCraft is a cross-platform Rust scanning application for the Epson GT-X980 /
+      Perfection V800/V850, communicating directly over USB without vendor drivers.
+    </p>
+    <p>
+      Features include 16-bit colour and infrared passes, negative inversion with orange-mask
+      removal, infrared and software dust removal, multi-exposure merge, shadow recovery,
+      4-layer selective colour correction with region masks, B&amp;W channel mixing, IT8.7
+      ICC calibration, IPTC/XMP metadata embedding, and a persistent Job Manager.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.confusionmatrix0.ScannerCraft.desktop</launchable>
+  <url type="homepage">https://github.com/ConfusionMatrix0/ScannerCraft</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-11-20" />
+  </releases>
+</component>

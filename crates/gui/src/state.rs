@@ -1,0 +1,1577 @@
+//! Document state: the source image, frames and their per-frame settings.
+//!
+//! Frame geometry follows the frames spec (`research/frames-prescan.md`): frames
+//! live in scanner orientation; rotation and flips only change how they are shown and how
+//! the output is turned. Here rectangles are normalised to 0..1 of the source image.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use imgproc::Image16;
+use serde::{Deserialize, Serialize};
+
+/// Image type menu: Positive Ctrl+1, Negative Ctrl+3 (Ctrl+2 stays free). Kodachrome is a film in the Slide Film
+/// panel instead (colour adjust spec §3b); frames saved with the old Kodachrome type load
+/// as Positive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageType {
+    #[serde(alias = "Kodachrome")]
+    Positive,
+    Negative,
+}
+
+impl ImageType {
+    pub const ALL: [ImageType; 2] = [ImageType::Positive, ImageType::Negative];
+    pub fn label(self) -> &'static str {
+        match self {
+            ImageType::Positive => "Positive",
+            ImageType::Negative => "Negative",
+        }
+    }
+}
+
+/// Slide film colour from the film's dye spectra (colour adjust spec §3b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SlideFilm {
+    #[default]
+    None,
+    Kodachrome64,
+    Ektachrome100D,
+}
+
+impl SlideFilm {
+    pub const ALL: [SlideFilm; 3] = [
+        SlideFilm::None,
+        SlideFilm::Kodachrome64,
+        SlideFilm::Ektachrome100D,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            SlideFilm::None => "None",
+            SlideFilm::Kodachrome64 => "Kodachrome 64",
+            SlideFilm::Ektachrome100D => "Ektachrome 100D",
+        }
+    }
+}
+
+/// Colour depth menu (the entries our app supports).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Depth {
+    /// 16-bit processing, 8-bit RGB output.
+    To24,
+    /// 16-bit RGB output.
+    Bits48,
+    /// 16-bit processing, 8-bit grayscale output.
+    Gray8,
+    /// 16-bit grayscale output.
+    Gray16,
+    /// Raw 16-bit colour, no processing.
+    #[serde(alias = "HdrRaw48")]
+    Raw48,
+    /// Raw 16-bit grayscale, no processing.
+    #[serde(alias = "GrayHdrRaw16")]
+    GrayRaw16,
+    /// Raw 16-bit colour plus a separate 16-bit infrared scan (`_ir.tif`).
+    Raw48Ir,
+}
+
+impl Depth {
+    pub const ALL: [Depth; 7] = [
+        Depth::To24,
+        Depth::Bits48,
+        Depth::Gray8,
+        Depth::Gray16,
+        Depth::Raw48,
+        Depth::GrayRaw16,
+        Depth::Raw48Ir,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Depth::To24 => "48 → 24 Bit",
+            Depth::Bits48 => "48 Bit",
+            Depth::Gray8 => "16 → 8 Bit",
+            Depth::Gray16 => "16 Bit",
+            Depth::Raw48 => "48 Bit RAW",
+            Depth::GrayRaw16 => "16 Bit RAW",
+            Depth::Raw48Ir => "48 Bit RAW + IR",
+        }
+    }
+    pub fn is_raw(self) -> bool {
+        matches!(self, Depth::Raw48 | Depth::GrayRaw16 | Depth::Raw48Ir)
+    }
+    pub fn is_gray(self) -> bool {
+        matches!(self, Depth::Gray8 | Depth::Gray16 | Depth::GrayRaw16)
+    }
+    pub fn is_8bit(self) -> bool {
+        matches!(self, Depth::To24 | Depth::Gray8)
+    }
+    /// Non-raw equivalent of this depth (for rendered output formats).
+    pub fn non_raw(self) -> Self {
+        match self {
+            Depth::Raw48 | Depth::Raw48Ir => Depth::Bits48,
+            Depth::GrayRaw16 => Depth::Gray16,
+            other => other,
+        }
+    }
+    /// 8-bit rendered equivalent of this depth (for JPEG).
+    pub fn for_jpeg(self) -> Self {
+        if self.is_gray() {
+            Depth::Gray8
+        } else {
+            Depth::To24
+        }
+    }
+}
+
+/// Infrared dust removal mode (TC-09).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DustMode {
+    #[default]
+    Correct,
+    LightenOnly,
+    Mark,
+}
+
+impl DustMode {
+    pub const ALL: [DustMode; 3] = [DustMode::Correct, DustMode::LightenOnly, DustMode::Mark];
+    pub fn label(self) -> &'static str {
+        match self {
+            DustMode::Correct => "Correct",
+            DustMode::LightenOnly => "Lighten only",
+            DustMode::Mark => "Mark",
+        }
+    }
+}
+
+/// Software dust removal (without IR) defect polarity (`software-dust-removal.md` §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SoftDustPolarity {
+    Dark,
+    Bright,
+    #[default]
+    Both,
+}
+
+impl SoftDustPolarity {
+    pub const ALL: [SoftDustPolarity; 3] = [
+        SoftDustPolarity::Dark,
+        SoftDustPolarity::Bright,
+        SoftDustPolarity::Both,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            SoftDustPolarity::Dark => "Dark",
+            SoftDustPolarity::Bright => "Bright",
+            SoftDustPolarity::Both => "Both",
+        }
+    }
+}
+
+/// Software dust removal output mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SoftDustMode {
+    #[default]
+    Correct,
+    Mark,
+}
+
+impl SoftDustMode {
+    pub const ALL: [SoftDustMode; 2] = [SoftDustMode::Correct, SoftDustMode::Mark];
+    pub fn label(self) -> &'static str {
+        match self {
+            SoftDustMode::Correct => "Correct",
+            SoftDustMode::Mark => "Mark",
+        }
+    }
+}
+
+/// Scan mode (holder) menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Holder {
+    Reflective,
+    Film,
+    /// Film lying directly on the glass (sheet film): found as sheets, not strips.
+    Glass,
+}
+
+impl Holder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Holder::Reflective => "Reflective",
+            Holder::Film => "Transparency: Holder",
+            Holder::Glass => "Transparency: Glass",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileType {
+    Tiff,
+    Jpeg,
+    Png,
+    Psd,
+    Dng,
+    Jpeg2000,
+    Pdf,
+}
+
+impl FileType {
+    pub const ALL: [FileType; 7] = [
+        FileType::Tiff,
+        FileType::Jpeg,
+        FileType::Jpeg2000,
+        FileType::Png,
+        FileType::Psd,
+        FileType::Pdf,
+        FileType::Dng,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            FileType::Tiff => "TIFF",
+            FileType::Jpeg => "JPEG",
+            FileType::Png => "PNG",
+            FileType::Psd => "PSD",
+            FileType::Dng => "DNG",
+            FileType::Jpeg2000 => "JPEG 2000",
+            FileType::Pdf => "PDF",
+        }
+    }
+    pub fn ext(self) -> &'static str {
+        match self {
+            FileType::Tiff => "tif",
+            FileType::Jpeg => "jpg",
+            FileType::Png => "png",
+            FileType::Psd => "psd",
+            FileType::Dng => "dng",
+            FileType::Jpeg2000 => "jp2",
+            FileType::Pdf => "pdf",
+        }
+    }
+    /// Only TIFF and DNG support un-rendered linear HDR RAW output.
+    pub fn supports_raw(self) -> bool {
+        matches!(self, FileType::Tiff | FileType::Dng)
+    }
+}
+
+impl FrameSettings {
+    /// File types offered as the second format: any but the first, and with an HDR RAW
+    /// depth only those that can hold it.
+    pub fn second_choices(&self) -> Vec<FileType> {
+        FileType::ALL
+            .into_iter()
+            .filter(|&f| f != self.file_type && (!self.depth.is_raw() || f.supports_raw()))
+            .collect()
+    }
+
+    /// The second format, if on and still valid for the first format and depth.
+    pub fn second(&self) -> Option<FileType> {
+        self.second_file_type
+            .filter(|f| self.second_choices().contains(f))
+    }
+
+    /// "TIFF, JPEG" for the Job Manager.
+    pub fn file_types_label(&self) -> String {
+        match self.second() {
+            Some(s) => format!("{}, {}", self.file_type.label(), s.label()),
+            None => self.file_type.label().to_string(),
+        }
+    }
+}
+
+/// How a frame's film base was set (negative spec §5.4b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BaseSource {
+    /// Searched automatically around the frame; `sides` that agreed (0 = not found).
+    Auto { sides: u8 },
+    /// Searching automatically, not run yet.
+    #[default]
+    AutoPending,
+    /// Picked by the user with the Pick film base pipette.
+    Picked,
+}
+
+/// A frame's film base: the raw level of the bare film per channel (raw ÷ 65535), and
+/// where it was read (source-normalised), for Show (negative spec §5.4b).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilmBase {
+    pub source: BaseSource,
+    pub value: Option<[f64; 3]>,
+    pub at: Option<(f32, f32)>,
+    /// The clearest level inside the frame (§5.4), the density test's reference when
+    /// judging a picked square.
+    pub frame_clear: Option<[f64; 3]>,
+    /// How many readings (strips, or the picked square) the base was taken from.
+    pub readings: u32,
+    /// Every strip or square used, `[x0, y0, x1, y1]` source-normalised, for Show. Saved
+    /// with the frame, so a picked base can still be shown after a restart.
+    pub used: Vec<[f32; 4]>,
+}
+
+impl FilmBase {
+    /// True while the automatic search owns the value.
+    pub fn is_auto(&self) -> bool {
+        matches!(
+            self.source,
+            BaseSource::Auto { .. } | BaseSource::AutoPending
+        )
+    }
+
+    /// The Negative panel's source text.
+    pub fn source_label(&self) -> String {
+        match self.source {
+            BaseSource::Auto { sides: 0 } | BaseSource::AutoPending if self.value.is_none() => {
+                "Not found: using the frame".into()
+            }
+            BaseSource::Auto { sides } => format!(
+                "Auto ({} reading{}, {sides} side{})",
+                self.readings,
+                if self.readings == 1 { "" } else { "s" },
+                if sides == 1 { "" } else { "s" }
+            ),
+            BaseSource::AutoPending => "Auto".into(),
+            BaseSource::Picked if self.readings == 0 => "Picked (1 mm square)".into(),
+            BaseSource::Picked => format!(
+                "Picked ({} reading{})",
+                self.readings,
+                if self.readings == 1 { "" } else { "s" }
+            ),
+        }
+    }
+
+    /// Amber state: Auto found nothing, so the in-frame estimate is used.
+    pub fn not_found(&self) -> bool {
+        self.is_auto() && self.value.is_none()
+    }
+}
+
+/// Film-base and density levels found for a negative (inversion settings), per channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NegLevels {
+    pub white: [f64; 3],
+    pub black: [f64; 3],
+    pub neutralize: [f64; 3],
+}
+
+/// The tool panels a frame can have. A tool takes part in processing only while its panel
+/// is in that frame's stack **and** its enable checkbox is on; different frames have
+/// independent tools and settings (frames/prescan spec §2.5, §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tool {
+    Histogram,
+    ColorToGray,
+    Usm,
+    IrDust,
+    SoftDust,
+    Clone,
+    Shadows,
+    Grain,
+    MultiExposure,
+}
+
+impl Tool {
+    pub fn title(self) -> &'static str {
+        match self {
+            Tool::Histogram => "Input Histogram",
+            Tool::ColorToGray => "Color to Gray",
+            Tool::Usm => "Sharpening",
+            Tool::IrDust => "IR Dust and Scratch Removal",
+            Tool::SoftDust => "Software Dust Removal",
+            Tool::Clone => "Spot Retouch",
+            Tool::Shadows => "Shadow Recovery",
+            Tool::Grain => "Grain Reduction",
+            Tool::MultiExposure => "Exposure Merge",
+        }
+    }
+}
+
+/// Unsharp Mask presets: (name, Power %, Radius px). The values were chosen by the user
+/// (2026-11-22; USM spec §4).
+/// Threshold is 0 for every preset.
+pub const USM_PRESETS: &[(&str, f32, f32)] = &[
+    ("Very Light", 100.0, 0.9),
+    ("Light", 125.0, 1.1),
+    ("Normal", 175.0, 1.6),
+    ("Strong", 250.0, 2.2),
+    ("Very Strong", 325.0, 2.6),
+];
+
+/// The preset a new frame starts with ("Normal").
+pub const USM_DEFAULT_PRESET: usize = 2;
+
+/// The preset whose values the settings hold, or "Custom" (USM spec §4).
+pub fn usm_preset_name(power: f32, radius: f32, threshold: f32) -> &'static str {
+    USM_PRESETS
+        .iter()
+        .find(|(_, p, r)| {
+            threshold == 0.0 && (power - p).abs() < 0.05 && (radius - r).abs() < 0.005
+        })
+        .map_or("Custom", |(name, _, _)| *name)
+}
+
+/// Built-in darkroom filter presets for Colour-to-Grey `[R, Y, G, C, B, M]` (our own values).
+/// Each unit moves a pixel's grey by 3 % of its amount of that colour (colour spec §3).
+pub const C2G_PRESETS: &[(&str, [f32; 6])] = &[
+    ("Normal", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Red 25A", [20.0, 8.0, -5.0, -15.0, -20.0, 5.0]),
+    ("Orange 21", [15.0, 13.0, -2.0, -12.0, -17.0, 2.0]),
+    ("Yellow 8", [7.0, 15.0, 3.0, -7.0, -12.0, 0.0]),
+    ("Green 11", [-8.0, 7.0, 17.0, 5.0, -8.0, -7.0]),
+    ("Blue 47", [-17.0, -13.0, -3.0, 10.0, 20.0, 7.0]),
+];
+
+/// Region mask shape for IR Dust Removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MaskShapeKind {
+    #[default]
+    None,
+    Rect,
+    Ellipse,
+}
+
+impl MaskShapeKind {
+    pub const ALL: [MaskShapeKind; 3] = [
+        MaskShapeKind::None,
+        MaskShapeKind::Rect,
+        MaskShapeKind::Ellipse,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            MaskShapeKind::None => "Full frame",
+            MaskShapeKind::Rect => "Rectangle",
+            MaskShapeKind::Ellipse => "Ellipse",
+        }
+    }
+}
+
+/// Parametric region mask in frame-local normalised coordinates (`0..1`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RegionMask {
+    pub shape: MaskShapeKind,
+    pub rect: [f32; 4],
+    pub invert: bool,
+}
+
+impl Default for RegionMask {
+    fn default() -> Self {
+        Self {
+            shape: MaskShapeKind::None,
+            rect: [0.15, 0.15, 0.85, 0.85],
+            invert: false,
+        }
+    }
+}
+
+impl RegionMask {
+    pub fn to_imgproc(self) -> Option<(imgproc::color::MaskShape, [f32; 4], bool)> {
+        let shape = match self.shape {
+            MaskShapeKind::None => return None,
+            MaskShapeKind::Rect => imgproc::color::MaskShape::Rect,
+            MaskShapeKind::Ellipse => imgproc::color::MaskShape::Ellipse,
+        };
+        Some((shape, self.rect, self.invert))
+    }
+}
+
+/// Persisted manual spot-retouch / clone stamp in frame-local normalised coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CloneStroke {
+    pub src: [f32; 2],
+    pub dst: [f32; 2],
+    pub radius: f32,
+    pub feather: f32,
+    pub opacity: f32,
+}
+
+impl CloneStroke {
+    pub fn to_imgproc(self) -> imgproc::clone::CloneStamp {
+        imgproc::clone::CloneStamp {
+            src: self.src,
+            dst: self.dst,
+            radius: self.radius,
+            feather: self.feather,
+            opacity: self.opacity,
+        }
+    }
+}
+
+/// Persisted IPTC/EXIF/XMP metadata fields attached to exported files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MetadataFields {
+    pub title: String,
+    pub caption: String,
+    pub creator: String,
+    pub copyright: String,
+    pub keywords: String,
+    pub film_stock: String,
+    pub scanner_model: String,
+}
+
+impl Default for MetadataFields {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            caption: String::new(),
+            creator: String::new(),
+            copyright: String::new(),
+            keywords: String::new(),
+            film_stock: String::new(),
+            scanner_model: "Perfection V800/V850 / GT-X980".into(),
+        }
+    }
+}
+
+impl MetadataFields {
+    pub fn to_fileout(&self) -> fileout::meta::Metadata {
+        fileout::meta::Metadata {
+            title: self.title.clone(),
+            caption: self.caption.clone(),
+            creator: self.creator.clone(),
+            copyright: self.copyright.clone(),
+            keywords: self.keywords.clone(),
+            film_stock: self.film_stock.clone(),
+            scanner_model: self.scanner_model.clone(),
+        }
+    }
+}
+
+/// Everything that is set per frame (frames/prescan spec §3.1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameSettings {
+    pub image_type: ImageType,
+    /// Per-frame output file format, JPEG quality, and colour depth.
+    pub file_type: FileType,
+    /// A second file format to save the same processed image in (our addition; `None`:
+    /// off). The image is not scanned again and keeps the same bit depth, except that
+    /// JPEG is always 8-bit.
+    pub second_file_type: Option<FileType>,
+    pub jpeg_quality: u8,
+    pub depth: Depth,
+    /// Tool panels in this frame's stack, in the order they were opened. Tools that have
+    /// since been removed from the app are dropped when older presets are loaded.
+    #[serde(deserialize_with = "de_tools")]
+    pub tools: Vec<Tool>,
+    // negative panel; vendor / type / ISO are placeholders until film profiles exist
+    pub neg_vendor: String,
+    pub neg_type: String,
+    pub neg_iso: String,
+    pub neg_exposure: f32,
+    pub neg_tolerance: f32,
+    pub neg_ccr: bool,
+    pub neg_auto: bool,
+    pub neg_levels: Option<NegLevels>,
+    /// The film base from the bare film around the frame (negative spec §5.4b).
+    pub neg_base: FilmBase,
+    /// Slide film colour for Positive frames (colour adjust spec §3b).
+    pub slide_film: SlideFilm,
+    /// Its strength in percent (0..100).
+    pub slide_film_strength: f32,
+    // midtone curve shape for the Histogram midtone (N normal / L logarithmic);
+    // saturation (−100..100 centered at 0, A adaptive / C classic)
+    pub midtone_log: bool,
+    pub saturation: f32,
+    pub sat_protect: bool,
+    /// Picture Settings (our basic tone stage, `imgproc::basic`): exposure in EV
+    /// (−5..+5), the others −100..+100. They replace the older midtone / contrast /
+    /// saturation sliders in that panel; `saturation` is no longer offered.
+    pub basic_exposure: f32,
+    pub basic_contrast: f32,
+    pub basic_highlights: f32,
+    pub basic_shadows: f32,
+    pub basic_whites: f32,
+    pub basic_blacks: f32,
+    // histogram / automatics; levels per channel R, G, B on 0..255
+    pub histogram_on: bool,
+    pub auto: bool,
+    pub cast_removal_on: bool,
+    pub cast_removal: f32,
+    pub shadow: [f32; 3],
+    pub highlight: [f32; 3],
+    /// Separate per-channel Histogram midtone (−100..100, independent of Picture Settings midtone).
+    pub hist_midtone: [f32; 3],
+    /// Up to 4 neutral pipette points: `([r, g, b], target_y)` in pre-gradation `0..1` space
+    /// (they become the tone filter's anchors, tone spec §2.5).
+    pub neutral_points: Vec<([f32; 3], f32)>,
+    // colour-to-grey (B&W channel mixer + darkroom toning)
+    pub c2g_on: bool,
+    pub c2g_preset: String,
+    pub c2g_weights: [f32; 6],
+    pub c2g_tint_hue: f32,
+    pub c2g_tint_strength: f32,
+    /// The colour depth in use before B&W Mix switched the output to grey; restored when
+    /// B&W Mix is turned off (see [`FrameSettings::sync_gray_output`]).
+    pub c2g_prev_depth: Option<Depth>,
+    // sharpening
+    pub usm_on: bool,
+    pub usm_power: f32,
+    pub usm_radius: f32,
+    pub usm_threshold: f32,
+    // infrared dust removal
+    pub dust_on: bool,
+    pub dust_mode: DustMode,
+    pub dust_auto: bool,
+    pub dust_detection: u8,
+    pub dust_size: u8,
+    pub dust_mask: RegionMask,
+    // software dust removal (without IR; B&W silver film, positive slide film, prints)
+    pub soft_dust_on: bool,
+    pub soft_dust_mode: SoftDustMode,
+    pub soft_dust_polarity: SoftDustPolarity,
+    pub soft_dust_detection: u8,
+    pub soft_dust_size: u8,
+    pub soft_dust_extension: u8,
+    /// Ignore-brush stamps in frame-local normalised coords `([u, v], radius_frac)`.
+    pub soft_dust_ignore: Vec<([f32; 2], f32)>,
+    /// Ignore-brush radius in percent of the frame's short side (`1..=15`).
+    pub soft_dust_brush_radius: f32,
+    // manual spot-retouch / clone stamp
+    pub clone_on: bool,
+    pub clone_radius: f32,
+    pub clone_feather: f32,
+    pub clone_opacity: f32,
+    pub clone_strokes: Vec<CloneStroke>,
+    // others
+    pub shadows_on: bool,
+    pub shadows_strength: u8,
+    pub shadows_width: u8,
+    pub grain_on: bool,
+    pub grain_power: f32,
+    pub me_on: bool,
+}
+
+/// The tool names older presets and frame sets may hold, including tools since removed.
+#[derive(Deserialize)]
+enum StoredTool {
+    Histogram,
+    Gradation,
+    GlobalCc,
+    SelectiveCc,
+    ColorToGray,
+    Usm,
+    IrDust,
+    SoftDust,
+    Clone,
+    Shadows,
+    Grain,
+    MultiExposure,
+}
+
+/// Read a frame's tool stack, dropping the tools the app no longer has.
+fn de_tools<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Tool>, D::Error> {
+    let stored = Vec::<StoredTool>::deserialize(d)?;
+    Ok(stored
+        .into_iter()
+        .filter_map(|t| match t {
+            StoredTool::Histogram => Some(Tool::Histogram),
+            StoredTool::Gradation | StoredTool::GlobalCc | StoredTool::SelectiveCc => None,
+            StoredTool::ColorToGray => Some(Tool::ColorToGray),
+            StoredTool::Usm => Some(Tool::Usm),
+            StoredTool::IrDust => Some(Tool::IrDust),
+            StoredTool::SoftDust => Some(Tool::SoftDust),
+            StoredTool::Clone => Some(Tool::Clone),
+            StoredTool::Shadows => Some(Tool::Shadows),
+            StoredTool::Grain => Some(Tool::Grain),
+            StoredTool::MultiExposure => Some(Tool::MultiExposure),
+        })
+        .collect())
+}
+
+impl Default for FrameSettings {
+    fn default() -> Self {
+        Self {
+            image_type: ImageType::Negative,
+            file_type: FileType::Tiff,
+            second_file_type: None,
+            jpeg_quality: 95,
+            depth: Depth::Bits48,
+            tools: Vec::new(),
+            neg_vendor: "Other".into(),
+            neg_type: "Other".into(),
+            neg_iso: "<Standard>".into(),
+            neg_exposure: 0.0,
+            slide_film: SlideFilm::None,
+            slide_film_strength: 100.0,
+            neg_tolerance: 16.0,
+            neg_ccr: true,
+            neg_auto: true,
+            neg_levels: None,
+            neg_base: FilmBase::default(),
+            basic_exposure: 0.0,
+            basic_contrast: 0.0,
+            basic_highlights: 0.0,
+            basic_shadows: 0.0,
+            basic_whites: 0.0,
+            basic_blacks: 0.0,
+            midtone_log: false,
+            saturation: 0.0,
+            sat_protect: true,
+            histogram_on: true,
+            auto: false,
+            cast_removal_on: true,
+            cast_removal: 100.0,
+            shadow: [0.0; 3],
+            highlight: [255.0; 3],
+            hist_midtone: [0.0; 3],
+            neutral_points: Vec::new(),
+            c2g_on: true,
+            c2g_preset: "Normal".into(),
+            c2g_weights: [0.0; 6],
+            c2g_tint_hue: 35.0,
+            c2g_tint_strength: 0.0,
+            c2g_prev_depth: None,
+            usm_on: true,
+            usm_power: USM_PRESETS[USM_DEFAULT_PRESET].1,
+            usm_radius: USM_PRESETS[USM_DEFAULT_PRESET].2,
+            usm_threshold: 0.0,
+            dust_on: true,
+            dust_mode: DustMode::Correct,
+            dust_auto: true,
+            dust_detection: 12,
+            dust_size: 5,
+            dust_mask: RegionMask::default(),
+            soft_dust_on: true,
+            soft_dust_mode: SoftDustMode::Correct,
+            soft_dust_polarity: SoftDustPolarity::Both,
+            soft_dust_detection: 10,
+            soft_dust_size: 3,
+            soft_dust_extension: 2,
+            soft_dust_ignore: Vec::new(),
+            soft_dust_brush_radius: 4.0,
+            clone_on: true,
+            clone_radius: 1.5,
+            clone_feather: 50.0,
+            clone_opacity: 100.0,
+            clone_strokes: Vec::new(),
+            shadows_on: true,
+            shadows_strength: 50,
+            shadows_width: 25,
+            grain_on: true,
+            grain_power: 19.0,
+            me_on: true,
+        }
+    }
+}
+
+impl FrameSettings {
+    /// True when `t` is in this frame's stack and switched on.
+    pub fn active(&self, t: Tool) -> bool {
+        self.tools.contains(&t) && self.enabled(t)
+    }
+
+    pub fn enabled(&self, t: Tool) -> bool {
+        match t {
+            Tool::Histogram => self.histogram_on,
+            Tool::ColorToGray => self.c2g_on,
+            Tool::Usm => self.usm_on,
+            Tool::IrDust => self.dust_on,
+            Tool::SoftDust => self.soft_dust_on,
+            Tool::Clone => self.clone_on,
+            Tool::Shadows => self.shadows_on,
+            Tool::Grain => self.grain_on,
+            Tool::MultiExposure => self.me_on,
+        }
+    }
+
+    pub fn set_enabled(&mut self, t: Tool, on: bool) {
+        match t {
+            Tool::Histogram => self.histogram_on = on,
+            Tool::ColorToGray => self.c2g_on = on,
+            Tool::Usm => self.usm_on = on,
+            Tool::IrDust => self.dust_on = on,
+            Tool::SoftDust => self.soft_dust_on = on,
+            Tool::Clone => self.clone_on = on,
+            Tool::Shadows => self.shadows_on = on,
+            Tool::Grain => self.grain_on = on,
+            Tool::MultiExposure => self.me_on = on,
+        }
+    }
+
+    /// Put the tool into the stack (if needed) and switch it on.
+    pub fn open(&mut self, t: Tool) {
+        if !self.tools.contains(&t) {
+            self.tools.push(t);
+        }
+        self.set_enabled(t, true);
+    }
+
+    /// Take the tool out of the stack; it no longer takes part for this frame.
+    pub fn close(&mut self, t: Tool) {
+        self.tools.retain(|&x| x != t);
+    }
+
+    /// Reset one tool's values to their defaults (enable state and stack unchanged).
+    pub fn reset(&mut self, t: Tool) {
+        let d = FrameSettings::default();
+        match t {
+            Tool::Histogram => {
+                self.auto = d.auto;
+                self.cast_removal_on = d.cast_removal_on;
+                self.cast_removal = d.cast_removal;
+                self.shadow = d.shadow;
+                self.highlight = d.highlight;
+                self.hist_midtone = d.hist_midtone;
+                self.midtone_log = d.midtone_log;
+                self.neutral_points.clear();
+            }
+            Tool::ColorToGray => {
+                self.c2g_preset = d.c2g_preset;
+                self.c2g_weights = d.c2g_weights;
+                self.c2g_tint_hue = d.c2g_tint_hue;
+                self.c2g_tint_strength = d.c2g_tint_strength;
+            }
+            Tool::Usm => {
+                self.usm_power = d.usm_power;
+                self.usm_radius = d.usm_radius;
+                self.usm_threshold = d.usm_threshold;
+            }
+            Tool::IrDust => {
+                self.dust_mode = d.dust_mode;
+                self.dust_auto = d.dust_auto;
+                self.dust_detection = d.dust_detection;
+                self.dust_size = d.dust_size;
+                self.dust_mask = d.dust_mask;
+            }
+            Tool::SoftDust => {
+                self.soft_dust_mode = d.soft_dust_mode;
+                self.soft_dust_polarity = d.soft_dust_polarity;
+                self.soft_dust_detection = d.soft_dust_detection;
+                self.soft_dust_size = d.soft_dust_size;
+                self.soft_dust_extension = d.soft_dust_extension;
+                self.soft_dust_ignore.clear();
+                self.soft_dust_brush_radius = d.soft_dust_brush_radius;
+            }
+            Tool::Clone => {
+                self.clone_radius = d.clone_radius;
+                self.clone_feather = d.clone_feather;
+                self.clone_opacity = d.clone_opacity;
+                self.clone_strokes.clear();
+            }
+            Tool::Shadows => {
+                self.shadows_strength = d.shadows_strength;
+                self.shadows_width = d.shadows_width;
+            }
+            Tool::Grain => self.grain_power = d.grain_power,
+            Tool::MultiExposure => {}
+        }
+    }
+
+    /// Reset the Slide Film panel: no film, full strength.
+    pub fn reset_slide_film(&mut self) {
+        self.slide_film = SlideFilm::None;
+        self.slide_film_strength = 100.0;
+    }
+
+    /// Reset Negative panel settings to defaults (TC-10).
+    pub fn reset_negative(&mut self) {
+        let d = FrameSettings::default();
+        self.neg_vendor = d.neg_vendor;
+        self.neg_type = d.neg_type;
+        self.neg_iso = d.neg_iso;
+        self.neg_exposure = d.neg_exposure;
+        self.neg_tolerance = d.neg_tolerance;
+        self.neg_ccr = d.neg_ccr;
+        self.neg_auto = d.neg_auto;
+        self.neg_base = d.neg_base;
+    }
+
+    /// Reset the Picture Settings panel to defaults (TC-10).
+    pub fn reset_picture(&mut self) {
+        let d = FrameSettings::default();
+        self.basic_exposure = d.basic_exposure;
+        self.basic_contrast = d.basic_contrast;
+        self.basic_highlights = d.basic_highlights;
+        self.basic_shadows = d.basic_shadows;
+        self.basic_whites = d.basic_whites;
+        self.basic_blacks = d.basic_blacks;
+    }
+
+    /// Change this frame's output file type while keeping its colour depth compatible
+    ///:
+    /// - JPEG is always 8-bit rendered (never HDR RAW / 16-bit).
+    /// - PNG and PSD are rendered formats (never HDR RAW / RAW with infrared).
+    ///
+    /// Returns `true` if `depth` also changed.
+    pub fn set_file_type(&mut self, ft: FileType) -> bool {
+        self.file_type = ft;
+        if self.second_file_type == Some(ft) {
+            self.second_file_type = None;
+        }
+        let old = self.depth;
+        if ft == FileType::Jpeg {
+            self.depth = self.depth.for_jpeg();
+        } else if !ft.supports_raw() && self.depth.is_raw() {
+            self.depth = self.depth.non_raw();
+        }
+        self.depth != old
+    }
+
+    /// Change this frame's colour depth while keeping its file type compatible:
+    /// - RAW modes (including 48 Bit RAW + IR) require TIFF or DNG.
+    /// - 16-bit modes cannot write JPEG (switches to TIFF).
+    pub fn set_depth(&mut self, d: Depth) {
+        self.depth = d;
+        if d.is_raw() && self.second_file_type.is_some_and(|f| !f.supports_raw()) {
+            self.second_file_type = None;
+        }
+        let need_tiff = (d.is_raw() && !self.file_type.supports_raw())
+            || (!d.is_8bit() && self.file_type == FileType::Jpeg);
+        if need_tiff {
+            self.file_type = FileType::Tiff;
+        }
+    }
+
+    /// Keep the output grey while B&W Mix is in use (colour spec §3: the reference software's
+    /// colour-to-grey filter requires grey output). Returns `true` if the depth changed.
+    ///
+    /// - Turned on with a colour depth: remember it and switch to "16 Bit" grey ("16 → 8
+    ///   Bit" for JPEG, which is 8-bit only).
+    /// - Turned off after such a switch: put the remembered colour depth back, unless the
+    ///   user has changed the depth in the meantime.
+    /// - A colour depth chosen by hand while B&W Mix is on (e.g. for toning) is kept.
+    pub fn sync_gray_output(&mut self) -> bool {
+        let on = self.active(Tool::ColorToGray);
+        match (on, self.c2g_prev_depth) {
+            (true, None) if !self.depth.is_gray() => {
+                self.c2g_prev_depth = Some(self.depth);
+                let grey = if self.file_type == FileType::Jpeg {
+                    Depth::Gray8
+                } else {
+                    Depth::Gray16
+                };
+                self.set_depth(grey);
+                true
+            }
+            (false, Some(prev)) => {
+                self.c2g_prev_depth = None;
+                if self.depth.is_gray() {
+                    self.set_depth(prev);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A scan frame: rectangle (x0, y0, x1, y1) in 0..1 of the source, its filename, plus its settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Frame {
+    pub rect: [f32; 4],
+    /// Fine rotation in degrees, clockwise, in scanner orientation: the rectangle above
+    /// is the frame before it is turned about its centre (frames spec §1).
+    pub angle: f32,
+    /// Per-frame output file stem (e.g. `"Image 1"`, shown in Scan Dimensions).
+    pub name: String,
+    /// Whether this frame is included in the Job Manager / Batch Scan queue.
+    #[serde(default = "default_true")]
+    pub queued: bool,
+    pub settings: FrameSettings,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self::default_for_area()
+    }
+}
+
+impl Frame {
+    /// The default frame: the whole area less a 5 % margin per side (frames spec [V]).
+    pub fn default_for_area() -> Self {
+        Self {
+            rect: [0.05, 0.05, 0.95, 0.95],
+            angle: 0.0,
+            name: "Image 1".into(),
+            queued: true,
+            settings: FrameSettings::default(),
+        }
+    }
+
+    /// Pixel rectangle (x, y, w, h) in an image of size `w × h`.
+    pub fn pixels(&self, w: u32, h: u32) -> (u32, u32, u32, u32) {
+        let [x0, y0, x1, y1] = self.rect;
+        let px = |v: f32, n: u32| ((v.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
+        let (a, b) = (px(x0.min(x1), w), px(y0.min(y1), h));
+        let (c, d) = (px(x0.max(x1), w), px(y0.max(y1), h));
+        (a, b, (c - a).max(1), (d - b).max(1))
+    }
+
+    /// Pixel bounding box (x, y, w, h) of the turned frame in an image of size `w × h`:
+    /// the area to read before straightening (frames spec §4 step 2).
+    pub fn bbox_pixels(&self, w: u32, h: u32) -> (u32, u32, u32, u32) {
+        let (x, y, fw, fh) = self.pixels(w, h);
+        if self.angle == 0.0 {
+            return (x, y, fw, fh);
+        }
+        let (cx, cy) = (x as f32 + fw as f32 / 2.0, y as f32 + fh as f32 / 2.0);
+        let (s, c) = self.angle.to_radians().sin_cos();
+        let (hx, hy) = (fw as f32 / 2.0, fh as f32 / 2.0);
+        let ex = hx * c.abs() + hy * s.abs();
+        let ey = hx * s.abs() + hy * c.abs();
+        let x0 = (cx - ex).floor().max(0.0) as u32;
+        let y0 = (cy - ey).floor().max(0.0) as u32;
+        let x1 = ((cx + ex).ceil() as u32).min(w);
+        let y1 = ((cy + ey).ceil() as u32).min(h);
+        (x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))
+    }
+
+    /// Normalised `[x0, y0, x1, y1]` zoom-prescan area for this frame in source
+    /// coordinates (frames/prescan spec §2.4): the rotated bounding box expanded by 3 %
+    /// of its own width and height on each side, clamped to `[0, 1]`.
+    ///
+    /// Returns `None` if the frame already covers the maximum scan area (≥ 98 % on both
+    /// axes): a full-bed frame cannot be zoomed.
+    pub fn zoom_rect(&self, w: u32, h: u32) -> Option<[f32; 4]> {
+        let (bx, by, bw, bh) = self.bbox_pixels(w.max(1), h.max(1));
+        let x0 = bx as f32 / w.max(1) as f32;
+        let y0 = by as f32 / h.max(1) as f32;
+        let fw = bw as f32 / w.max(1) as f32;
+        let fh = bh as f32 / h.max(1) as f32;
+        if fw >= 0.98 && fh >= 0.98 {
+            return None;
+        }
+        let mx = fw * 0.03;
+        let my = fh * 0.03;
+        let zx0 = (x0 - mx).clamp(0.0, 1.0);
+        let zy0 = (y0 - my).clamp(0.0, 1.0);
+        let zx1 = (x0 + fw + mx).clamp(0.0, 1.0);
+        let zy1 = (y0 + fh + my).clamp(0.0, 1.0);
+        if zx1 - zx0 < 1e-4 || zy1 - zy0 < 1e-4 {
+            return None;
+        }
+        Some([zx0, zy0, zx1, zy1])
+    }
+}
+
+/// High-resolution cropped source for the currently zoomed region: either a scanner zoom
+/// prescan or a high-res crop from a loaded file (frames/prescan spec §2.4).
+#[derive(Clone)]
+pub struct ZoomSource {
+    /// Normalised `[x0, y0, x1, y1]` in scanner/source orientation.
+    pub rect: [f32; 4],
+    /// Resolution of `raw` in ppi.
+    pub dpi: u32,
+    /// Scale relative to the full scan resolution (for filter radii).
+    pub scale: f32,
+    pub raw: Arc<Image16>,
+    pub ir: Option<Arc<Image16>>,
+    pub long: Option<Arc<Image16>>,
+}
+
+/// Find Frames preferences (frames spec §3.6a).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FindPrefs {
+    pub sort: imgproc::frames::SortOrder,
+    /// Widen found frames by this percent of their size per side.
+    pub outset: f32,
+    /// Custom frame size in mm: (across the strip, along the strip).
+    pub custom_mm: (f32, f32),
+    /// Largest accepted difference, in percent, between a found frame's size across the
+    /// strip and the film format's (frames spec §3a step 5a).
+    pub aspect_tolerance: f32,
+}
+
+impl Default for FindPrefs {
+    fn default() -> Self {
+        Self {
+            sort: imgproc::frames::SortOrder::Tblr,
+            outset: 0.0,
+            custom_mm: (56.0, 56.0),
+            aspect_tolerance: imgproc::frames::DEFAULT_ASPECT_TOLERANCE * 100.0,
+        }
+    }
+}
+
+/// The image the document works on: a loaded raw file, or a prescan from the scanner.
+pub struct Source {
+    pub full: Arc<Image16>,
+    pub ir: Option<Arc<Image16>>,
+    pub long: Option<Arc<Image16>>,
+    /// Resolution of `full`.
+    pub dpi: u32,
+    /// The loaded file, if any.
+    pub path: Option<PathBuf>,
+    /// True when `full` is a scanner prescan; scans then go back to the scanner.
+    pub from_scanner: bool,
+    /// Preview copies (long side ≤ `PREVIEW_SIDE`) and their scale to `full`.
+    pub preview: Arc<Image16>,
+    pub preview_ir: Option<Arc<Image16>>,
+    pub preview_long: Option<Arc<Image16>>,
+    pub preview_scale: f32,
+}
+
+pub const PREVIEW_SIDE: u32 = 1400;
+
+impl Source {
+    pub fn new(
+        full: Image16,
+        ir: Option<Image16>,
+        long: Option<Image16>,
+        dpi: u32,
+        path: Option<PathBuf>,
+        from_scanner: bool,
+    ) -> Self {
+        let side = full.width().max(full.height());
+        let s = (PREVIEW_SIDE as f32 / side as f32).min(1.0);
+        let pw = ((full.width() as f32 * s).round() as u32).max(1);
+        let ph = ((full.height() as f32 * s).round() as u32).max(1);
+        let down = |i: &Image16| {
+            if s < 1.0 {
+                imgproc::geometry::scale(i, pw, ph, imgproc::geometry::Kernel::Triangle)
+            } else {
+                i.clone()
+            }
+        };
+        let preview = Arc::new(down(&full));
+        let preview_ir = ir.as_ref().map(|i| Arc::new(down(i)));
+        let preview_long = long.as_ref().map(|i| Arc::new(down(i)));
+        Self {
+            full: Arc::new(full),
+            ir: ir.map(Arc::new),
+            long: long.map(Arc::new),
+            dpi,
+            path,
+            from_scanner,
+            preview,
+            preview_ir,
+            preview_long,
+            preview_scale: s,
+        }
+    }
+
+    /// Build a high-resolution preview crop of normalised source `rect` from `full`
+    /// (for loaded files, so zooming in renders crisp detail instead of upscaling the
+    /// overview preview).
+    pub fn crop_zoom(&self, rect: [f32; 4]) -> ZoomSource {
+        let (fw, fh) = (self.full.width(), self.full.height());
+        let px = |v: f32, n: u32| ((v.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
+        let x0 = px(rect[0].min(rect[2]), fw);
+        let y0 = px(rect[1].min(rect[3]), fh);
+        let x1 = px(rect[0].max(rect[2]), fw).max((x0 + 1).min(fw));
+        let y1 = px(rect[1].max(rect[3]), fh).max((y0 + 1).min(fh));
+        let cw = (x1 - x0).max(1);
+        let ch = (y1 - y0).max(1);
+        let side = cw.max(ch);
+        let s = (PREVIEW_SIDE as f32 / side as f32).min(1.0);
+        let pw = ((cw as f32 * s).round() as u32).max(1);
+        let ph = ((ch as f32 * s).round() as u32).max(1);
+        let cut = |img: &Image16| {
+            let cropped = img.crop(x0, y0, cw, ch);
+            if s < 1.0 {
+                imgproc::geometry::scale(&cropped, pw, ph, imgproc::geometry::Kernel::Triangle)
+            } else {
+                cropped
+            }
+        };
+        let actual_rect = [
+            x0 as f32 / fw as f32,
+            y0 as f32 / fh as f32,
+            x1 as f32 / fw as f32,
+            y1 as f32 / fh as f32,
+        ];
+        ZoomSource {
+            rect: actual_rect,
+            dpi: ((self.dpi as f32) * s).round().max(1.0) as u32,
+            scale: s,
+            raw: Arc::new(cut(&self.full)),
+            ir: self.ir.as_deref().map(|i| Arc::new(cut(i))),
+            long: self.long.as_deref().map(|i| Arc::new(cut(i))),
+        }
+    }
+}
+
+/// Lossless TIFF compression preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TiffCompPref {
+    #[default]
+    None,
+    Lzw,
+    Deflate,
+}
+
+impl TiffCompPref {
+    pub const ALL: [TiffCompPref; 3] =
+        [TiffCompPref::None, TiffCompPref::Lzw, TiffCompPref::Deflate];
+    pub fn label(self) -> &'static str {
+        match self {
+            TiffCompPref::None => "Uncompressed",
+            TiffCompPref::Lzw => "LZW (Lossless)",
+            TiffCompPref::Deflate => "Deflate / ZIP (Lossless)",
+        }
+    }
+    pub fn to_fileout(self) -> fileout::TiffCompression {
+        match self {
+            TiffCompPref::None => fileout::TiffCompression::None,
+            TiffCompPref::Lzw => fileout::TiffCompression::Lzw,
+            TiffCompPref::Deflate => fileout::TiffCompression::Deflate,
+        }
+    }
+}
+
+/// DNG LinearRaw compression preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DngCompPref {
+    #[default]
+    LosslessJpeg,
+    Uncompressed,
+}
+
+impl DngCompPref {
+    pub const ALL: [DngCompPref; 2] = [DngCompPref::LosslessJpeg, DngCompPref::Uncompressed];
+    pub fn label(self) -> &'static str {
+        match self {
+            DngCompPref::LosslessJpeg => "Lossless JPEG",
+            DngCompPref::Uncompressed => "Uncompressed",
+        }
+    }
+    pub fn to_fileout(self) -> fileout::dng::DngCompression {
+        match self {
+            DngCompPref::LosslessJpeg => fileout::dng::DngCompression::LosslessJpeg,
+            DngCompPref::Uncompressed => fileout::dng::DngCompression::Uncompressed,
+        }
+    }
+}
+
+/// JPEG 2000 lossy method (file output spec §5a, `JPEG2000LossyOption`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Jp2Lossy {
+    #[default]
+    Quality,
+    Ratio,
+    Size,
+}
+
+impl Jp2Lossy {
+    pub const ALL: [Jp2Lossy; 3] = [Jp2Lossy::Quality, Jp2Lossy::Ratio, Jp2Lossy::Size];
+    pub fn label(self) -> &'static str {
+        match self {
+            Jp2Lossy::Quality => "By Quality",
+            Jp2Lossy::Ratio => "By Compression Ratio",
+            Jp2Lossy::Size => "By File Size",
+        }
+    }
+}
+
+/// JPEG 2000 settings, with ranges and defaults (file output spec §5a).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Jp2Prefs {
+    /// `JPEG2000IsLossless` (the spec gives no default; ours is lossless, for archiving).
+    pub lossless: bool,
+    pub lossy: Jp2Lossy,
+    /// 5–100, default 100.
+    pub quality: u8,
+    /// Compression 1:n, n in 1–1000, default 10.
+    pub ratio: u32,
+    /// Target size in KB, 50–100 000, default 3000.
+    pub size_kb: u32,
+}
+
+impl Default for Jp2Prefs {
+    fn default() -> Self {
+        use fileout::jp2::{QUALITY_DEFAULT, RATIO_DEFAULT, SIZE_KB_DEFAULT};
+        Self {
+            lossless: true,
+            lossy: Jp2Lossy::Quality,
+            quality: QUALITY_DEFAULT,
+            ratio: RATIO_DEFAULT,
+            size_kb: SIZE_KB_DEFAULT,
+        }
+    }
+}
+
+impl Jp2Prefs {
+    pub fn to_fileout(self) -> fileout::jp2::J2kMode {
+        use fileout::jp2::J2kMode;
+        if self.lossless {
+            return J2kMode::Lossless;
+        }
+        match self.lossy {
+            Jp2Lossy::Quality => J2kMode::Quality(self.quality),
+            Jp2Lossy::Ratio => J2kMode::Ratio(self.ratio),
+            Jp2Lossy::Size => J2kMode::SizeKb(self.size_kb),
+        }
+    }
+}
+
+/// Which corners of each frame display the frame number badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FrameNumberCorners {
+    /// Bottom-right and top-left (default).
+    #[default]
+    TopLeftBottomRight,
+    /// Top-right and bottom-left.
+    TopRightBottomLeft,
+    /// All four corners.
+    AllFour,
+}
+
+impl FrameNumberCorners {
+    pub const ALL: [FrameNumberCorners; 3] = [
+        FrameNumberCorners::TopLeftBottomRight,
+        FrameNumberCorners::TopRightBottomLeft,
+        FrameNumberCorners::AllFour,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            FrameNumberCorners::TopLeftBottomRight => "Top-Left & Bottom-Right",
+            FrameNumberCorners::TopRightBottomLeft => "Top-Right & Bottom-Left",
+            FrameNumberCorners::AllFour => "All 4 Corners",
+        }
+    }
+}
+
+/// Shared output settings (Scan Dimensions panel); per-frame file format, JPEG quality,
+/// and colour depth live on [`FrameSettings`] so each frame can export in its own format.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Output {
+    pub name: String,
+    pub folder: PathBuf,
+    /// Output resolution in ppi.
+    pub ppi: u32,
+    /// Output scale percentage (Expert Settings `Zoom %`, default 100.0).
+    pub zoom_pct: f32,
+    pub embed_profile: bool,
+    pub tiff_compression: TiffCompPref,
+    pub dng_compression: DngCompPref,
+    /// JPEG 2000 compression (Options ▸ File Output Compression).
+    pub jp2: Jp2Prefs,
+    /// IPTC / EXIF / XMP metadata embedded into exported files.
+    pub metadata: MetadataFields,
+    /// Save frames' second file format in a subfolder of the output folder.
+    pub second_in_subfolder: bool,
+    /// That subfolder's name; empty: the second format's name (e.g. "JPEG").
+    pub second_subfolder: String,
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Self {
+            name: "Image 1".into(),
+            folder: dirs_home().join("Pictures"),
+            ppi: 2400,
+            zoom_pct: 100.0,
+            embed_profile: true,
+            tiff_compression: TiffCompPref::default(),
+            dng_compression: DngCompPref::default(),
+            jp2: Jp2Prefs::default(),
+            metadata: MetadataFields::default(),
+            second_in_subfolder: true,
+            second_subfolder: String::new(),
+        }
+    }
+}
+
+impl Output {
+    /// Where a frame's second file goes: the subfolder (named after the format when no
+    /// name is set) inside `folder`, or `folder` itself.
+    pub fn second_folder(&self, folder: &std::path::Path, ft: FileType) -> PathBuf {
+        if !self.second_in_subfolder {
+            return folder.to_path_buf();
+        }
+        let name = self.second_subfolder.trim();
+        folder.join(if name.is_empty() { ft.label() } else { name })
+    }
+}
+
+fn dirs_home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Display orientation (Rot/Flip): quarter turns clockwise, then flips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Orientation {
+    pub turns: u8,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+impl Orientation {
+    /// Source (u, v) in 0..1 → display (u, v).
+    pub fn to_display(self, mut u: f32, mut v: f32) -> (f32, f32) {
+        for _ in 0..self.turns % 4 {
+            (u, v) = (1.0 - v, u);
+        }
+        if self.flip_h {
+            u = 1.0 - u;
+        }
+        if self.flip_v {
+            v = 1.0 - v;
+        }
+        (u, v)
+    }
+
+    /// Display (u, v) → source (u, v).
+    pub fn to_source(self, mut u: f32, mut v: f32) -> (f32, f32) {
+        if self.flip_v {
+            v = 1.0 - v;
+        }
+        if self.flip_h {
+            u = 1.0 - u;
+        }
+        for _ in 0..self.turns % 4 {
+            (u, v) = (v, 1.0 - u);
+        }
+        (u, v)
+    }
+
+    /// Display aspect: true when width and height swap.
+    pub fn swaps(self) -> bool {
+        self.turns % 2 == 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usm_preset_name_matches_values_or_custom() {
+        // USM spec §4a: a new frame starts on Normal
+        let d = FrameSettings::default();
+        assert_eq!(
+            usm_preset_name(d.usm_power, d.usm_radius, d.usm_threshold),
+            "Normal"
+        );
+        assert_eq!(usm_preset_name(325.0, 2.6, 0.0), "Very Strong");
+        assert_eq!(usm_preset_name(175.0, 1.7, 0.0), "Custom");
+        assert_eq!(usm_preset_name(175.0, 1.6, 5.0), "Custom");
+    }
+
+    #[test]
+    fn bw_mix_switches_to_grey_and_back() {
+        let mut s = FrameSettings {
+            depth: Depth::Bits48,
+            ..Default::default()
+        };
+        s.open(Tool::ColorToGray);
+        assert!(s.sync_gray_output());
+        assert_eq!(s.depth, Depth::Gray16);
+        assert!(!s.sync_gray_output(), "stable while on");
+        s.close(Tool::ColorToGray);
+        assert!(s.sync_gray_output());
+        assert_eq!(s.depth, Depth::Bits48);
+        assert_eq!(s.c2g_prev_depth, None);
+    }
+
+    #[test]
+    fn bw_mix_keeps_jpeg_and_a_hand_picked_colour_depth() {
+        let mut s = FrameSettings::default();
+        assert!(s.set_file_type(FileType::Jpeg));
+        s.open(Tool::ColorToGray);
+        s.sync_gray_output();
+        assert_eq!((s.depth, s.file_type), (Depth::Gray8, FileType::Jpeg));
+        // the user picks colour again for toning: kept while B&W Mix stays on
+        s.set_depth(Depth::To24);
+        assert!(!s.sync_gray_output());
+        assert_eq!(s.depth, Depth::To24);
+        // turning it off leaves the hand-picked colour depth alone
+        s.set_enabled(Tool::ColorToGray, false);
+        assert!(!s.sync_gray_output());
+        assert_eq!(s.depth, Depth::To24);
+    }
+
+    #[test]
+    fn orientation_round_trips() {
+        for turns in 0..4 {
+            for fh in [false, true] {
+                for fv in [false, true] {
+                    let o = Orientation {
+                        turns,
+                        flip_h: fh,
+                        flip_v: fv,
+                    };
+                    let (u, v) = o.to_display(0.2, 0.7);
+                    let (a, b) = o.to_source(u, v);
+                    assert!((a - 0.2).abs() < 1e-6 && (b - 0.7).abs() < 1e-6, "{o:?}");
+                }
+            }
+        }
+        // one clockwise turn: the top-left corner goes to the top-right
+        let o = Orientation {
+            turns: 1,
+            ..Default::default()
+        };
+        assert_eq!(o.to_display(0.0, 0.0), (1.0, 0.0));
+    }
+
+    #[test]
+    fn rotated_bbox_grows() {
+        let mut f = Frame::default_for_area();
+        f.rect = [0.4, 0.4, 0.6, 0.6];
+        assert_eq!(f.bbox_pixels(1000, 1000), (400, 400, 200, 200));
+        f.angle = 45.0;
+        let (x, y, w, h) = f.bbox_pixels(1000, 1000);
+        assert!((w as f32 - 283.0).abs() <= 2.0 && (h as f32 - 283.0).abs() <= 2.0);
+        assert!(x < 400 && y < 400);
+    }
+
+    #[test]
+    fn default_frame_has_five_percent_margin() {
+        let f = Frame::default_for_area();
+        assert_eq!(f.pixels(1000, 2000), (50, 100, 900, 1800));
+    }
+
+    #[test]
+    fn zoom_rect_adds_three_percent_margin_clamps_and_refuses_max_frame() {
+        // Interior frame: +3 % of its own width/height per side (frames/prescan spec §2.4).
+        let mut f = Frame::default_for_area();
+        f.rect = [0.2, 0.3, 0.6, 0.7]; // 0.4 × 0.4
+        let z = f.zoom_rect(1000, 1000).expect("interior frame zooms");
+        assert!((z[0] - (0.2 - 0.012)).abs() < 2e-3, "{z:?}");
+        assert!((z[1] - (0.3 - 0.012)).abs() < 2e-3, "{z:?}");
+        assert!((z[2] - (0.6 + 0.012)).abs() < 2e-3, "{z:?}");
+        assert!((z[3] - (0.7 + 0.012)).abs() < 2e-3, "{z:?}");
+
+        // Edge frame: strictly clamped to [0, 1].
+        f.rect = [0.0, 0.0, 0.3, 0.3];
+        let z = f.zoom_rect(1000, 1000).expect("edge frame zooms");
+        assert!(z[0] >= 0.0 && z[1] >= 0.0 && z[2] <= 1.0 && z[3] <= 1.0);
+
+        // Full-bed frame: refused (frames/prescan spec §2.4).
+        f.rect = [0.0, 0.0, 1.0, 1.0];
+        assert!(f.zoom_rect(1000, 1000).is_none());
+    }
+
+    #[test]
+    fn frame_depth_and_file_type_stay_compatible() {
+        let mut s = FrameSettings {
+            file_type: FileType::Dng,
+            depth: Depth::Raw48,
+            ..Default::default()
+        };
+        // Switching from RAW DNG to JPEG switches depth to 8-bit rendered (not RAW).
+        assert!(s.set_file_type(FileType::Jpeg));
+        assert_eq!(s.depth, Depth::To24);
+        assert!(!s.depth.is_raw());
+
+        // Switching to PNG/PSD from RAW switches to 48-bit rendered.
+        s.set_depth(Depth::Raw48);
+        assert_eq!(s.file_type, FileType::Tiff);
+        assert!(s.set_file_type(FileType::Png));
+        assert_eq!(s.depth, Depth::Bits48);
+
+        // Selecting 48 Bit RAW + IR keeps DNG (since IR writes a sibling `_ir.tif`).
+        s.set_file_type(FileType::Dng);
+        s.set_depth(Depth::Raw48Ir);
+        assert_eq!(s.file_type, FileType::Dng);
+
+        // Grayscale RAW -> JPEG becomes 8-bit grayscale.
+        s.set_depth(Depth::GrayRaw16);
+        assert!(s.set_file_type(FileType::Jpeg));
+        assert_eq!(s.depth, Depth::Gray8);
+    }
+}

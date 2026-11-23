@@ -1,0 +1,752 @@
+//! The Loupe tool and the preview status bar (ui spec §4.2a and §5a).
+//!
+//! The Densitometer panel is gone. Its readings (R, G, B and K before → after), the loupe
+//! and the Radius live in the Loupe, a window docked at the lower left of the preview. The
+//! cursor position, the Unit and the Show black / white point buttons live in a status bar
+//! under the preview. Sharpening and the dust tools reuse the
+//! Loupe: while one of their panels is expanded, the Loupe is switched on, enlarged and
+//! magnified at the Preferences ▸ Loupe zoom.
+
+use super::panels::{
+    CHANNEL_COLOURS, UNITS, icon_small, icon_toggle, icon_toggle_sense, radius_label,
+};
+use super::*;
+
+/// The Loupe's view: the measuring size, and the enlarged size for detail tools.
+/// About as tall as the readings column beside it (four rows, swatches, Radius).
+const LOUPE_SMALL: f32 = 144.0;
+const LOUPE_LARGE: f32 = 260.0;
+/// Magnified pixels across the measuring view (odd, so one sits in the centre).
+const LOUPE_CELLS: i64 = 11;
+/// One readings row: colour, channel letter, and (before, after) text if measured.
+type ReadingRow<'a> = (Color32, &'a str, Option<(String, String)>);
+/// Width of the readings column beside the view, and the gap between them.
+const READINGS_W: f32 = 112.0;
+const GAP: f32 = 8.0;
+
+/// Tools whose expanded panel switches the Loupe on and enlarges it (ui spec §5a).
+pub(super) fn enlarges_loupe(t: Tool) -> bool {
+    matches!(t, Tool::Usm | Tool::IrDust | Tool::SoftDust)
+}
+
+impl App {
+    /// The status bar under the preview: X, Y and Unit at the left; the Show black / white
+    /// point buttons at the right.
+    pub(super) fn preview_status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            // cursor position, X first
+            let pos = match (self.densito, &self.source) {
+                (Some((_, _, (u, v))), Some(src)) => {
+                    let (w, h) = (src.full.width() as f32, src.full.height() as f32);
+                    let dpi = src.dpi as f32;
+                    let conv = |px: f32| match self.densito_unit {
+                        0 => format!("{:.2}", px / dpi),
+                        1 => format!("{:.1}", px / dpi * 25.4),
+                        2 => format!("{:.2}", px / dpi * 2.54),
+                        _ => format!("{:.0}", px * self.output.ppi as f32 / dpi),
+                    };
+                    Some((conv(u * w), conv(v * h)))
+                }
+                _ => None,
+            };
+            let (x, y) = pos.unwrap_or_else(|| ("–".into(), "–".into()));
+            ui.label("X");
+            ui.add_sized(
+                [56.0, 16.0],
+                egui::Label::new(egui::RichText::new(x).monospace()),
+            );
+            ui.label("Y");
+            ui.add_sized(
+                [56.0, 16.0],
+                egui::Label::new(egui::RichText::new(y).monospace()),
+            );
+            egui::ComboBox::from_id_salt("d_unit")
+                .selected_text(UNITS[self.densito_unit])
+                .width(56.0)
+                .show_ui(ui, |ui| {
+                    for (i, u) in UNITS.iter().enumerate() {
+                        ui.selectable_value(&mut self.densito_unit, i, *u);
+                    }
+                })
+                .response
+                .on_hover_text("Unit of the position");
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can = self.processed.is_some();
+                // film base (negative spec §5.4b): Auto, Pick, Show, right to left
+                let base_ok = can && self.film_base_applies();
+                let nb = self.settings().neg_base.clone();
+                let r = ui
+                    .add_enabled_ui(base_ok, |ui| {
+                        icon_toggle(
+                            ui,
+                            Icon::FilmBaseAuto,
+                            false,
+                            "Film base: search the bare film around the frame again (Auto)",
+                        )
+                    })
+                    .inner;
+                if r.clicked() {
+                    self.settings_mut().neg_base = crate::state::FilmBase::default();
+                    self.refresh_negative_levels();
+                    self.status = format!("Film base: {}.", self.settings().neg_base.source_label());
+                }
+                let picking = self.pipette == super::Pipette::FilmBase;
+                let r = ui
+                    .add_enabled_ui(base_ok, |ui| {
+                        icon_toggle(
+                            ui,
+                            Icon::PickFilmBase,
+                            picking,
+                            "Pick the film base: click bare film (between frames or at the film's edge)",
+                        )
+                    })
+                    .inner;
+                if r.clicked() {
+                    if picking {
+                        self.pipette = super::Pipette::None;
+                    } else {
+                        self.cancel_interactive_modes();
+                        self.pipette = super::Pipette::FilmBase;
+                        self.loupe_on = true;
+                        self.status =
+                            "Click bare film to pick the film base (Esc or right-click cancels)."
+                                .into();
+                    }
+                }
+                let r = ui
+                    .add_enabled_ui(base_ok && !nb.used.is_empty(), |ui| {
+                        icon_toggle_sense(
+                            ui,
+                            Icon::ShowFilmBase,
+                            self.base_mark,
+                            "Click and hold to show where the film base was read",
+                            Sense::drag(),
+                        )
+                    })
+                    .inner;
+                self.base_mark = r.is_pointer_button_down_on() || r.dragged();
+                ui.separator();
+                // laid out right to left: Show white, Show black
+                let mut held = None;
+                for (icon, lightest, tip) in [
+                    (
+                        Icon::ShowWhitePoint,
+                        true,
+                        "Click and hold to show white point",
+                    ),
+                    (
+                        Icon::ShowBlackPoint,
+                        false,
+                        "Click and hold to show black point",
+                    ),
+                ] {
+                    let on = self.extreme_mark.is_some_and(|(l, _)| l == lightest);
+                    // a drag sense stays down for as long as the button is held; a click
+                    // sense let go after egui's 0.8 s click window and the mark vanished
+                    let r = ui
+                        .add_enabled_ui(can, |ui| {
+                            icon_toggle_sense(ui, icon, on, tip, Sense::drag())
+                        })
+                        .inner;
+                    if r.is_pointer_button_down_on() || r.dragged() {
+                        held = Some(lightest);
+                    }
+                }
+                // the mark shows only while a Show button is held (ui spec §4.2a)
+                match held {
+                    Some(l) if self.extreme_mark.map(|(m, _)| m) != Some(l) => {
+                        self.extreme_mark = self.extreme_point(l).map(|p| (l, p));
+                        // centre the Loupe (and its readings) on the marked point; it
+                        // stays there until the pointer next moves over the preview
+                        if let Some((_, p)) = self.extreme_mark {
+                            self.sample_densitometer(p);
+                        }
+                    }
+                    Some(_) => {}
+                    None => self.extreme_mark = None,
+                }
+            });
+        });
+    }
+
+    /// The darkest (`lightest == false`) or lightest point of the active frame in the
+    /// processed preview, display-normalised. Luminance is Rec. 601 luma, averaged over the
+    /// Loupe's Radius so a single noisy pixel does not win; ties go to the first point in
+    /// reading order (ui spec §4.2a, our choice).
+    pub(super) fn extreme_point(&self, lightest: bool) -> Option<Pos2> {
+        let proc = self.processed.as_ref()?;
+        let (w, h) = (proc.width() as usize, proc.height() as usize);
+        let tex = self.display_rect_of(self.texture_area);
+        let frame = self.display_rect_of(self.frames[self.active].rect);
+        let area = frame.intersect(tex);
+        if w == 0 || h == 0 || !area.is_positive() {
+            return None;
+        }
+        let to_px = |p: Pos2| {
+            (
+                (((p.x - tex.min.x) / tex.width()) * w as f32).clamp(0.0, w as f32) as usize,
+                (((p.y - tex.min.y) / tex.height()) * h as f32).clamp(0.0, h as f32) as usize,
+            )
+        };
+        let (x0, y0) = to_px(area.min);
+        let (x1, y1) = to_px(area.max);
+        let p = extreme_in(
+            proc,
+            (x0, y0, x1, y1),
+            self.densito_radius as usize,
+            lightest,
+        )?;
+        Some(Pos2::new(
+            tex.min.x + (p.0 as f32 + 0.5) / w as f32 * tex.width(),
+            tex.min.y + (p.1 as f32 + 0.5) / h as f32 * tex.height(),
+        ))
+    }
+
+    /// Called from an expanded Sharpening or dust panel: switch the Loupe on (if the user
+    /// had it off) and enlarge it this frame.
+    pub(super) fn want_large_loupe(&mut self) {
+        self.loupe_on = true;
+        self.loupe_large = true;
+    }
+
+    /// The Loupe, embedded in the lower-left corner of `preview` (the preview area above
+    /// the status bar, right of the tool strip): flush against both, in the panel colours,
+    /// with a fixed size, so it neither floats nor stretches across the window.
+    pub(super) fn loupe_window(&mut self, ui: &egui::Ui, preview: Rect) {
+        if !self.loupe_on {
+            self.loupe_expanded = false;
+            return;
+        }
+        // the film-base view while Pick film base is active (negative spec §5.4b)
+        let base_view = self.pipette == super::Pipette::FilmBase;
+        if base_view {
+            self.loupe_large = false;
+            self.loupe_expanded = false;
+        }
+        // enlarged by an expanded Sharpening or dust panel, or by the Expand button
+        let tools = self.loupe_large;
+        self.loupe_large |= self.loupe_expanded;
+        let large = self.loupe_large;
+        let view = if large { LOUPE_LARGE } else { LOUPE_SMALL };
+        let width = view + GAP + READINGS_W;
+        let fill = ui.visuals().panel_fill;
+        let edge = ui.visuals().widgets.noninteractive.bg_stroke;
+        let shown = egui::Area::new(ui.make_persistent_id("loupe_dock"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(preview.left_bottom())
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(fill)
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.horizontal(|ui| {
+                            ui.strong("Loupe");
+                            if large {
+                                ui.weak(format!("{:.0}×", self.loupe_zoom));
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let close_tip = if tools {
+                                        "Collapse Sharpening and the dust tools and close the Loupe"
+                                    } else {
+                                        "Close the Loupe"
+                                    };
+                                    if icon_small(ui, Icon::Cancel, close_tip).clicked() {
+                                        self.loupe_on = false;
+                                        self.loupe_expanded = false;
+                                        if tools {
+                                            self.collapse_detail_tools = true;
+                                        }
+                                    }
+                                    if large {
+                                        // back to the measuring Loupe: collapse the tools
+                                        // that enlarged it, keep the Loupe on
+                                        let back_tip = if tools {
+                                            "Collapse Sharpening and the dust tools and go back to the measuring Loupe"
+                                        } else {
+                                            "Go back to the measuring Loupe"
+                                        };
+                                        if icon_small(ui, Icon::Densitometer, back_tip).clicked() {
+                                            self.loupe_expanded = false;
+                                            if tools {
+                                                self.collapse_detail_tools = true;
+                                            }
+                                        }
+                                    } else if icon_small(ui, Icon::Expand, "Enlarge the Loupe")
+                                        .clicked()
+                                    {
+                                        self.loupe_expanded = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(2.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = GAP;
+                            if base_view {
+                                self.loupe_view_base(ui, view);
+                            } else if large {
+                                self.loupe_view_large(ui, view);
+                            } else {
+                                self.loupe_view_cells(ui, view);
+                            }
+                            ui.vertical(|ui| {
+                                ui.set_width(READINGS_W);
+                                if base_view {
+                                    self.loupe_base_readings(ui);
+                                } else {
+                                    self.loupe_readings(ui);
+                                }
+                            });
+                        });
+                    });
+            });
+        // separator lines on the two sides that face the preview
+        let r = shown.response.rect;
+        let p = ui.ctx().layer_painter(shown.response.layer_id);
+        p.line_segment([r.left_top(), r.right_top()], edge);
+        p.line_segment([r.right_top(), r.right_bottom()], edge);
+    }
+
+    /// R, G, B and K before → after, the swatches and Radius.
+    fn loupe_readings(&mut self, ui: &mut egui::Ui) {
+        let reading = self.densito;
+        // one monospace line per row, every value four characters wide, so the columns
+        // line up exactly ("R  255 →  250", "K   12% →  14%")
+        let k = |p: [u16; 3]| {
+            100.0 - (f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])) / 3.0 / 655.35
+        };
+        let rows: [ReadingRow; 4] = [
+            (
+                CHANNEL_COLOURS[1],
+                "R",
+                reading.map(|(b, a, _)| (format!("{:>4}", b[0] >> 8), format!("{:>4}", a[0] >> 8))),
+            ),
+            (
+                CHANNEL_COLOURS[2],
+                "G",
+                reading.map(|(b, a, _)| (format!("{:>4}", b[1] >> 8), format!("{:>4}", a[1] >> 8))),
+            ),
+            (
+                CHANNEL_COLOURS[3],
+                "B",
+                reading.map(|(b, a, _)| (format!("{:>4}", b[2] >> 8), format!("{:>4}", a[2] >> 8))),
+            ),
+            (
+                ui.visuals().text_color(),
+                "K",
+                reading.map(|(b, a, _)| (format!("{:>3.0}%", k(b)), format!("{:>3.0}%", k(a)))),
+            ),
+        ];
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for (col, name, vals) in rows {
+            let (before, after) = vals.unwrap_or_else(|| ("   –".into(), "   –".into()));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(egui::RichText::new(name).monospace().color(col));
+                ui.label(egui::RichText::new(format!(" {before} \u{2192} {after}")).monospace());
+            });
+        }
+        ui.add_space(6.0);
+        // before / after swatches
+        let (r, _) = ui.allocate_exact_size(Vec2::new(READINGS_W, 12.0), Sense::hover());
+        match reading {
+            Some((b, a, _)) => {
+                let c = |p: [u16; 3]| {
+                    Color32::from_rgb((p[0] >> 8) as u8, (p[1] >> 8) as u8, (p[2] >> 8) as u8)
+                };
+                let (l, rr) = r.split_left_right_at_fraction(0.5);
+                ui.painter().rect_filled(l, CornerRadius::ZERO, c(b));
+                ui.painter().rect_filled(rr, CornerRadius::ZERO, c(a));
+            }
+            None => {
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, Color32::from_gray(70)),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+        // the enlarged Loupe (Sharpening, dust) is for looking, not measuring
+        if self.loupe_large {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Radius");
+            egui::ComboBox::from_id_salt("d_radius")
+                .selected_text(radius_label(self.densito_radius))
+                .width(READINGS_W - 48.0)
+                .show_ui(ui, |ui| {
+                    for r in 0..=2 {
+                        ui.selectable_value(&mut self.densito_radius, r, radius_label(r));
+                    }
+                });
+        });
+    }
+    /// The film-base view (negative spec §5.4b): the raw, uninverted prescan around the
+    /// pointer, one cell per prescan pixel, lifted with a 2.2 gamma so dense film is
+    /// visible, with the 1 mm sampling square outlined.
+    fn loupe_view_base(&self, ui: &mut egui::Ui, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, Color32::from_gray(30));
+        let (Some(src), Some((_, _, (u, v)))) = (&self.source, self.densito) else {
+            return;
+        };
+        let img = &src.preview;
+        // enough prescan pixels across for the whole 2 mm search circle, plus a margin
+        let px_per_mm = f64::from(src.dpi) * f64::from(src.preview_scale) / 25.4;
+        let reach = (imgproc::negative::base::PICK_RADIUS_MM * px_per_mm).ceil() as i64;
+        let cells = (2 * reach + 7).max(19) | 1;
+        // everything stays inside the view
+        let painter = ui.painter_at(rect);
+        let (pw, ph) = (i64::from(img.width()), i64::from(img.height()));
+        let (dw, dh) = if self.orientation.swaps() {
+            (ph, pw)
+        } else {
+            (pw, ph)
+        };
+        let (du, dv) = self.orientation.to_display(u, v);
+        let cell = size / cells as f32;
+        let ch = usize::from(img.channels());
+        let lift = |x: u16| ((f32::from(x) / 65535.0).powf(1.0 / 2.2) * 255.0) as u8;
+        for j in 0..cells {
+            for i in 0..cells {
+                let (cu, cv) = (
+                    du + (i - cells / 2) as f32 / dw as f32,
+                    dv + (j - cells / 2) as f32 / dh as f32,
+                );
+                if !(0.0..1.0).contains(&cu) || !(0.0..1.0).contains(&cv) {
+                    continue;
+                }
+                let (su, sv) = self.orientation.to_source(cu, cv);
+                let (x, y) = ((su * pw as f32) as i64, (sv * ph as f32) as i64);
+                if !(0..pw).contains(&x) || !(0..ph).contains(&y) {
+                    continue;
+                }
+                let p = &img.row(y as u32)[x as usize * ch..x as usize * ch + ch];
+                let g = |c: usize| lift(p[c.min(ch - 1)]);
+                let edge = |k: i64| (k as f32 * cell).round();
+                let r = Rect::from_min_max(
+                    rect.min + Vec2::new(edge(i), edge(j)),
+                    rect.min + Vec2::new(edge(i + 1), edge(j + 1)),
+                );
+                painter.rect_filled(r, CornerRadius::ZERO, Color32::from_rgb(g(0), g(1), g(2)));
+            }
+        }
+        // the 2 mm search circle and the 1 mm square (used when no strip qualifies)
+        let radius = (imgproc::negative::base::PICK_RADIUS_MM * px_per_mm) as f32 * cell;
+        for (w, col) in [(3.0, Color32::BLACK), (1.4, crate::icons::FILM_BASE_TONE)] {
+            painter.circle_stroke(rect.center(), radius, Stroke::new(w, col));
+        }
+        let square =
+            imgproc::negative::base::px(imgproc::negative::base::PICK_MM, px_per_mm) as f32;
+        let sq = Rect::from_center_size(rect.center(), Vec2::splat(square * cell));
+        painter.rect_stroke(
+            sq,
+            CornerRadius::ZERO,
+            Stroke::new(2.5, Color32::BLACK),
+            StrokeKind::Outside,
+        );
+        painter.rect_stroke(
+            sq,
+            CornerRadius::ZERO,
+            Stroke::new(1.2, crate::icons::FILM_BASE_TONE),
+            StrokeKind::Outside,
+        );
+    }
+
+    /// The film-base readings: the picked base's raw R, G, B in percent of full scale, how
+    /// many strips it comes from (or the square's flatness), a swatch and the verdict
+    /// (negative spec §5.4b).
+    fn loupe_base_readings(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Film base");
+        let pick = self
+            .densito
+            .and_then(|(_, _, (u, v))| self.film_base_pick(u, v));
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for (c, name) in [(1, "R"), (2, "G"), (3, "B")] {
+            let val = pick
+                .as_ref()
+                .map(|p| format!("{:>5.1} %", p.base[c - 1] * 100.0))
+                .unwrap_or_else(|| "    –".into());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(
+                    egui::RichText::new(name)
+                        .monospace()
+                        .color(CHANNEL_COLOURS[c]),
+                );
+                ui.label(egui::RichText::new(format!(" {val}")).monospace());
+            });
+        }
+        let detail = match &pick {
+            Some(p) if p.strips > 0 => format!("{} readings", p.strips),
+            Some(p) => format!(
+                "Square, flatness {:.1} %",
+                p.spread.iter().copied().fold(0.0, f64::max) * 100.0
+            ),
+            None => "–".into(),
+        };
+        ui.add(egui::Label::new(egui::RichText::new(detail).weak()).truncate());
+        ui.add_space(4.0);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(READINGS_W, 12.0), Sense::hover());
+        match &pick {
+            Some(p) => {
+                let g = |x: f64| (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+                ui.painter().rect_filled(
+                    r,
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(g(p.base[0]), g(p.base[1]), g(p.base[2])),
+                );
+                // bare film found by the strips; otherwise the square's own verdict
+                let verdict = if p.strips > 0 {
+                    imgproc::negative::base::Verdict::BareFilm
+                } else {
+                    p.square
+                };
+                let col = if verdict == imgproc::negative::base::Verdict::BareFilm {
+                    Color32::from_rgb(110, 200, 120)
+                } else {
+                    Color32::from_rgb(240, 170, 60)
+                };
+                ui.add_space(2.0);
+                // one line, detail on hover, so the Loupe keeps its size as the verdict
+                // changes
+                ui.add(
+                    egui::Label::new(egui::RichText::new(verdict.label()).color(col)).truncate(),
+                )
+                .on_hover_text(verdict.detail());
+            }
+            None => {
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, Color32::from_gray(70)),
+                    StrokeKind::Inside,
+                );
+                ui.add_space(2.0);
+                ui.label(" ");
+            }
+        }
+    }
+
+    /// The measuring view: the processed preview's pixels around the measured point, one
+    /// cell per pixel, with the Radius square outlined.
+    fn loupe_view_cells(&self, ui: &mut egui::Ui, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, Color32::from_gray(30));
+        let Some(proc) = &self.processed else { return };
+        if self.densito.is_none() {
+            return;
+        }
+        let (w, h) = (i64::from(proc.width()), i64::from(proc.height()));
+        // display-normalised `densito_at` through `texture_area`, so zooming keeps the
+        // exact pixels under the cursor
+        let tex = self.display_rect_of(self.texture_area);
+        let pu = ((self.densito_at.x - tex.min.x) / tex.width().max(1e-6)).clamp(0.0, 0.9999);
+        let pv = ((self.densito_at.y - tex.min.y) / tex.height().max(1e-6)).clamp(0.0, 0.9999);
+        let (cx, cy) = ((pu * w as f32) as i64, (pv * h as f32) as i64);
+        let cell = size / LOUPE_CELLS as f32;
+        let ch = proc.channels() as usize;
+        for j in 0..LOUPE_CELLS {
+            for i in 0..LOUPE_CELLS {
+                let (x, y) = (cx + i - LOUPE_CELLS / 2, cy + j - LOUPE_CELLS / 2);
+                if !(0..w).contains(&x) || !(0..h).contains(&y) {
+                    continue;
+                }
+                let p = &proc.row(y as u32)[x as usize * ch..x as usize * ch + ch];
+                let g = |c: usize| (p[c.min(ch - 1)] >> 8) as u8;
+                // whole-point cell edges, so cells that do not divide `size` evenly
+                // still meet without hairline seams
+                let edge = |k: i64| (k as f32 * cell).round();
+                let r = Rect::from_min_max(
+                    rect.min + Vec2::new(edge(i), edge(j)),
+                    rect.min + Vec2::new(edge(i + 1), edge(j + 1)),
+                );
+                ui.painter().rect_filled(
+                    r,
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(g(0), g(1), g(2)),
+                );
+            }
+        }
+        let half = cell * (self.densito_radius as f32 + 0.5);
+        ui.painter().rect_stroke(
+            Rect::from_center_size(rect.center(), Vec2::splat(half * 2.0)),
+            CornerRadius::ZERO,
+            Stroke::new(1.0, Color32::from_rgb(230, 40, 40)),
+            StrokeKind::Outside,
+        );
+    }
+
+    /// The enlarged view for Sharpening and the dust tools: the live preview magnified at
+    /// the Loupe zoom relative to the preview on screen, centred on the hovered point (or
+    /// the active frame's centre). The
+    /// preview is processed at preview resolution (USM spec §5), so zoom into the frame
+    /// for the truest view.
+    fn loupe_view_large(&self, ui: &mut egui::Ui, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(2), Color32::from_gray(24));
+        let Some(tex) = &self.texture else { return };
+        let tex_sz = tex.size_vec2();
+        let tex_disp = self.display_rect_of(self.texture_area);
+        let centre = if self.densito.is_some() && tex_disp.contains(self.densito_at) {
+            self.densito_at
+        } else {
+            let f = &self.frames[self.active];
+            let (cx, cy) = self
+                .orientation
+                .to_display(0.5 * (f.rect[0] + f.rect[2]), 0.5 * (f.rect[1] + f.rect[3]));
+            Pos2::new(cx, cy)
+        };
+        let u_c = ((centre.x - tex_disp.min.x) / tex_disp.width().max(1e-6)).clamp(0.0, 1.0);
+        let v_c = ((centre.y - tex_disp.min.y) / tex_disp.height().max(1e-6)).clamp(0.0, 1.0);
+        let zoom = self.loupe_zoom;
+        // `zoom` times the preview as it is shown on screen, so zooming the preview zooms
+        // the Loupe at once rather than when the zoomed prescan replaces the texture.
+        // Before the preview is first drawn, fall back to `zoom` points per texture pixel.
+        let s = self.preview_scale;
+        let (half_u, half_v) = if s.x > 0.0 && s.y > 0.0 {
+            (
+                size / zoom / s.x / tex_disp.width().max(1e-6) * 0.5,
+                size / zoom / s.y / tex_disp.height().max(1e-6) * 0.5,
+            )
+        } else {
+            (
+                size / zoom / tex_sz.x.max(1.0) * 0.5,
+                size / zoom / tex_sz.y.max(1.0) * 0.5,
+            )
+        };
+        let (half_u, half_v) = (half_u.clamp(0.001, 0.5), half_v.clamp(0.001, 0.5));
+        let u0 = (u_c - half_u).clamp(0.0, (1.0 - 2.0 * half_u).max(0.0));
+        let v0 = (v_c - half_v).clamp(0.0, (1.0 - 2.0 * half_v).max(0.0));
+        let uv = Rect::from_min_max(
+            Pos2::new(u0, v0),
+            Pos2::new((u0 + 2.0 * half_u).min(1.0), (v0 + 2.0 * half_v).min(1.0)),
+        );
+        ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, Color32::from_gray(85)),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+/// The darkest or lightest pixel position in `area` (`x0, y0, x1, y1`, end-exclusive) of
+/// `img`, by Rec. 601 luma averaged over a `(2r + 1)²` square clipped to the area. Ties go
+/// to the first position in reading order.
+fn extreme_in(
+    img: &Image16,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    r: usize,
+    lightest: bool,
+) -> Option<(usize, usize)> {
+    let (aw, ah) = (x1.checked_sub(x0)?, y1.checked_sub(y0)?);
+    if aw == 0 || ah == 0 {
+        return None;
+    }
+    let ch = img.channels() as usize;
+    // summed-area table of luma over the area, (aw + 1) × (ah + 1)
+    let mut sat = vec![0f64; (aw + 1) * (ah + 1)];
+    for y in 0..ah {
+        let row = img.row((y0 + y) as u32);
+        let mut acc = 0f64;
+        for x in 0..aw {
+            let p = &row[(x0 + x) * ch..(x0 + x) * ch + ch];
+            let luma = if ch >= 3 {
+                0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])
+            } else {
+                f64::from(p[0])
+            };
+            acc += luma;
+            sat[(y + 1) * (aw + 1) + x + 1] = sat[y * (aw + 1) + x + 1] + acc;
+        }
+    }
+    let mut best: Option<((usize, usize), f64)> = None;
+    for y in 0..ah {
+        let (ya, yb) = (y.saturating_sub(r), (y + r + 1).min(ah));
+        for x in 0..aw {
+            let (xa, xb) = (x.saturating_sub(r), (x + r + 1).min(aw));
+            let s = sat[yb * (aw + 1) + xb] - sat[ya * (aw + 1) + xb] - sat[yb * (aw + 1) + xa]
+                + sat[ya * (aw + 1) + xa];
+            let mean = s / ((yb - ya) * (xb - xa)) as f64;
+            let better = match best {
+                None => true,
+                Some((_, b)) => {
+                    if lightest {
+                        mean > b
+                    } else {
+                        mean < b
+                    }
+                }
+            };
+            if better {
+                best = Some(((x0 + x, y0 + y), mean));
+            }
+        }
+    }
+    best.map(|(p, _)| p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grey(w: u32, h: u32, f: impl Fn(u32, u32) -> u16) -> Image16 {
+        let mut im = Image16::new(w, h, 3);
+        for y in 0..h {
+            for x in 0..w {
+                let v = f(x, y);
+                im.row_mut(y)[(x * 3) as usize..(x * 3 + 3) as usize].fill(v);
+            }
+        }
+        im
+    }
+
+    #[test]
+    fn finds_darkest_and_lightest_inside_the_area() {
+        // a ramp left to right, with a dark speck at (2, 2) and a bright one at (8, 5)
+        let im = grey(12, 8, |x, y| match (x, y) {
+            (2, 2) => 0,
+            (8, 5) => 65535,
+            _ => 20000 + x as u16 * 1000,
+        });
+        let all = (0, 0, 12, 8);
+        assert_eq!(extreme_in(&im, all, 0, false), Some((2, 2)));
+        assert_eq!(extreme_in(&im, all, 0, true), Some((8, 5)));
+        // outside the area the specks do not count: the ramp's ends win
+        let inner = (3, 0, 7, 8);
+        assert_eq!(extreme_in(&im, inner, 0, false), Some((3, 0)));
+        assert_eq!(extreme_in(&im, inner, 0, true), Some((6, 0)));
+        assert_eq!(extreme_in(&im, (4, 4, 4, 8), 0, true), None);
+    }
+
+    #[test]
+    fn radius_averaging_ignores_a_single_hot_pixel() {
+        // one bright pixel at (2, 2); a bright 3 × 3 block centred on (8, 5) that is a
+        // little dimmer than the pixel itself
+        let im = grey(12, 8, |x, y| {
+            if (x, y) == (2, 2) {
+                65535
+            } else if (7..=9).contains(&x) && (4..=6).contains(&y) {
+                60000
+            } else {
+                10000
+            }
+        });
+        let all = (0, 0, 12, 8);
+        assert_eq!(extreme_in(&im, all, 0, true), Some((2, 2)));
+        assert_eq!(extreme_in(&im, all, 1, true), Some((8, 5)));
+    }
+}

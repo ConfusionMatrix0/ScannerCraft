@@ -1,0 +1,418 @@
+# Session handoff (2026-11-22, after the slide holder and Kodachrome work)
+
+For the next Claude session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
+first; they hold the project rules. This file covers the current state and the next job.
+Delete or update it when the work below is done.
+
+## Where things stand
+
+- Everything is on `main`. The GitHub history was replaced on 2026-11-22 by one commit
+  (7d166ce, neutral naming throughout); this session's work is fast-forwarded on top of it.
+  Nothing has been pushed since; push only when the user says. **CI is manual-only**:
+  builds run locally, and pushing does not start a GitHub build. Start CI by hand
+  (Actions ▸ CI ▸ Run workflow) only when the user asks. Work in a new branch from `main`
+  and merge only when the user says so (fast-forward).
+- Format, clippy and all 224 tests pass (3 ignored diagnostics).
+- Test data is git-ignored and copied to the main checkout's `testdata/`:
+  `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README) and
+  `spectral_film_lut/` (film source data for `tools/import_spectral_film_lut.py`, plus
+  `src/spectral_film_lut/data/reversal_film/` for `tools/import_slide_dyes.py`), and
+  `slide-2026-11-22/` (Kodachrome 64 RAW, RAW + IR and the reference software's output, with a
+  README giving the commands and expected numbers).
+- **Next, in rough order** (details further down):
+  1. *Done (user tested 2026-11-22):* real colour negative scan with the current build.
+  2. Slide automatics: *done in code (2026-11-22)*. Slides now use the scanner's saved
+     automatics like negatives (tone spec §2.8a; the reference software's saved slide frames carry
+     the same 0.02 / 0.98 targets). Still to do: compare one E100 frame with the reference software's
+     output (tone Q8), and the red-channel quirk (tone Q9).
+     *E100 test done (2026-11-22, `Desktop\Slide Test`):* the user judged the reference software's
+     auto result clearly worse than ours, so ours stays; we do not copy the reference software where
+     it is worse. The SC RAW file only looked darker: same pixels, but no embedded
+     profile; positive RAW files now embed linear sRGB (file output spec §5d). The
+     Histogram is hidden and greyed out for RAW scans (ui spec §5d).
+  3. *Built (2026-11-22, negative spec §5.4b):* film base measured per frame on the bare
+     film around it (thin strips along the frame edges, own half of each gap), with Show /
+     Pick / Auto in the status bar, a readout in the Negative panel, a film-base Loupe view
+     while picking (a pick applies to its frame only), Auto after Find Frames and on switching to
+     Negative, and a dashed active outline when Auto finds nothing. All 12 negative frames of the holder
+     prescan find a base. Not yet: hand-testing Pick in the app, a real scan, Q10
+     (prescan vs final-scan raw levels).
+  4. *Done (2026-11-22):* Exposure Merge green shadows on E100. The long pass's gain differs
+     per channel (R 4.00, G 4.09, B 4.18); each channel now gets its own factor (ME spec §4b).
+     `SCANNERCRAFT_KEEP_PASSES=<folder>` keeps the raw passes.
+  5. Touchscreen Mode only when the user says so.
+  - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
+    the scanner session test plan. Both sections below are kept for reference only.
+- The **Flatpak** workflow is manual-only too (not even for `v*` tags); run it once before a
+  Linux release (it last passed before `openjp2` was added).
+
+## This session (2026-11-22, evening): slides and Kodachrome
+
+All merged to `main`. The user hand-tested the first two in the app.
+
+| Work | Where | State |
+|---|---|---|
+| Find Frames ▸ Mounted slides 35 mm, and "All frames" switching to it on a slide holder; each mount's edges fitted on their own | frame-finding spec §3c, `imgproc::frames::find_slides`, `fit_mount_edges`, `prefer_slides` | Done; user confirmed 9 mounts found after the edge fit |
+| Slide film colour from dye spectra (Kodachrome 64, Ektachrome 100D): scanner RGB → dye amounts → viewed spectrum → linear sRGB, as a 33³ density table; scanner greys kept neutral | colour adjust spec §3b, `imgproc::slidefilm`, generated `slidefilm_dyes.rs` (MIT data, THIRD-PARTY-NOTICES) | Done. Kodachrome sky matches the reference software's depth of blue (b* −30.8 vs −30.2) |
+| Slide Film panel (Film, Strength) above Picture Settings; hidden for Negative frames and RAW output | `gui/src/app/panels.rs` `slide_film_panel`, `state.rs` `SlideFilm` | Done; the user prefers it to the old Kodachrome image type |
+| Image Type menu is Positive (Ctrl+1) and Negative (Ctrl+3) only; Kodachrome is a film in the panel. Old frames saved as Kodachrome load as Positive with no film | ui-layout spec, `state.rs` `ImageType` | Done |
+| Kodachrome infrared dust removal: per frame, infrared density fitted against colour densities (clamped at 3.0) and the picture divided out before detection; registration and the fit use the scan before the colour stage | infrared dust removal spec §2a, `imgproc::dust::leak`, `dust::remove_with_scan` | Done; checked with the CLI on `testdata/slide-2026-11-22`. **Not yet checked by the user in the app** |
+
+**Still open from this work:**
+- The user should look at the dust marks in the app on a Kodachrome frame with Kodachrome 64
+  chosen (the CLI result: outline marks gone, a light scatter left in the deepest shadows).
+  Optional next step, recorded as dust spec Q2: raise the detection tolerance locally by the
+  correction gain.
+- The scanner channel width of the dye model (70 nm) is [I], chosen on one Kodachrome slide
+  (colour adjust Q4). Ektachrome 100D has not been compared on a real E-6 slide.
+- More stocks from the same dataset (Velvia 50, Provia 100F, …) could be added through
+  `tools/import_slide_dyes.py` (colour adjust Q5).
+- The CLI still has `--film kodachrome` (dust mode plus Kodachrome 64 by default).
+
+## Hardware test on the GT-X980, 2026-11-21 (done, from the desktop app)
+
+Run on "Oppenheimer" through Epson's `usbscan` driver, 35 mm holder with E100 (top row),
+Kentmere 400 (middle) and Portra 400 (bottom). Details are in the specs, marked [HW]:
+
+| Area | Result | Where |
+|---|---|---|
+| Prescan, live preview, cancel, re-prescan | Works; 160 ppi holder prescan ≈ 55 s | protocol §6.3 |
+| Find Frames | Negatives fine; **slide strip missed** → fixed (below) | frame-finding §3a |
+| IR Dust (Portra) | Works; **false marks along high-contrast edges** | infrared dust removal §10, Q10 |
+| Software Dust (Kentmere) | Works at 8 / 6; **defaults 16 / 2 over-detect grain** and miss real specks | software dust removal §4a, Q4 |
+| Exposure Merge (E100) | Long pass, "ME ready", factor 4.10 | multi-exposure §4a |
+| Batch Scan TIFF / JPEG 2000 / PDF | All written and valid | protocol §6.3 |
+| Cancel mid-scan, scan again | Works; no partial file | protocol §6.3 |
+| Cancel during lamp warm-up / calibration | **Not reached** (lamp warm) | README pending list |
+
+**Find Frames fix (`imgproc::frames`):** strips are detected by each column's 90th
+percentile too, so dense slides count as film. Each strip picks its own polarity from
+where its gap rows sit. Slides are found by chaining gaps one frame (gate) length
+apart, with no fixed spacing between frames, because older cameras space frames
+unevenly and dense picture rows look like gaps. An aspect-ratio check corrects frames
+whose size across the strip is off (tolerance in Options, default 5 %). `find_frames_typed`
+returns each frame's polarity, and the app sets that frame's image type. On the real
+prescan this gives 18 of 18 frames (it found 12 before). `scannercraft-cli frames` now reads
+the prescan's resolution from the TIFF, as its help text says.
+
+**IR alignment fallback:** a 2400 ppi IR + Exposure Merge scan of an E100 frame failed at
+90 % because the slide's infrared plane had nothing to align to. The pipeline now uses
+offset (0, 0) instead and the finished message names the frame (infrared dust removal spec §10). Not yet
+re-run on hardware.
+
+**User preference:** after a prescan of the 35 mm strip holder the user rotates
+counterclockwise once, so the strips read as on the holder (scale/rotate spec §2a). A
+per-holder default orientation is a candidate follow-up; ask before making it a default.
+
+## Scanner session test plan (removed from the list 2026-11-22; reference only)
+
+One sitting at the GT-X980 on "Oppenheimer", roughly 2–3 hours. The order matters: steps
+1–2 need a **cold** scanner, so do them first. Each step says what to record and where.
+Mark results [HW] in the spec named and tick `research/README.md` ▸ "Pending hardware
+checks".
+
+### Before starting
+
+- The scanner has been **off for at least 30 minutes** (lamp cold), and the 35 mm holder
+  still holds E100 (top), Kentmere (middle) and Portra (bottom).
+- Close the reference software and Epson Scan. Pull `main`, then run
+  `cargo build --release -p gui -p app` and start `target\release\ScannerCraft.exe --debug`
+  (the debug log shows the IR and Exposure Merge offsets).
+- Have to hand, if possible: the **empty** 35 mm strip, 35 mm slide, medium-format and
+  4×5 holders; a 4×5 or 8×10 sheet of film; a print for the flatbed. Steps 8–10 are
+  skipped without them.
+- Keep the raw files: copy anything useful into `testdata\hw-<date>\` (git-ignored),
+  with a line in its README.
+
+### 1. Cancel during lamp warm-up (cold scanner) — protocol spec §6.3, Q11
+
+1. Switch the scanner on, start the app, press **Prescan**, and press **Cancel** about
+   5 s later. The app does not show warm-up separately: it happens inside the first
+   "Calibrating" at 0 %, which on a cold lamp lasts much longer than the few seconds it
+   takes warm.
+2. Record: seconds from Cancel to "Cancelled", how long "Calibrating" had lasted, and
+   whether the debug log shows only status queries before the cancel (no scan commands).
+3. Press Prescan again and let it finish. Record that it works, and the total time
+   including warm-up.
+
+### 2. Cancel during calibration — protocol spec Q11
+
+1. With the lamp now warm, select one frame and press **Scan**; press **Cancel** within
+   1–2 s, while the status says "Calibrating" and before the percentage moves. (On
+   2026-11-21 a cancel 2 s in already landed after data had started; cancel sooner.)
+2. Record: whether it stopped after the first data block (expected) or at once, and how
+   long it took.
+3. Scan the same frame again; record that it completes.
+
+### 3. Carriage return after a cancel — protocol spec §6.1a
+
+1. Scan the **last Portra frame** (the far end of the bed) at 2400 ppi and cancel at about
+   80 %.
+2. Watch the scanner: record when the carriage starts and stops moving back, relative to
+   "Cancelled" in the app.
+3. Press Scan again straight away; record whether it waits for the carriage or starts
+   while it is still moving.
+
+### 4. Frame 4 IR + Exposure Merge at 2400 ppi — infrared dust removal spec §10
+
+1. Repeat the scan that failed: frame 4 (E100), 48 Bit, IR Dust on (Correct), Exposure
+   Merge on, 2400 ppi, DNG (and the same as TIFF).
+2. Record: it finishes; whether the finished message says the infrared plane could not be
+   aligned; the log lines "dust: offset …" or "infrared alignment found no offset".
+3. Scan the same frame once more with IR Dust **off**. Compare the two files at 100 %:
+   is dust actually removed with the fallback, and is any detail wrongly filled in?
+   (Claude can diff them: keep both files.)
+
+### 5. IR Dust edge marks on colour negative — infrared dust removal spec Q10
+
+1. Portra frame 1 (the bridge and glass canopy), IR Dust in **Mark** mode.
+2. Scan IR Preview at **1200 ppi**, then zoom to the canopy edge; then the same at
+   **2400 ppi**. Record the "dust: offset" line for each.
+3. Record: whether edges are still marked at 2400 ppi, and whether the marks sit on
+   **one** side of each edge (points to registration) or **both** (points to dye
+   crosstalk). Save a screenshot of each.
+
+### 6. Software Dust defaults — software dust removal spec §4a, Q4
+
+1. Kentmere frame 1 (16-bit grey) with Software Dust in **Mark** mode, at 1600 and at
+   2400 ppi; then one E100 frame at 2400 ppi.
+2. For each, find the lowest Detection and Defect size that mark the real specks but not
+   the grain; record the pairs. Start from 8 / 6, the values that worked at 1600 ppi.
+
+### 7. Exposure Merge: offset and noise — multi-exposure spec §4a
+
+1. The densest E100 frame, 2400 ppi, 48-bit **TIFF**: once with Exposure Merge on, once
+   off (the same frame and settings otherwise).
+2. Record the log line "multi-exposure: factor …, long-pass offset …" (offset in pixels
+   between the passes).
+3. Keep both TIFFs; Claude measures the noise in a dark patch of each.
+
+### 8. Turned frame and rotation direction — scale/rotate spec Q4, frames spec
+
+1. Draw a frame over one Portra frame and turn it 3–5° by hand; scan at 1200 ppi. Record
+   whether the output comes out straight, with no clipped corners.
+2. Rotation direction: in the reference software, prescan the same holder and press its rotate
+   **clockwise** once; in ScannerCraft, Rot/Flip ▸ Rotate clockwise once. Record whether
+   both views end up the same way round. (Close the reference software before going back to
+   ScannerCraft: two programs cannot share the scanner.)
+3. While the reference software is open: time its prescan of the same holder, for comparison with our
+   ≈ 55 s at 160 ppi (README pending check "prescan speed").
+
+### 9. Holder slot layouts — frame-finding spec §2 "Not covered yet"
+
+For each **empty** holder (35 mm strip, 35 mm slide, medium format, 4×5): put it in, press
+Prescan, and copy `%APPDATA%\ScannerCraft\cache\prescan_film.tif` and `.ron` to
+`testdata\hw-<date>\holder_<name>.tif` / `.ron`. Claude measures each slot's rectangle from
+those files afterwards.
+
+### 10. Sheet film on the glass and reflective — frames spec Q4, README pending checks
+
+1. Sheet film: "Transparency: Glass" mode, a 4×5 (or 8×10) sheet on the glass. Prescan,
+   Find Frames ▸ Sheet film 4 × 5 inch; record whether it is found. Then scan at
+   1200 ppi and compare sharpness with a holder scan; record whether the glass needs a
+   different focus.
+2. Reflective: "Reflective" mode, a print on the glass. Prescan and Scan at 600 ppi;
+   record that both work and the colours look sensible.
+
+### After the session
+
+Give Claude the recorded values and the files in `testdata\hw-<date>\`. Claude then
+updates the specs, measures the Exposure Merge noise, the slot rectangles and the IR
+fallback comparison, and decides whether the Software Dust defaults change.
+
+## User's list, 2026-11-21
+
+### Bugs
+
+- **IR Dust and Scratch Removal fails on frame 4 (E100) above 1200 ppi** ("could not
+  align the infrared plane"). *Partly done:* the no-offset fallback stops the scan
+  failing (unit test). Still to do: re-run the user's scan on hardware, check that the
+  dust is still removed well with offset (0, 0), and decide whether slides need their
+  own way to align the IR.
+- *Done:* **"Opening scanner" timeout.** The still-image driver lets a second program
+  open the scanner while a pass runs, and the two programs' commands corrupt each other
+  [HW: the CLI's `info` during a GUI prescan made the prescan fail with "semaphore
+  timeout", os error 121]. ScannerCraft processes now share a lock file and wait up to
+  10 s for each other. A scanner that does not answer gives up after 30 s instead of
+  120 s, and both cases show "the scanner is in use by another program or is not
+  answering … Close Epson Scan, other scanning software or any other ScannerCraft window". Other
+  programs cannot see the lock, so a ScannerCraft status query can still disturb their
+  pass.
+- *Done:* **Rot/Flip unavailable during a zoomed prescan**: the tool-strip button and
+  the File menu entry are greyed out, and the shortcuts only show "Zoom out to rotate or
+  flip the view" (checked in the app).
+- *Done:* **JPEG Quality in Batch Export**: a Quality row (slider and box) appears when
+  any queued frame is JPEG and sets all of them.
+- *Done:* **Default JPEG quality is 95** (new frames; existing jobs keep their value).
+- *Done:* **The CLI and the app overwrote each other's executable on Windows**
+  (`scannercraft.exe` and `ScannerCraft.exe` are one file name on a case-insensitive file
+  system). The CLI is now **`scannercraft-cli`** (crate `app`); docs, CLAUDE.md and the
+  Flatpak manifest are updated.
+
+- **Other programs interrupt scans; infrared request ignored** (found 2026-11-21; removed
+  from the list by the user 2026-11-22, reference only).
+  Symptoms: transport time-outs (os error 121) at 1600–2400 ppi, "block N ended with error
+  flag 0xbe", and the infrared pass returning a copy of the colour pass, so the IR Dust
+  mask is solid red. The last cleared only after a scan in Epson Scan. With Epson Event
+  Manager (`EEventManager.exe`) closed, three colour + infrared passes at 2400 ppi in a row
+  ran clean with real infrared. The likely cause is Event Manager polling the scanner
+  through the WIA service mid-pass; a cancelled colour + infrared pass without the
+  post-cancel exchange is not ruled out. The reference software does not block Event Manager while it
+  scans. When it cannot connect because of WIA, it asks permission, stops the WIA service
+  (`sc.exe stop stisvc`, elevated) and restarts itself, and it never starts the service
+  again (protocol spec §6.4). Options: the same "stop WIA with permission" step, a warning
+  when Event Manager runs, and a check that the infrared pass really is infrared. Not
+  decided yet; the test data and scripts are in this session's scratchpad.
+- **B&W negatives: grain blown out in bright areas** (2026-11-21, K400 test). Two causes
+  were found by comparing with the reference software on the same frame: (1) the generic negative
+  profiles use a log curve over a fixed 1.9 D range (`t_min` 0.012 / 0.015), so on a thin
+  negative (this frame spans 0.75 D) the bright end is about 5× too steep and the
+  mid-tones too dark; (2) the white level comes from the prescan, where grain is averaged
+  away, so at full resolution the sky's grain clips to white. *Cause 2 done* (all
+  negatives): a smooth highlight shoulder into 3 % headroom; sky clipping 16.6 % → 1.9 %
+  with the previewed tone kept (negative spec §5.4a). The sky still looks much grainier
+  than the reference software's (grain 2.5×): that is cause 1. *Cause 1 done for B&W* (generic
+  `<Monochrome>` profile only): the curve takes its range from the frame's measured levels,
+  contrast exponent 1.5 (negative spec §5.2a). Sky grain 0.069 → 0.026 (the reference software 0.025),
+  fence tone 0.677 (same as the reference software). The user's real scan with that build
+  (`K400_Test_2_SC.tif`) still had a whiter sky (0.970 against 0.924): the automatic tone
+  stage mapped the white point to 1.0. B&W negatives now use the reference software's saved automatics
+  for this scanner: targets 0.02 / 0.98, thresholds 0 / 0.02, no automatic midtone (tone
+  spec §2.8a); sky 0.935, 0 % clipped. The user approved the B&W result.
+- **Colour negatives: dark mid-tones, clipped sky** (2026-11-21, Portra 400 test; both
+  programs' raws identical). *Generic profile done:* per-channel fitted range with an
+  S-curve (a = 1.4), the reference software's automatics for all negatives, and auto-neutralise using
+  the fitted curve (negative spec §5.2b). Concrete wall L* 55 → 75 (the reference software 75), sky
+  clipping 61 % → 0 %, colour within a few a*/b* of the reference software's Portra output. **Still to
+  do:** the user checks a real colour scan; the same automatics for slides, tested on E100
+  (tone Q8). *Named stocks done (user chose "keep the stock's character"):* the importer
+  now writes each layer's density span (`SPAN` line; source data re-downloaded to
+  `testdata/spectral_film_lut`, commit a15043f), and stock profiles take each channel's
+  frame density back through that layer's own curve (negative spec §5.2c). Portra 400:
+  green shift gone, neutral wall within 1 a*/b* of the reference software's; about 3 L* light in the
+  lower mid-tones on this overexposed frame. Next idea: measure the true film base on the
+  rebate between frames (negative Q9). Test files: `Desktop\Colour Test\
+  P400_Test_1_*.tif`; diagnostic: the ignored `gui` test `colour_raw_compare`
+  (`SCANNERCRAFT_COL_RAW`, `SCANNERCRAFT_COL_OUT`, and `SCANNERCRAFT_FILMDB` pointing at
+  `profiles.filmdb`, since tests otherwise load no film database).
+- *Done:* **Second file dropdown shrinks the Name field.** The second format's dropdown
+  now sits on the Second File row ("Also save as [JPEG]"), and Name keeps its full width.
+- *Done:* **Can't cut, copy or paste between applications** (2026-11-21). The app was
+  built without eframe's `clipboard` feature, so every text field had only an internal
+  clipboard. It now uses the system clipboard (arboard on Windows and macOS; X11 and
+  Wayland on Linux). Not yet checked by hand in the app.
+- ~~Negative conversion on RAW files.~~ **Withdrawn (2026-11-21, user correction):**
+  The reference software shows negative conversion as active with HDR RAW output, but the saved RAW file is not
+  inverted. ScannerCraft's behaviour (no negative conversion on RAW output) is correct and
+  stays. Negative spec §0.
+- *Done:* **Show lamp warm-up in Scanner Status.** Each pass reports "Warming up lamp"
+  while the lamp status says busy, then "Calibrating" until data arrives (protocol spec
+  §5). The reference software itself shows only "Calibrating" for this model. Not yet seen on a cold
+  scanner.
+
+### Features and UI changes
+
+- *Done (2026-11-21):* second output file, the six Picture Settings controls, the Shadows
+  tool removed, a preliminary README. Details below; the specs are file output §5c,
+  colour adjust §3a and pipeline order step 11a.
+- **Second output file.** In Scan Dimensions, a checkbox turns on a second file format;
+  a second file-type dropdown appears next to the current one. The scan is not repeated:
+  the same processed image is saved in both formats, at the same bit depth (no separate
+  bit depth for the second file). Batch Scan supports it too, with an option to save the
+  second format in its own subfolder. The user's use: high-quality TIFFs plus JPEGs in a
+  subfolder. The Job Manager shows it as "(TIFF, JPG, 48 Bit)".
+- **Picture Settings** (capitalise "Settings"): replace Midtone / Contrast / Saturation
+  with **Exposure, Contrast, Highlights, Shadows, Whites, Blacks**, as in Lightroom,
+  LightCraft and Photoshop.
+- **Remove the Shadows tool** (tool strip). It works poorly and the new Shadows slider
+  makes it redundant; put the effort into making the Shadows slider work well.
+- **README.md for the GitHub root**, preliminary, in the style of the other *Craft
+  projects (ArtCraft, LightCraft, CADCraft, SolidCraft).
+
+- *Done (2026-11-22, user approved):* **Densitometer redistributed** (ui spec §4.2a,
+  §5a; layout spec; code `gui/src/app/loupe.rs`). The panel is gone.
+  - A status bar under the preview shows X, Y and Unit at the left, and Set and Show
+    black / white point at the right. Show works while held (drag sense: egui drops a
+    click-sense press after 0.8 s). Pressing any of the four centres the Loupe on the
+    point.
+  - The **Loupe** (button at the bottom of the tool strip) is embedded, not a window,
+    flush in the lower-left corner of the preview, fixed size. Small: 144 px view, 11
+    pixels across, R G B K before → after, swatches, Radius (1 Pixel each session, not
+    saved), pin / clear. Its header has Expand and ×.
+  - Enlarged (260 px, Loupe zoom × the preview as shown on screen): while Sharpening, IR
+    Dust or Software Dust is expanded, or by Expand. Radius and pin are hidden. Header:
+    the crosshair button goes back to the small Loupe (collapsing those tools), × closes
+    it (collapsing them too).
+  - The reference software's four buttons were established (show while held; set a point; disabled in 1:1
+    preview). When Touchscreen Mode is done, its button goes below the Loupe.
+
+### Questions to answer
+
+- *Answered:* **Pipeline order.** Sharpening runs after both. Exposure Merge is step 1
+  (raw passes); IR Dust is step 4 (aligned against the merged image after the tone
+  input); sharpening is after gradation and gamma (step 13 of the spec), as in the
+  original.
+
+## User's list, 2026-11-22 (in working order; all done)
+
+1. *Done:* **Sharpening** (USM spec §4a; `gui/src/app/panels.rs` Tool::Usm, `state.rs` USM_PRESETS,
+   `imgproc/src/sharpen.rs`, USM spec §4).
+   - Remove the Deconvolution method (method dropdown, its settings, the filter path).
+   - Unsharp Mask presets (user's values, Power %, Radius): Very Light 100 / 0.9,
+     Light 125 / 1.1, Normal 175 / 1.6, Strong 250 / 2.2, Very Strong 325 / 2.6.
+     Replaces our Light / Medium / Strong.
+   - Slider maxima: Power 400, Radius 3.5.
+2. *Done (ui spec §5b):* **Input Histogram for grey depths** (16 Bit, 16→8 Bit, 16 Bit RAW): one combined
+   grey histogram, not R / G / B and key tone.
+3. *Done (ui spec §5c):* **Navigator**: clicking a frame in it makes that frame active and jumps to its zoomed
+   view, as the reference software does (now a click only toggles zoom; `panels.rs` `navigator`).
+4. *Done (ui spec §4.2b):* **Loupe left swatch**: ours shows the raw pixel; the reference software probably shows the pixel
+   after negative inversion but before adjustments. Record it in ui spec §4.2a, then change `gui/src/app/loupe.rs`.
+
+### Touchscreen mode (record only; do not start until the user approves)
+
+Leave these until all UI features and other bugs are sorted. The user will say when to
+work on them, and they are done together.
+
+- Rename "Tablet mode" to **Touchscreen Mode**.
+- Add an icon at the bottom of the left tool strip to turn it on and off without
+  opening the settings. The setting persists across restarts.
+- Not scaled in Touchscreen Mode: the Input Histogram tools; the Scan Dimensions fields
+  (Name, file type, Path, …); checkboxes (need to be bigger); the Job Manager's up/down
+  arrows and Batch Scan button; the Loupe and the preview status bar (the Densitometer's
+  replacements).
+- Do a full review of every UI element with Touchscreen Mode on.
+
+## Notes for driving the app with computer use
+
+- Request access with the executable name `ScannerCraft.exe`; the plain name is not
+  recognised.
+- **Never call `open_application` to bring the window forward**: it starts another
+  instance, and two instances fight over the scanner. If focus is lost, take a screenshot
+  and click the window instead.
+- The Job Manager is locked while a zoom preview is shown; turn the zoom off first.
+- A drawn frame copies the active frame's settings (image type, bit depth); set them
+  again for a different film.
+
+## Open items (not hardware)
+
+- **JPEG 8-bit reduction:** JPEG still uses `v >> 8`; file output spec §5a says rounding
+  [I]. Unresolved.
+- **JPEG 2000 quality mapping** is our own (PSNR target 20 + 0.3·q dB) [I].
+- **The original's UI placement of Info** is the tool strip; ours is the Scan Dimensions
+  header, at the user's request.
+
+## Testing aids
+
+- `ScannerCraft <file.tif>` opens a raw scan at start-up.
+- `SCANNERCRAFT_SCREENSHOT=<file.tif>` saves the window once and exits.
+- `--debug` shows an in-app log.
+- For screenshots without touching the user's settings, set `APPDATA` to a scratch folder
+  holding `ScannerCraft\prefs.ron` (for example `(loupe_on: true)`) before starting the
+  exe. Unset it again before running Python: user site-packages (Pillow) live under
+  `APPDATA`.
+- While the user has `ScannerCraft.exe` open, rename it to `ScannerCraft.prev.exe` before
+  `cargo build --release -p gui`; Windows lets a running exe be renamed but not replaced.
+- The last holder prescan is cached as a 16-bit TIFF in
+  `%APPDATA%\ScannerCraft\cache\prescan_film.tif` (with a `.ron` sidecar);
+  `scannercraft-cli frames <that file>` reruns Find Frames on it.

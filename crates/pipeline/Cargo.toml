@@ -1,0 +1,17 @@
+[package]
+name = "pipeline"
+description = "Scan-pass orchestration: raw block unpacking, pass sequencing, filter order"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+imgproc.workspace = true
+colormgmt.workspace = true
+scan-proto.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

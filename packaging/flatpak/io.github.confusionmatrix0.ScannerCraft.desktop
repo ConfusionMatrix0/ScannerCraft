@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ScannerCraft
+GenericName=Film & Flatbed Scanner
+Comment=Film and flatbed scanning for Epson GT-X980 / Perfection V800/V850
+Exec=ScannerCraft %f
+Icon=io.github.confusionmatrix0.ScannerCraft
+Terminal=false
+Categories=Graphics;Scanning;Photography;
+MimeType=image/tiff;
+StartupNotify=true
+Keywords=scanner;film;negative;epson;it8;icc;
