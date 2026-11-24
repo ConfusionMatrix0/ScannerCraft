@@ -6,43 +6,43 @@ Delete or update it when the work below is done.
 
 ## Where things stand
 
-- Everything is on `main`. The GitHub history was replaced on 2026-11-22 by one commit
-  (7d166ce, neutral naming throughout); this session's work is fast-forwarded on top of it.
-  Nothing has been pushed since; push only when the user says. **CI is manual-only**:
-  builds run locally, and pushing does not start a GitHub build. Start CI by hand
-  (Actions ▸ CI ▸ Run workflow) only when the user asks. Work in a new branch from `main`
-  and merge only when the user says so (fast-forward).
-- Format, clippy and all 224 tests pass (3 ignored diagnostics).
+- Everything is on `main` (last pushed 2026-11-24, `f3e9184`). The GitHub history was
+  replaced on 2026-11-22 by one commit (neutral naming throughout); later work is
+  fast-forwarded on top. Push only when the user says. **CI is manual-only**: builds run
+  locally, and pushing does not start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run
+  workflow) only when the user asks. Work in a branch from `main` and fast-forward `main`
+  only when the user says so.
+- Format, clippy and all 237 tests pass (3 ignored diagnostics).
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README) and
   `spectral_film_lut/` (film source data for `tools/import_spectral_film_lut.py`, plus
   `src/spectral_film_lut/data/reversal_film/` for `tools/import_slide_dyes.py`), and
   `slide-2026-11-22/` (Kodachrome 64 RAW, RAW + IR and the reference software's output, with a
   README giving the commands and expected numbers).
-- **Next, in rough order** (details further down):
-  1. *Done (user tested 2026-11-22):* real color negative scan with the current build.
-  2. Slide automatics: *done in code (2026-11-22)*. Slides now use the scanner's saved
-     automatics like negatives (tone spec §2.8a; the reference software's saved slide frames carry
-     the same 0.02 / 0.98 targets). Still to do: compare one E100 frame with the reference software's
-     output (tone Q8), and the red-channel quirk (tone Q9).
-     *E100 test done (2026-11-22, `Desktop\Slide Test`):* the user judged the reference software's
-     auto result clearly worse than ours, so ours stays; we do not copy the reference software where
-     it is worse. The SC RAW file only looked darker: same pixels, but no embedded
-     profile; positive RAW files now embed linear sRGB (file output spec §5d). The
-     Histogram is hidden and greyed out for RAW scans (ui spec §5d).
-  3. *Built (2026-11-22, negative spec §5.4b):* film base measured per frame on the bare
-     film around it (thin strips along the frame edges, own half of each gap), with Show /
-     Pick / Auto in the status bar, a readout in the Negative panel, a film-base Loupe view
-     while picking (a pick applies to its frame only), Auto after Find Frames and on switching to
-     Negative, and a dashed active outline when Auto finds nothing. All 12 negative frames of the holder
-     prescan find a base. Not yet: hand-testing Pick in the app, a real scan, Q10
+- **Open, in rough order** (details further down):
+  1. **Try in real use** the 2026-11-24 changes: the six UI fixes, Find Frames on 645
+     (leader trim, polarity vote), Batch Export names, and a full scan with the infrared
+     re-arm before every infrared pass (protocol spec §2.3).
+  2. **Film base Pick** (negative spec §5.4b): hand-test in the app, a real scan, and Q10
      (prescan vs final-scan raw levels).
-  4. *Done (2026-11-22):* Exposure Merge green shadows on E100. The long pass's gain differs
-     per channel (R 4.00, G 4.09, B 4.18); each channel now gets its own factor (ME spec §4b).
-     `SCANNERCRAFT_KEEP_PASSES=<folder>` keeps the raw passes.
-  5. Touchscreen Mode: started 2026-11-22 (see its section below).
+  3. **IR Dust on E100 above 1200 ppi:** re-run the frame 4 scan, check dust removal with
+     the (0, 0) offset fallback, decide whether slides need their own infrared alignment.
+  4. **Lamp warm-up status** on a cold scanner (never seen yet).
+  5. **Touchscreen Mode:** the dialogs not opened in the review (Info, Metadata, Custom
+     Negative Profile, Find Frames, Batch Export) and a real touchscreen.
+  6. **Software Dust for B&W: shelved** (soft-dust spec §4e). The detector on `main` is the
+     erratic one; resume only when the user asks. A stop-gap (hide its sliders or restore
+     the old detector) has been offered, not decided.
+  7. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
+     quality mapping [I].
+  8. Not started (README status): holder slot templates, reflective scanning, Linux and
+     macOS hardware testing, installers and release builds, other models, the licence.
+  - Done since 2026-11-22: real color negative scan; slide automatics (ours kept, the reference software's judged worse); Exposure Merge per-channel gain; Touchscreen Mode built and
+    reviewed; dust brush; infrared lock-up fixed (`FS S` / `ESC #` re-arm).
   - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
     the scanner session test plan. Both sections below are kept for reference only.
+  - The other worktree, `sharpening-ui-adjustments`, is based on the history from before the
+    2026-11-22 squash; rebase it onto `main` before using its work.
 - The **Flatpak** workflow is manual-only too (not even for `v*` tags); run it once before a
   Linux release (it last passed before `openjp2` was added).
 
