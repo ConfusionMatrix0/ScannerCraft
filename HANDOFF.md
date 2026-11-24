@@ -249,6 +249,11 @@ fallback comparison, and decides whether the Software Dust defaults change.
   system). The CLI is now **`scannercraft-cli`** (crate `app`); docs, CLAUDE.md and the
   Flatpak manifest are updated.
 
+- *Fixed 2026-11-24:* **infrared request ignored.** The scanner keeps answering infrared
+  requests with visible color after an aborted pass until it gets the `FS S` / `ESC #`
+  re-arm exchange (protocol spec §2.3). ScannerCraft now re-arms after any cancel and, when
+  an infrared pass fails the three-line check, re-arms and retries once; verified on the
+  scanner with `hwtest irreset2`.
 - **Other programs interrupt scans; infrared request ignored** (found 2026-11-21; removed
   from the list by the user 2026-11-22, reference only).
   Symptoms: transport time-outs (os error 121) at 1600–2400 ppi, "block N ended with error
