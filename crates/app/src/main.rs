@@ -391,8 +391,12 @@ fn run_pass(
     settings: &ScanSettings,
     raw_out: Option<&Path>,
 ) -> Result<imgproc::Image16> {
-    // an infrared pass that comes back as visible color is retried once after re-arming
-    // infrared (protocol spec §2.3, §6.4)
+    // every infrared pass is preceded by the infrared re-arm, and one that still comes back
+    // as visible color is re-armed and retried once (protocol spec §2.3, §6.4)
+    let infrared = settings.source == Source::TpuInfrared;
+    if infrared && let Err(e) = session.rearm_infrared() {
+        log::warn!("re-arming infrared before the pass failed: {e}");
+    }
     for attempt in 0..2 {
         let mut raw = RawPass::new(settings);
         let done = session.scan_pass(settings, 1.0, |i, d| raw.push(i, d))?;
@@ -406,7 +410,7 @@ fn run_pass(
             info!("raw data saved to {}", path.display());
         }
         match raw.into_image() {
-            Err(pipeline::Error::NotInfrared(..)) if attempt == 0 => {
+            Err(pipeline::Error::NotInfrared(..)) if infrared && attempt == 0 => {
                 log::warn!("the infrared pass was not infrared; re-arming infrared and retrying");
                 session.rearm_infrared()?;
             }

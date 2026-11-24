@@ -96,9 +96,13 @@ pub fn pass(
         lines_per_block: 0,
         gamma: GammaMode::UserLinear,
     };
-    // An infrared pass that comes back as visible color (the scanner lost its infrared
-    // state after an aborted pass) is retried once after re-arming infrared with the
-    // `FS S` / `ESC #` exchange (protocol spec §2.3, §6.4).
+    // Every infrared pass is preceded by the `FS S` / `ESC #` re-arm, so a scanner left
+    // without infrared by an aborted pass (in any program) scans infrared at once; on a
+    // healthy scanner it changes nothing (protocol spec §2.3, [HW 2026-11-24]). An
+    // infrared pass that still comes back as visible color is re-armed and retried once.
+    if infrared && let Err(e) = s.rearm_infrared() {
+        log::warn!("re-arming infrared before the pass failed: {e}");
+    }
     for attempt in 0..2 {
         let mut raw = RawPass::new(&settings);
         // the phase notices and the blocks both go to `on_event`; only one runs at a time

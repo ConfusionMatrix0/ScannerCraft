@@ -225,9 +225,15 @@ Both use the same resolution, area, depth, color code `0x12` and gamma tables.
 - **It re-arms infrared [HW 2026-11-24].** With the scanner stuck returning visible color
   on infrared passes (line medians 34.7 / 12.2 / 6.3 %), `FS S` alone changed nothing;
   `FS S` + `ESC #` restored real infrared at once (79.1 / 79.6 / 79.4 %). Resolves Q9.
-- **Our implementation:** `Session::rearm_infrared` runs steps 2–4. The application runs
-  it after any cancelled pass (as the original does after a cancelled color pass) and, when
-  an infrared pass fails the line check (§6.4), re-arms and repeats that pass once.
+- **Harmless on a healthy scanner [HW 2026-11-24]:** color pass + infrared pass gave line
+  medians 79.0 / 79.6 / 79.5 %; color pass + re-arm + infrared pass 79.1 / 79.6 / 79.4 %,
+  the two infrared passes differing by 0.18 % of full scale on average (noise); two
+  re-arms in a row, then infrared: 79.1 / 79.6 / 79.6 %.
+- **Our implementation (goes beyond the original):** `Session::rearm_infrared` runs steps
+  2–4. The application runs it **before every infrared pass**, so a scanner left without
+  infrared by an aborted pass in any program is fixed without losing a pass, and also
+  after any cancelled pass. An infrared pass that still fails the line check (§6.4) is
+  re-armed and repeated once. A failed re-arm before a pass is only logged.
 
 ## 3. The 64-byte `FS W` settings block
 

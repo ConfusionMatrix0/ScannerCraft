@@ -266,6 +266,62 @@ fn main() -> Result<()> {
         );
     }
 
+    if want("irprearm") {
+        test!(
+            rep,
+            "IR pre-arm: color + IR, then color + re-arm + IR (healthy scanner)",
+            {
+                let color = patch(Source::Tpu, 300, fx, fy, 10.0, 10.0, 16);
+                let ir = patch(Source::TpuInfrared, 300, fx, fy, 10.0, 10.0, 16);
+                let mut s = open()?;
+                pass(&mut s, &color, 1.0, None, &[], None)?;
+                let a = pass(&mut s, &ir, 1.0, None, &[(0x26, 2)], None)?;
+                writeln!(
+                    rep,
+                    "IR without re-arm: line medians % {:.1?}",
+                    line_medians(&ir, &a.data)
+                )?;
+                pass(&mut s, &color, 1.0, None, &[], None)?;
+                s.rearm_infrared()?;
+                writeln!(rep, "re-arm acknowledged")?;
+                let b = pass(&mut s, &ir, 1.0, None, &[(0x26, 2)], None)?;
+                writeln!(
+                    rep,
+                    "IR after re-arm:   line medians % {:.1?}",
+                    line_medians(&ir, &b.data)
+                )?;
+                // the two infrared passes sample for sample: mean absolute difference
+                let diff: f64 = a
+                    .data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(b.data.as_chunks::<2>().0)
+                    .map(|(x, y)| {
+                        (f64::from(u16::from_le_bytes(*x)) - f64::from(u16::from_le_bytes(*y)))
+                            .abs()
+                    })
+                    .sum::<f64>()
+                    / (a.data.len() / 2).max(1) as f64;
+                writeln!(
+                    rep,
+                    "mean |difference| between the two IR passes: {:.3} % of full scale",
+                    diff / 655.35
+                )?;
+                // re-arm twice in a row, then IR again
+                s.rearm_infrared()?;
+                s.rearm_infrared()?;
+                let c = pass(&mut s, &ir, 1.0, None, &[(0x26, 2)], None)?;
+                writeln!(
+                    rep,
+                    "IR after two re-arms: line medians % {:.1?}",
+                    line_medians(&ir, &c.data)
+                )?;
+                Ok(())
+            }
+        );
+    }
+
     if want("t1") {
         test!(rep, "T1 resolution list (ESC I)", {
             let mut s = open()?;
