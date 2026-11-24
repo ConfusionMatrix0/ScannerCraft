@@ -307,6 +307,10 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
     // automatics are off, its per-channel midtone (positive brightens, so M = −v/100 [our
     // mapping]) and the neutral pipette anchors. (Picture Settings do not feed it; they are
     // the basic tone stage below.)
+    // The Histogram panel switched off disables everything it controls: manual levels,
+    // midtone, the neutral points and the automatics. (With the panel not open, the
+    // toolbar's Auto still applies the automatics.)
+    let hist_off = s.tools.contains(&Tool::Histogram) && !s.histogram_on;
     let mut g = Gradation {
         midtone_shape: s.midtone_log,
         ..Default::default()
@@ -326,13 +330,13 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
             ch.black_limit = s.shadow[c] / 255.0;
             ch.white_limit = s.highlight[c] / 255.0;
         }
-        if !s.neutral_points.is_empty() {
+        if !s.neutral_points.is_empty() && !hist_off {
             for (i, &(rgb, target_y)) in s.neutral_points.iter().take(4).enumerate() {
                 ch.anchors[i] = (rgb[c], target_y);
             }
         }
     }
-    let auto_tone = s.auto.then(|| frame_automatics(s));
+    let auto_tone = (s.auto && !hist_off).then(|| frame_automatics(s));
 
     let dust = (s.active(Tool::IrDust) && t.has_ir).then(|| dust::Settings {
         strength: s.dust_detection.clamp(1, 20),
@@ -883,6 +887,35 @@ mod tests {
         s.open(Tool::Histogram);
         let g = chain(&s, t, None, &db).gradation.unwrap();
         assert!((g.channels[0].midtone + 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn histogram_switched_off_disables_automatics_and_neutral_points() {
+        let t = Target {
+            dpi: 300,
+            scale: 1.0,
+            has_ir: false,
+            has_long: false,
+        };
+        let db = FilmProfileDb::new();
+        let mut s = FrameSettings {
+            image_type: ImageType::Positive,
+            auto: true,
+            ..Default::default()
+        };
+        s.neutral_points.push(([0.5, 0.4, 0.3], 0.4));
+        // not open: the toolbar's Auto still applies
+        assert!(chain(&s, t, None, &db).auto_tone.is_some());
+        s.open(Tool::Histogram);
+        assert!(chain(&s, t, None, &db).auto_tone.is_some());
+        s.set_enabled(Tool::Histogram, false);
+        let c = chain(&s, t, None, &db);
+        assert!(c.auto_tone.is_none(), "automatics off with the panel off");
+        assert_eq!(
+            c.gradation.unwrap().channels[0].anchors[0],
+            (0.0, 0.0),
+            "no neutral anchor"
+        );
     }
 
     #[test]

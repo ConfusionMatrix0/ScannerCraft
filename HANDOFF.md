@@ -374,6 +374,19 @@ fallback comparison, and decides whether the Software Dust defaults change.
 4. *Done (ui spec §4.2b):* **Loupe left swatch**: ours shows the raw pixel; the reference software probably shows the pixel
    after negative inversion but before adjustments. Record it in ui spec §4.2a, then change `gui/src/app/loupe.rs`.
 
+### User's bug list, 2026-11-24 (all fixed)
+
+- Histogram switched off still applied the automatics and neutral points (`build::chain`).
+- With a second file format, "Show the file" opened the second file's folder; the main
+  file is now recorded first.
+- Copy settings to all frames copied Positive / Negative but refreshed nothing until a
+  frame was clicked; it now refreshes (each frame keeps its own film base).
+- Zoom clicks during a prescan garbled the display; the zoom button, its shortcuts and
+  Rot/Flip wait while a scan runs.
+- The zoom button zoomed out after a frame was moved or resized (when the change came
+  during the zoom prescan or from Scan Dimensions); it now compares the frame with the one
+  zoomed to (ui spec §2.2).
+
 ### Dust brush (2026-11-22, ui spec §5f; user-tested)
 
 IR Dust and Software Dust each have a dust brush with Clean here (green) / Ignore here

@@ -384,6 +384,9 @@ pub struct App {
     /// True if the active frame was edited while zoomed; the next Zoom click re-fits and
     /// re-prescans instead of returning to overview (UI spec §2.2).
     zoom_dirty: bool,
+    /// The active frame (index, rect, angle) when the current zoom was made; the Zoom
+    /// button re-zooms when it has changed since (UI spec §2.2).
+    zoom_frame: Option<(usize, [f32; 4], f32)>,
     /// High-resolution cropped source for `zoom_rect` (zoom prescan or file crop).
     zoom_cache: Option<crate::state::ZoomSource>,
     /// Preserved zoom cache across zoom-out/zoom-in: `(frame_idx, frame_rect, frame_angle, ZoomSource)`.
@@ -552,6 +555,7 @@ impl App {
             me_factor: None,
             zoom_rect: None,
             zoom_dirty: false,
+            zoom_frame: None,
             zoom_cache: None,
             saved_zoom_cache: None,
             drag: Drag::None,
@@ -1453,11 +1457,12 @@ impl App {
                 }
                 self.refresh_negative_levels();
             }
-            // Rot/Flip (also from its shortcuts) is unavailable while a frame is zoomed
+            // Rot/Flip (also from its shortcuts) is unavailable while a frame is zoomed or
+            // a scan runs: the image arriving is in the old orientation
             Action::RotCcw | Action::RotCw | Action::FlipH | Action::FlipV
-                if self.zoom_rect.is_some() =>
+                if self.rot_flip_blocked().is_some() =>
             {
-                self.status = "Zoom out to rotate or flip the view.".into();
+                self.status = self.rot_flip_blocked().unwrap_or_default().into();
             }
             Action::RotCcw => {
                 self.orientation.turns = (self.orientation.turns + 3) % 4;
@@ -1543,6 +1548,9 @@ impl App {
                 // panels are appended to the stack (ui-layout spec, panel stack); make sure
                 // the new one is visible, not below the fold
                 self.reveal_tool = Some((t, 20));
+            }
+            Action::ZoomIn | Action::ZoomOut if self.busy => {
+                self.status = "Wait for the prescan to finish before zooming.".into();
             }
             Action::ZoomIn => self.zoom_to_active_frame(),
             Action::ZoomOut => self.zoom_out(),
@@ -1632,10 +1640,17 @@ impl App {
                 self.dirty = true;
             }
             Action::CopySettingsAll => {
+                // every setting, Positive / Negative included; each frame keeps its own
+                // film base, which was measured on the film around that frame
                 let s = self.settings().clone();
                 for f in &mut self.frames {
+                    let base = std::mem::take(&mut f.settings.neg_base);
                     f.settings = s.clone();
+                    f.settings.neg_base = base;
                 }
+                self.refresh_all_negative_levels();
+                self.dirty = true;
+                self.status = format!("Settings copied to all {} frames.", self.frames.len());
             }
             Action::ResetFrame => {
                 self.frames[self.active].rect = Frame::default_for_area().rect;
@@ -1816,6 +1831,9 @@ impl App {
         let rect = [x0, y0, x1, y1];
         self.zoom_rect = Some(rect);
         self.zoom_dirty = false;
+        if let Some(f) = self.frames.get(self.active) {
+            self.zoom_frame = Some((self.active, f.rect, f.angle));
+        }
         let Some(src) = &self.source else { return };
         if src.from_scanner {
             let dpi = override_dpi.unwrap_or_else(|| self.zoom_prescan_dpi(rect));
@@ -1962,6 +1980,7 @@ impl App {
     pub(super) fn zoom_to_active_frame(&mut self) {
         let Some(src) = &self.source else { return };
         let f = &self.frames[self.active];
+        let (f_rect, f_angle) = (f.rect, f.angle);
         if !self.zoom_dirty
             && let Some((idx, rect, angle, _)) = &self.saved_zoom_cache
             && *idx == self.active
@@ -1972,6 +1991,7 @@ impl App {
             self.zoom_rect = Some(zc.rect);
             self.zoom_cache = Some(zc);
             self.zoom_dirty = false;
+            self.zoom_frame = Some((self.active, f_rect, f_angle));
             self.dirty = true;
             return;
         }
@@ -2012,7 +2032,20 @@ impl App {
     /// - Zoomed, and active frame changed since zooming → re-fit & re-prescan.
     /// - Zoomed, and frame unchanged → return to overview.
     pub(super) fn toggle_zoom(&mut self) {
-        if self.zoom_rect.is_none() || self.zoom_dirty {
+        // switching views under a running prescan garbles the live image
+        if self.busy {
+            self.status = "Wait for the prescan to finish before zooming.".into();
+            return;
+        }
+        // the frame moved, was resized or turned since this zoom was made (by dragging, by
+        // the Scan Dimensions fields, or while the zoom prescan ran): zoom to it afresh
+        let frame_changed = self.zoom_frame.is_some_and(|(i, r, a)| {
+            let f = &self.frames[self.active];
+            i != self.active
+                || (0..4).any(|k| (r[k] - f.rect[k]).abs() > 1e-5)
+                || (a - f.angle).abs() > 1e-4
+        });
+        if self.zoom_rect.is_none() || self.zoom_dirty || frame_changed {
             self.zoom_to_active_frame();
         } else {
             self.zoom_out();
@@ -2118,8 +2151,8 @@ impl App {
                 ui.menu_button("Scanmode", |ui| self.holder_menu(ui));
                 ui.menu_button("Image Type", |ui| self.type_menu(ui));
                 ui.menu_button("Color Depth", |ui| self.depth_menu(ui));
-                let zoomed = self.zoom_rect.is_some();
-                ui.add_enabled_ui(!zoomed, |ui| {
+                let blocked = self.rot_flip_blocked().is_some();
+                ui.add_enabled_ui(!blocked, |ui| {
                     ui.menu_button("Rot/Flip", |ui| self.rot_menu(ui));
                 });
                 ui.separator();
@@ -2517,6 +2550,17 @@ impl App {
 
     /// A zoom prescan is running: switching the active frame would zoom elsewhere while the
     /// scanner still delivers the old area, so frame jumps wait.
+    /// Why Rot/Flip is unavailable now, if it is.
+    pub(super) fn rot_flip_blocked(&self) -> Option<&'static str> {
+        if self.zoom_rect.is_some() {
+            Some("Zoom out to rotate or flip the view.")
+        } else if self.busy {
+            Some("Wait for the scan to finish before rotating or flipping the view.")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn zoom_prescan_running(&self) -> bool {
         self.busy && self.busy_zoom
     }
@@ -2561,15 +2605,15 @@ impl App {
             if self.icon_button(ui, Icon::Zoom, &zoom, sw).clicked() {
                 self.toggle_zoom();
             }
-            // the view cannot be turned while a frame is zoomed (its zoom prescan is in
-            // the old orientation); zoom out first
-            let zoomed = self.zoom_rect.is_some();
+            // the view cannot be turned while a frame is zoomed or a scan runs (the image
+            // is in the old orientation)
+            let blocked = self.rot_flip_blocked();
             let r = ui
-                .add_enabled_ui(!zoomed, |ui| {
+                .add_enabled_ui(blocked.is_none(), |ui| {
                     self.icon_button(ui, Icon::RotFlip, "Rot/Flip", sw)
                 })
                 .inner
-                .on_disabled_hover_text("Zoom out to rotate or flip.");
+                .on_disabled_hover_text(blocked.unwrap_or_default());
             egui::Popup::menu(&r).show(|ui| self.rot_menu(ui));
             if self.icon_button(ui, Icon::Compare, "Compare", sw).clicked() {
                 self.compare_split = !self.compare_split;

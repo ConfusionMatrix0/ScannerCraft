@@ -1347,6 +1347,8 @@ fn export(
             output: &e.output,
         };
         save_file(s.file_type, &path, &out)?;
+        // the main file first: Scanner Status shows the first saved file
+        saved.push(path.clone());
         // the same image in the second format, if on (not scanned again)
         if let Some(ft2) = s.second() {
             let dir = e.output.second_folder(&e.output.folder, ft2);
@@ -1391,7 +1393,6 @@ fn export(
             main: false,
             area: [0.0, 0.0, 1.0, 1.0],
         });
-        saved.push(path);
     }
     rep.send(1.0, "Finished");
     let text = match saved.as_slice() {
