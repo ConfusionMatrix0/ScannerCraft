@@ -136,6 +136,29 @@ fn describe(st: &ScanSettings, o: &PassOut) -> String {
     )
 }
 
+/// Median of each of the three lines of a line-sequential 16-bit pass, in percent of
+/// full scale (infrared: nearly equal; a color pass sent as infrared: the film's colors).
+fn line_medians(st: &ScanSettings, data: &[u8]) -> [f64; 3] {
+    let w = st.width as usize;
+    let mut lines: [Vec<u16>; 3] = Default::default();
+    for row in data.chunks_exact(w * 3 * 2) {
+        for (k, line) in lines.iter_mut().enumerate() {
+            line.extend(
+                row[k * w * 2..(k + 1) * w * 2]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]])),
+            );
+        }
+    }
+    lines.map(|mut v| {
+        if v.is_empty() {
+            return 0.0;
+        }
+        let m = v.len() / 2;
+        f64::from(*v.select_nth_unstable(m).1) / 655.35
+    })
+}
+
 macro_rules! test {
     ($rep:expr, $name:expr, $body:expr) => {{
         let t = Instant::now();
@@ -164,6 +187,37 @@ fn main() -> Result<()> {
 
     // Detail patch in frame 2 of the loaded strip (film area 1, scanner coordinates, mm).
     let (fx, fy) = (68.0, 126.0);
+
+    if want("irreset") {
+        test!(
+            rep,
+            "IR reset: infrared pass, FS S (read only), infrared pass",
+            {
+                // 10 x 10 mm in the middle of the loaded film, 300 ppi, 16-bit
+                let st = patch(Source::TpuInfrared, 300, fx, fy, 10.0, 10.0, 16);
+                let mut s = open()?;
+                let o = pass(&mut s, &st, 1.0, None, &[(0x26, 2)], None)?;
+                writeln!(
+                    rep,
+                    "before: {} | line medians % {:.1?}",
+                    describe(&st, &o),
+                    line_medians(&st, &o.data)
+                )?;
+                save(&dir, "ir_before", &o.data)?;
+                let reply = s.query([0x1C, b'S'], 64)?;
+                writeln!(rep, "FS S reply ({} bytes): {reply:02X?}", reply.len())?;
+                let o = pass(&mut s, &st, 1.0, None, &[(0x26, 2)], None)?;
+                writeln!(
+                    rep,
+                    "after FS S: {} | line medians % {:.1?}",
+                    describe(&st, &o),
+                    line_medians(&st, &o.data)
+                )?;
+                save(&dir, "ir_after", &o.data)?;
+                Ok(())
+            }
+        );
+    }
 
     if want("t1") {
         test!(rep, "T1 resolution list (ESC I)", {

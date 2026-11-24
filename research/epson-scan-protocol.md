@@ -196,6 +196,16 @@ Both use the same resolution, area, depth, color code `0x12` and gamma tables.
      command, `ACK` after the data).
 - **Purpose [I]:** probably to put the scanner back in a defined state after an aborted
   color + infrared sequence.
+- **`FS S` reads the settings block back [HW 2026-11-24].** Its 64-byte reply is the last
+  `FS W` block as the scanner holds it (dpi 300/300, left 803, top 1488, 118 × 118 px,
+  color 0x12, depth 16, source 3, lines per block 32, gamma mode 3, byte 0x26 = 2). Sent on
+  its own, between two infrared passes, it changed nothing.
+- **Infrared lock-up seen again [HW 2026-11-24]:** after Epson Scan hung and was ended
+  from Task Manager, every infrared pass returned the visible color (line medians 34.7 /
+  12.2 / 6.3 % on a color negative), although the scanner echoed source 3 in `FS S`.
+  Restarting the application did not clear it. So the scanner accepts the infrared request
+  but does not switch to infrared; [I] the `ESC #` half of this exchange is the likely way
+  to restore it (Q9).
 - **Our implementation:** our tests found it unnecessary for infrared scanning. Nothing
   here depends on it, and the transform constants are not recorded. If a need is found,
   revisit it (open question Q9).
