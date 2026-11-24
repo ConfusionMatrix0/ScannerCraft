@@ -185,9 +185,19 @@ Both use the same resolution, area, depth, color code `0x12` and gamma tables.
 
 ### 2.3 Post-cancel exchange (`FS S` / `ESC #`) [V]
 
-- **When it runs:** The reference software runs this exchange only after the user cancels a color pass
-  that was the first half of a color + infrared scan. It never runs it before or during a
-  normal infrared scan. The steps:
+- **When it runs [V, rechecked 2026-11-24]:** only on the cancel path of a pass, and only
+  when an infrared pass was to follow:
+  - The transform has a single caller, the end of the driver's one-pass routine; nothing
+    runs it at start-up, before a scan or before an infrared pass.
+  - There it runs only when the user cancelled during the data loop (`CAN` sent and
+    acknowledged) **and** the pass's "infrared follows" argument is set.
+  - The scan routine sets that argument only for the **color pass of a color + infrared
+    scan**. It passes it clear for the infrared pass itself, for a color-only scan and for
+    the multi-exposure passes.
+  - So a completed scan, a cancelled color-only scan, a cancelled infrared pass and a
+    pass that failed without a cancel never send it.
+
+  The steps:
   1. Send `CAN` and expect `ACK`.
   2. Send `FS S` (`1C 53`) and read a 64-byte reply.
   3. Transform the reply's first 32 bytes [V 2026-11-24]. With
