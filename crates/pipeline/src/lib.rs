@@ -19,6 +19,12 @@ pub enum Error {
         height: u32,
         planes: u32,
     },
+    /// An infrared pass whose three sensor lines disagree: the scanner sent visible color
+    /// instead of infrared (protocol spec §6.4).
+    #[error(
+        "the scanner sent a color pass instead of infrared (its three sensor lines read          {0:.0} %, {1:.0} % and {2:.0} %, where infrared reads nearly the same on all three).          Another program was probably using the scanner: close other scanning software          and scan again. If it keeps happening, one scan with infrared cleaning in the          scanner maker's own software clears it"
+    )]
+    NotInfrared(f64, f64, f64),
 }
 
 /// How color samples are ordered in the data stream.
@@ -151,10 +157,50 @@ impl RawPass {
         let (data, channels) = match self.layout {
             Layout::Mono | Layout::PixelInterleaved => (stream, self.planes as u8),
             Layout::LineSequential => (line_to_pixel(&stream, self.width as usize), 3),
-            Layout::InfraredLines => (mean_of_lines(&stream, self.width as usize), 1),
+            Layout::InfraredLines => {
+                check_infrared(&stream, self.width as usize)?;
+                (mean_of_lines(&stream, self.width as usize), 1)
+            }
         };
         Image16::from_vec(self.width, self.height, channels, data).ok_or_else(err)
     }
+}
+
+/// Largest relative difference between the medians of an infrared pass's three sensor
+/// lines [I: real infrared agreed within 1 %; the false pass differed by a factor of about
+/// 2 (protocol spec §6.4)].
+const INFRARED_LINE_TOLERANCE: f64 = 0.10;
+
+/// Check that an infrared pass really is infrared (protocol spec §6.4): the medians of its
+/// three sensor lines (every 7th sample) must agree within [`INFRARED_LINE_TOLERANCE`].
+/// Passes darker than 1 % of full scale are not judged.
+fn check_infrared(stream: &[u16], width: usize) -> Result<(), Error> {
+    if width == 0 {
+        return Ok(());
+    }
+    let mut lines: [Vec<u16>; 3] = Default::default();
+    for row in stream.chunks_exact(3 * width) {
+        for (k, line) in lines.iter_mut().enumerate() {
+            line.extend(row[k * width..(k + 1) * width].iter().step_by(7));
+        }
+    }
+    let med = lines.map(|mut v| {
+        if v.is_empty() {
+            return 0.0;
+        }
+        let m = v.len() / 2;
+        f64::from(*v.select_nth_unstable(m).1)
+    });
+    let (lo, hi) = (
+        med.iter().copied().fold(f64::MAX, f64::min),
+        med.iter().copied().fold(0.0, f64::max),
+    );
+    if hi < 0.01 * 65535.0 || hi <= lo * (1.0 + INFRARED_LINE_TOLERANCE) {
+        return Ok(());
+    }
+    let pct = med.map(|m| m / 655.35);
+    warn!("infrared pass is not infrared: line medians {pct:?} %");
+    Err(Error::NotInfrared(pct[0], pct[1], pct[2]))
 }
 
 /// Average the three lines of each row into one line, rounding to nearest.
@@ -235,12 +281,40 @@ mod tests {
         let mut st = settings(8, ColorMode::Color);
         st.source = Source::TpuInfrared;
         let mut p = RawPass::new(&st);
-        // one row, 2 px: lines [10,20] [11,20] [13,21]
-        p.push(0, &[10, 20, 11, 20, 13, 21]);
+        // one row, 2 px: lines [100,200] [101,200] [103,201] (agreeing, as infrared does)
+        p.push(0, &[100, 200, 101, 200, 103, 201]);
         let im = p.into_image().unwrap();
         assert_eq!(im.channels(), 1);
-        // (10+11+13)<<8 / 3 = 2901.33 → 2901; (20+20+21)<<8 / 3 = 5205.33 → 5205
-        assert_eq!(im.data(), &[2901, 5205]);
+        // (100+101+103)<<8 / 3 = 25941.33 → 25941; (200+200+201)<<8 / 3 = 51285.33 → 51285
+        assert_eq!(im.data(), &[25941, 51285]);
+    }
+
+    #[test]
+    fn a_color_pass_sent_as_infrared_is_refused() {
+        let mut st = settings(8, ColorMode::Color);
+        st.source = Source::TpuInfrared;
+        st.width = 8;
+        st.height = 4;
+        // 4 rows of 8 px; lines like the false pass: 220 / 114 / 127
+        let row: Vec<u8> = [220u8, 114, 127]
+            .iter()
+            .flat_map(|&v| std::iter::repeat_n(v, 8))
+            .collect();
+        let mut p = RawPass::new(&st);
+        for y in 0..4 {
+            p.push(y, &row);
+        }
+        assert!(matches!(p.into_image(), Err(Error::NotInfrared(..))));
+        // real infrared: the lines agree within 1 %
+        let row: Vec<u8> = [194u8, 195, 193]
+            .iter()
+            .flat_map(|&v| std::iter::repeat_n(v, 8))
+            .collect();
+        let mut p = RawPass::new(&st);
+        for y in 0..4 {
+            p.push(y, &row);
+        }
+        assert!(p.into_image().is_ok());
     }
 
     #[test]

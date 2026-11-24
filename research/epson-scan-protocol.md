@@ -445,6 +445,13 @@ Windows offer the same permission-based "stop the WIA service" step, or at least
 Event Manager is running. Check that an infrared pass really is infrared: the three lines
 agree within a few percent. If they don't, report it rather than using the data.
 
+**Implemented (2026-11-24) [I].** `pipeline::RawPass` refuses an infrared pass whose three
+sensor lines' medians (every 7th sample) differ by more than 10 % (passes darker than 1 %
+of full scale are not judged), with an error that says another program was probably using
+the scanner and how to clear it. [HW 2026-11-24: recurred with another vendor's scanning
+application and Epson Scan open beside ScannerCraft; IR Dust then marked the whole frame
+red, as the false pass made everything look like dust.]
+
 ## 7. Open questions
 
 - **Q12.** Which of Event Manager's requests break a running pass, and whether stopping
