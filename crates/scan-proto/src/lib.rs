@@ -18,7 +18,7 @@ pub mod transport;
 
 pub use error::{Error, Result};
 pub use replies::{DeviceStatus, Identity, StartReply};
-pub use session::{BlockFlow, Phase, Session};
+pub use session::{BlockFlow, Phase, Session, rearm_payload};
 pub use settings::{ColorMode, ScanSettings, Source};
 pub use transport::{Delay, StdDelay, Transport};
 

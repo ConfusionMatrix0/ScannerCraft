@@ -96,29 +96,46 @@ pub fn pass(
         lines_per_block: 0,
         gamma: GammaMode::UserLinear,
     };
-    let mut raw = RawPass::new(&settings);
-    // the phase notices and the blocks both go to `on_event`; only one runs at a time
-    let on_event = std::cell::RefCell::new(on_event);
-    let done = s.scan_pass_observed(
-        &settings,
-        gain,
-        || stop.load(Ordering::SeqCst),
-        |p| {
-            (on_event.borrow_mut())(PassEvent::Phase(p));
-        },
-        |i, d| {
-            raw.push(i, d);
-            if (on_event.borrow_mut())(PassEvent::Block(&raw)) {
-                BlockFlow::Continue
-            } else {
-                BlockFlow::Cancel
+    // An infrared pass that comes back as visible color (the scanner lost its infrared
+    // state after an aborted pass) is retried once after re-arming infrared with the
+    // `FS S` / `ESC #` exchange (protocol spec §2.3, §6.4).
+    for attempt in 0..2 {
+        let mut raw = RawPass::new(&settings);
+        // the phase notices and the blocks both go to `on_event`; only one runs at a time
+        let on_event = std::cell::RefCell::new(&mut *on_event);
+        let done = s.scan_pass_observed(
+            &settings,
+            gain,
+            || stop.load(Ordering::SeqCst),
+            |p| {
+                (on_event.borrow_mut())(PassEvent::Phase(p));
+            },
+            |i, d| {
+                raw.push(i, d);
+                if (on_event.borrow_mut())(PassEvent::Block(&raw)) {
+                    BlockFlow::Continue
+                } else {
+                    BlockFlow::Cancel
+                }
+            },
+        )?;
+        if !done {
+            // as the reference software does after a cancelled pass, so an infrared
+            // pass that follows gets real infrared (protocol spec §2.3)
+            if let Err(e) = s.rearm_infrared() {
+                log::warn!("re-arming infrared after a cancel failed: {e}");
             }
-        },
-    )?;
-    if !done {
-        bail!("cancelled");
+            bail!("cancelled");
+        }
+        match raw.into_image() {
+            Err(pipeline::Error::NotInfrared(..)) if infrared && attempt == 0 => {
+                log::warn!("the infrared pass was not infrared; re-arming infrared and retrying");
+                s.rearm_infrared()?;
+            }
+            r => return Ok(r?),
+        }
     }
-    Ok(raw.into_image()?)
+    unreachable!("the second attempt always returns")
 }
 
 #[cfg(test)]

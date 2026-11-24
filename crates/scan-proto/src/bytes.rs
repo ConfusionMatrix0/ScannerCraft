@@ -26,6 +26,10 @@ pub const CMD_SETTINGS: [u8; 2] = [FS, b'W'];
 pub const CMD_GAMMA_MODE: [u8; 2] = [ESC, b'Z'];
 /// `FS G`: start scan (§2 step 11).
 pub const CMD_START: [u8; 2] = [FS, b'G'];
+/// `FS S`: read back the 64-byte settings block (§2.3).
+pub const CMD_GET_SETTINGS: [u8; 2] = [FS, b'S'];
+/// `ESC #`: the post-cancel / infrared re-arm command, 32 transformed bytes (§2.3).
+pub const CMD_REARM: [u8; 2] = [ESC, b'#'];
 /// `ESC p`: focus position (§4).
 pub const CMD_FOCUS: [u8; 2] = [ESC, b'p'];
 /// `ESC q`: read focus result (§4).

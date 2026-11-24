@@ -391,18 +391,29 @@ fn run_pass(
     settings: &ScanSettings,
     raw_out: Option<&Path>,
 ) -> Result<imgproc::Image16> {
-    let mut raw = RawPass::new(settings);
-    let done = session.scan_pass(settings, 1.0, |i, d| raw.push(i, d))?;
-    if !done {
-        bail!("scan cancelled");
+    // an infrared pass that comes back as visible color is retried once after re-arming
+    // infrared (protocol spec §2.3, §6.4)
+    for attempt in 0..2 {
+        let mut raw = RawPass::new(settings);
+        let done = session.scan_pass(settings, 1.0, |i, d| raw.push(i, d))?;
+        if !done {
+            bail!("scan cancelled");
+        }
+        info!("received {} bytes", raw.received());
+        if let Some(path) = raw_out {
+            std::fs::write(path, raw.raw_bytes())
+                .with_context(|| format!("writing {}", path.display()))?;
+            info!("raw data saved to {}", path.display());
+        }
+        match raw.into_image() {
+            Err(pipeline::Error::NotInfrared(..)) if attempt == 0 => {
+                log::warn!("the infrared pass was not infrared; re-arming infrared and retrying");
+                session.rearm_infrared()?;
+            }
+            r => return Ok(r?),
+        }
     }
-    info!("received {} bytes", raw.received());
-    if let Some(path) = raw_out {
-        std::fs::write(path, raw.raw_bytes())
-            .with_context(|| format!("writing {}", path.display()))?;
-        info!("raw data saved to {}", path.display());
-    }
-    Ok(raw.into_image()?)
+    unreachable!("the second attempt always returns")
 }
 
 fn clean(a: CleanArgs) -> Result<()> {

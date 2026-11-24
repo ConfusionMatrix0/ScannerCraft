@@ -190,10 +190,17 @@ Both use the same resolution, area, depth, color code `0x12` and gamma tables.
   normal infrared scan. The steps:
   1. Send `CAN` and expect `ACK`.
   2. Send `FS S` (`1C 53`) and read a 64-byte reply.
-  3. Scramble the reply's first 32 bytes: a byte-wise transform with fixed keys, XOR plus
-     3-bit rotations.
+  3. Transform the reply's first 32 bytes [V 2026-11-24]. With
+     `K1 = C6 30 B8 53 9C` and `K2 = 81 79 F9 44 97 1A 5D 36` (hex), for `i = 0 … 31`:
+     `b = ror3(reply[i] XOR K1[i mod 5]) XOR K2[i mod 8]`, `out[i] = rol3(b)`, where
+     `ror3`/`rol3` rotate a byte by 3 bits. Equivalently,
+     `out[i] = reply[i] XOR K1[i mod 5] XOR rol3(K2[i mod 8])`.
   4. Send the result with `ESC #` (`1B 23`) as a "set 32 bytes" command (`ACK` after the
      command, `ACK` after the data).
+- **Example [HW 2026-11-24]:** reply `2C 01 00 00 2C 01 00 00 23 03 00 00 D0 05 00 00 76 00
+  00 00 76 00 00 00 12 10 03 00 20 03 00 00 …` gives `E6 FA 77 71 0C 17 DA 09 7C 54 09 12
+  D4 86 76 77 4A 73 9C BE 0C E0 52 E2 82 1D FC 9A CF 4F 2C 81`; the scanner acknowledged
+  it.
 - **Purpose [I]:** probably to put the scanner back in a defined state after an aborted
   color + infrared sequence.
 - **`FS S` reads the settings block back [HW 2026-11-24].** Its 64-byte reply is the last
@@ -204,11 +211,13 @@ Both use the same resolution, area, depth, color code `0x12` and gamma tables.
   from Task Manager, every infrared pass returned the visible color (line medians 34.7 /
   12.2 / 6.3 % on a color negative), although the scanner echoed source 3 in `FS S`.
   Restarting the application did not clear it. So the scanner accepts the infrared request
-  but does not switch to infrared; [I] the `ESC #` half of this exchange is the likely way
-  to restore it (Q9).
-- **Our implementation:** our tests found it unnecessary for infrared scanning. Nothing
-  here depends on it, and the transform constants are not recorded. If a need is found,
-  revisit it (open question Q9).
+  but does not switch to infrared. The full `FS S` / `ESC #` exchange restored it (above).
+- **It re-arms infrared [HW 2026-11-24].** With the scanner stuck returning visible color
+  on infrared passes (line medians 34.7 / 12.2 / 6.3 %), `FS S` alone changed nothing;
+  `FS S` + `ESC #` restored real infrared at once (79.1 / 79.6 / 79.4 %). Resolves Q9.
+- **Our implementation:** `Session::rearm_infrared` runs steps 2–4. The application runs
+  it after any cancelled pass (as the original does after a cancelled color pass) and, when
+  an infrared pass fails the line check (§6.4), re-arms and repeats that pass once.
 
 ## 3. The 64-byte `FS W` settings block
 
@@ -478,7 +487,7 @@ red, as the false pass made everything look like dust.]
   `CAN`, or a USB reset), §6.1.
 - **Q8.** Which of the three near-identical infrared lines per row the reference software keeps (one,
   or a mean), §2.2.
-- **Q9.** The purpose of the post-cancel `FS S` / `ESC #` exchange, and whether a
+- *Resolved 2026-11-24:* **Q9.** The exchange re-arms infrared after an aborted pass (§2.3). **Q9.** The purpose of the post-cancel `FS S` / `ESC #` exchange, and whether a
   re-implementation needs it after cancelling a color + infrared scan, §2.3.
 - **Q7.** *Resolved:* there is no fixed scanner-to-preview transform. Orientation comes
   from how the film is loaded plus the user's persistent Rot/Flip setting (§6.1).

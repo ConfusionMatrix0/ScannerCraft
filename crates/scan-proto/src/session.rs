@@ -116,6 +116,16 @@ impl<T: Transport, D: Delay> Session<T, D> {
         self.expect_ack(cmd)
     }
 
+    /// Re-arm infrared (protocol spec §2.3): read the settings block back with `FS S`,
+    /// transform its first 32 bytes ([`rearm_payload`]) and send them with `ESC #`.
+    /// [HW 2026-11-24: after an aborted pass the scanner answered infrared requests with
+    /// the visible pass; this exchange restored real infrared at once.]
+    pub fn rearm_infrared(&mut self) -> Result<()> {
+        let reply = self.query(crate::bytes::CMD_GET_SETTINGS, 64)?;
+        let payload = rearm_payload(&reply);
+        self.set(crate::bytes::CMD_REARM, &payload)
+    }
+
     // ---- capability discovery (§1) -------------------------------------------------
 
     pub fn device_status(&mut self) -> Result<DeviceStatus> {
@@ -424,6 +434,18 @@ impl<T: Transport, D: Delay> Session<T, D> {
     }
 }
 
+/// The `ESC #` payload from an `FS S` reply (protocol spec §2.3): for byte `i` of the
+/// first 32, `rol3(ror3(reply[i] ^ K1[i % 5]) ^ K2[i % 8])`, which equals
+/// `reply[i] ^ K1[i % 5] ^ rol3(K2[i % 8])`.
+pub fn rearm_payload(reply: &[u8]) -> [u8; 32] {
+    const K1: [u8; 5] = [0xC6, 0x30, 0xB8, 0x53, 0x9C];
+    const K2: [u8; 8] = [0x81, 0x79, 0xF9, 0x44, 0x97, 0x1A, 0x5D, 0x36];
+    std::array::from_fn(|i| {
+        let b = reply.get(i).copied().unwrap_or(0) ^ K1[i % 5];
+        (b.rotate_right(3) ^ K2[i % 8]).rotate_left(3)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -431,6 +453,22 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    #[test]
+    fn rearm_payload_matches_the_exchange_the_scanner_accepted() {
+        // FS S reply and ESC # payload from the GT-X980, 2026-11-24 [HW]
+        let reply = [
+            0x2C, 0x01, 0x00, 0x00, 0x2C, 0x01, 0x00, 0x00, 0x23, 0x03, 0x00, 0x00, 0xD0, 0x05,
+            0x00, 0x00, 0x76, 0x00, 0x00, 0x00, 0x76, 0x00, 0x00, 0x00, 0x12, 0x10, 0x03, 0x00,
+            0x20, 0x03, 0x00, 0x00, 0x01, 0x80,
+        ];
+        let want = [
+            0xE6, 0xFA, 0x77, 0x71, 0x0C, 0x17, 0xDA, 0x09, 0x7C, 0x54, 0x09, 0x12, 0xD4, 0x86,
+            0x76, 0x77, 0x4A, 0x73, 0x9C, 0xBE, 0x0C, 0xE0, 0x52, 0xE2, 0x82, 0x1D, 0xFC, 0x9A,
+            0xCF, 0x4F, 0x2C, 0x81,
+        ];
+        assert_eq!(rearm_payload(&reply), want);
+    }
     use crate::settings::{GammaMode, Source};
 
     /// A scripted scanner: replies to each 2-byte command and ACKs payloads.

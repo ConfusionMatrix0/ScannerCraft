@@ -145,8 +145,10 @@ fn line_medians(st: &ScanSettings, data: &[u8]) -> [f64; 3] {
         for (k, line) in lines.iter_mut().enumerate() {
             line.extend(
                 row[k * w * 2..(k + 1) * w * 2]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]])),
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| u16::from_le_bytes(c)),
             );
         }
     }
@@ -214,6 +216,51 @@ fn main() -> Result<()> {
                     line_medians(&st, &o.data)
                 )?;
                 save(&dir, "ir_after", &o.data)?;
+                Ok(())
+            }
+        );
+    }
+
+    if want("irreset2") {
+        test!(
+            rep,
+            "IR reset 2: infrared pass, FS S + ESC # (scrambled), infrared pass",
+            {
+                let st = patch(Source::TpuInfrared, 300, fx, fy, 10.0, 10.0, 16);
+                let mut s = open()?;
+                let o = pass(&mut s, &st, 1.0, None, &[(0x26, 2)], None)?;
+                writeln!(
+                    rep,
+                    "before: line medians % {:.1?}",
+                    line_medians(&st, &o.data)
+                )?;
+                let reply = s.query([0x1C, b'S'], 64)?;
+                writeln!(rep, "FS S reply: {reply:02X?}")?;
+                // the post-cancel transform (protocol spec 2.3)
+                const K1: [u8; 5] = [0xC6, 0x30, 0xB8, 0x53, 0x9C];
+                const K2: [u8; 8] = [0x81, 0x79, 0xF9, 0x44, 0x97, 0x1A, 0x5D, 0x36];
+                let out: Vec<u8> = (0..32)
+                    .map(|i| {
+                        let b = (reply[i] ^ K1[i % 5]).rotate_right(3) ^ K2[i % 8];
+                        b.rotate_left(3)
+                    })
+                    .collect();
+                writeln!(rep, "ESC # payload: {out:02X?}")?;
+                s.set([ESC, b'#'], &out)?;
+                writeln!(rep, "ESC # acknowledged")?;
+                let o = pass(&mut s, &st, 1.0, None, &[(0x26, 2)], None)?;
+                writeln!(
+                    rep,
+                    "after: line medians % {:.1?}",
+                    line_medians(&st, &o.data)
+                )?;
+                let mut s = open()?;
+                let o = pass(&mut s, &st, 1.0, None, &[(0x26, 2)], None)?;
+                writeln!(
+                    rep,
+                    "new session: line medians % {:.1?}",
+                    line_medians(&st, &o.data)
+                )?;
                 Ok(())
             }
         );
