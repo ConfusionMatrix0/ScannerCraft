@@ -21,6 +21,7 @@ use crate::state::{
 use crate::worker::{self, Export, FrameJob, Msg, PreviewJob, Task, Workers};
 
 mod canvas;
+mod focus_tune;
 mod loupe;
 mod panels;
 
@@ -495,6 +496,8 @@ pub struct App {
     auto_soft_dust_correct_on_scan: bool,
     /// Which corners of each frame display the frame number badge.
     frame_number_corners: crate::state::FrameNumberCorners,
+    /// Tools ▸ Scanner ▸ Holder Focus Tuning, while open (focus tuning spec).
+    focus_tune: Option<focus_tune::FocusTune>,
 }
 
 impl App {
@@ -627,6 +630,7 @@ impl App {
             collapse_detail_tools: false,
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: crate::state::FrameNumberCorners::default(),
+            focus_tune: None,
         };
         // Restore persistent preferences from `prefs.ron`.
         let prefs = crate::persist::load_prefs();
@@ -665,6 +669,9 @@ impl App {
             if let Some(v) = get("text_visible") {
                 app.text_visible = v != "0";
             }
+        }
+        if std::env::var_os("SCANNERCRAFT_DEMO_FOCUS").is_some() {
+            app.open_focus_tune();
         }
         if std::env::var_os("SCANNERCRAFT_DEMO_TOOLS").is_some() {
             for t in [Tool::Histogram, Tool::Usm, Tool::IrDust] {
@@ -1288,7 +1295,19 @@ impl App {
                         st.text = "Finished".into();
                     }
                 }
+                Msg::FocusSpots(imgs) => {
+                    self.busy = false;
+                    self.live_main_scan = false;
+                    self.progress = None;
+                    if let Some(st) = self.scan_status.as_mut() {
+                        st.fraction = 1.0;
+                        st.text = "Finished".into();
+                    }
+                    self.status = "Focus tuning scan done".into();
+                    self.focus_spots_done(imgs, ctx);
+                }
                 Msg::Cancelled => {
+                    self.focus_scan_failed("cancelled");
                     self.busy = false;
                     self.live_main_scan = false;
                     self.progress = None;
@@ -1300,6 +1319,7 @@ impl App {
                     self.dirty = true;
                 }
                 Msg::Error(e) => {
+                    self.focus_scan_failed(&e);
                     self.busy = false;
                     self.live_main_scan = false;
                     self.progress = None;
@@ -2223,6 +2243,10 @@ impl App {
                     ui.separator();
                     if ui.button("IT8 Calibration…").clicked() {
                         self.show_it8 = true;
+                        ui.close();
+                    }
+                    if ui.button("Holder Focus Tuning…").clicked() {
+                        self.open_focus_tune();
                         ui.close();
                     }
                 });

@@ -23,19 +23,23 @@ Delete or update it when the work below is done.
   1. **Try in real use** the 2026-11-24 changes: the six UI fixes, Find Frames on 645
      (leader trim, polarity vote), Batch Export names, and a full scan with the infrared
      re-arm before every infrared pass (protocol spec §2.3).
-  2. **Film base Pick** (negative spec §5.4b): hand-test in the app, a real scan, and Q10
+  2. **Holder Focus Tuning** (Tools ▸ Scanner, focus tuning spec, branch
+     `claude/scannercraft-focus-tuning-5a7007`): built and unit-tested, not yet run on the
+     scanner. Run a full sweep with Save spot scans on, then settle the spec's open
+     questions (score, 3 % flat threshold, holder repositioning).
+  3. **Film base Pick** (negative spec §5.4b): hand-test in the app, a real scan, and Q10
      (prescan vs final-scan raw levels).
-  3. **IR Dust on E100 above 1200 ppi:** re-run the frame 4 scan, check dust removal with
+  4. **IR Dust on E100 above 1200 ppi:** re-run the frame 4 scan, check dust removal with
      the (0, 0) offset fallback, decide whether slides need their own infrared alignment.
-  4. **Lamp warm-up status** on a cold scanner (never seen yet).
-  5. **Touchscreen Mode:** the dialogs not opened in the review (Info, Metadata, Custom
+  5. **Lamp warm-up status** on a cold scanner (never seen yet).
+  6. **Touchscreen Mode:** the dialogs not opened in the review (Info, Metadata, Custom
      Negative Profile, Find Frames, Batch Export) and a real touchscreen.
-  6. **Software Dust for B&W: shelved** (soft-dust spec §4e). The detector on `main` is the
+  7. **Software Dust for B&W: shelved** (soft-dust spec §4e). The detector on `main` is the
      erratic one; resume only when the user asks. A stop-gap (hide its sliders or restore
      the old detector) has been offered, not decided.
-  7. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
+  8. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
      quality mapping [I].
-  8. Not started (README status): holder slot templates, reflective scanning, Linux and
+  9. Not started (README status): holder slot templates, reflective scanning, Linux and
      macOS hardware testing, installers and release builds, other models, the licence.
   - Done since 2026-11-22: real color negative scan; slide automatics (ours kept, the reference software's judged worse); Exposure Merge per-channel gain; Touchscreen Mode built and
     reviewed; dust brush; infrared lock-up fixed (`FS S` / `ESC #` re-arm).

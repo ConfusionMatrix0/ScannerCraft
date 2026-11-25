@@ -2892,7 +2892,7 @@ fn human_mib(bytes: f64) -> String {
 }
 
 /// Show a written file in the system file manager.
-fn reveal(path: &std::path::Path) {
+pub(super) fn reveal(path: &std::path::Path) {
     #[cfg(target_os = "windows")]
     let r = {
         use std::os::windows::process::CommandExt;
@@ -3061,6 +3061,7 @@ impl eframe::App for App {
         self.options_window(&ctx);
         self.preset_dialogs(&ctx);
         self.it8_window(&ctx);
+        self.focus_tune_window(&ctx);
         self.metadata_window(&ctx);
         self.neg_profile_editor_window(&ctx);
         self.debug_screenshot(&ctx);

@@ -88,6 +88,15 @@ pub enum Task {
         target_size: (u32, u32),
     },
     Export(Box<Export>),
+    /// Holder focus tuning: one color pass per spot (focus tuning spec §6).
+    FocusSpots {
+        holder: Holder,
+        dpi: u32,
+        /// Source-normalised spot rectangles.
+        rects: Vec<[f32; 4]>,
+        /// The holder position being scanned (1 = lowest), for the status text.
+        position: usize,
+    },
 }
 
 /// Scan or batch scan: frames to produce from the current source.
@@ -137,6 +146,8 @@ pub enum Msg {
     },
     /// Export finished: summary and the files written.
     Saved(String, Vec<PathBuf>),
+    /// The spot scans of one holder focus tuning position, in spot order.
+    FocusSpots(Vec<Image16>),
     Cancelled,
     Error(String),
 }
@@ -629,6 +640,13 @@ pub fn start(ctx: egui::Context) -> Workers {
                 )
                 .map(Msg::ZoomLongLoaded),
                 Task::Export(e) => export(*e, &msg_tx, &ctx, &stop).map(|(t, p)| Msg::Saved(t, p)),
+                Task::FocusSpots {
+                    holder,
+                    dpi,
+                    rects,
+                    position,
+                } => focus_spots(holder, dpi, &rects, position, &msg_tx, &ctx, &stop)
+                    .map(Msg::FocusSpots),
             };
             let m = match r {
                 Ok(m) => m,
@@ -1062,6 +1080,58 @@ fn zoom_extra_pass(
     }
     rep.send(1.0, "Finished");
     Ok(Arc::new(img))
+}
+
+/// Scan each spot of one holder focus tuning position (focus tuning spec §6): one session,
+/// one linear 16-bit color pass per spot, like a zoom prescan.
+fn focus_spots(
+    holder: Holder,
+    dpi: u32,
+    rects: &[[f32; 4]],
+    position: usize,
+    tx: &Sender<Msg>,
+    ctx: &egui::Context,
+    stop: &AtomicBool,
+) -> Result<Vec<Image16>> {
+    let mut rep = Reporter::new(
+        tx,
+        ctx,
+        stop,
+        false,
+        Orientation::default(),
+        false,
+        [0.0, 0.0, 1.0, 1.0],
+    );
+    rep.status.title = format!("Focus Tuning {dpi} PPI, position {position}");
+    rep.send(0.0, "Opening scanner");
+    let mut s = scanner::open()?;
+    let (fw, fh) = scanner::scan_area(&mut s, holder, dpi)?;
+    let n = rects.len().max(1);
+    let span = 1.0 / n as f32;
+    let mut out = Vec::with_capacity(rects.len());
+    for (i, r) in rects.iter().enumerate() {
+        let px = |v: f32, m: u32| ((v.clamp(0.0, 1.0) * m as f32).round() as u32).min(m);
+        let x0 = px(r[0].min(r[2]), fw).min(fw.saturating_sub(1));
+        let y0 = px(r[1].min(r[3]), fh).min(fh.saturating_sub(1));
+        let x1 = px(r[0].max(r[2]), fw).max(x0 + 1).min(fw);
+        let y1 = px(r[1].max(r[3]), fh).max(y0 + 1).min(fh);
+        rep.status.counter = Some((i + 1, n));
+        rep.area = *r;
+        let label = format!("Position {position}: spot {} of {n}", i + 1);
+        let img = scanner::pass(
+            &mut s,
+            holder,
+            dpi,
+            (x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)),
+            false,
+            1.0,
+            stop,
+            &mut |ev| rep.block(ev, i as f32 * span, span, &label),
+        )?;
+        out.push(img);
+    }
+    rep.send(1.0, "Finished");
+    Ok(out)
 }
 
 /// Convert a 3-channel 16-bit RGB image to 1-channel 16-bit luminance grayscale (TC-11).

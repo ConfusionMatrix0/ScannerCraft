@@ -345,6 +345,32 @@ impl App {
             );
         }
 
+        // Holder focus tuning spots with their corner labels (focus tuning spec §4 step 6).
+        if let Some(spots) = self.focus_spots_overlay() {
+            let col = Color32::from_rgb(255, 150, 40);
+            for (r, label) in spots {
+                let a = o.to_display(r[0], r[1]);
+                let b = o.to_display(r[2], r[3]);
+                let sr = Rect::from_two_pos(
+                    to_screen(Pos2::new(a.0, a.1)),
+                    to_screen(Pos2::new(b.0, b.1)),
+                );
+                painter.rect_stroke(
+                    sr,
+                    CornerRadius::ZERO,
+                    Stroke::new(2.0, col),
+                    StrokeKind::Outside,
+                );
+                painter.text(
+                    sr.center_top() - Vec2::new(0.0, 4.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    label,
+                    egui::FontId::proportional(12.0),
+                    col,
+                );
+            }
+        }
+
         // Draw live IT8.7 patch grid overlay inside the active frame while IT8 Calibration is open.
         if self.show_it8 {
             let f = &self.frames[self.active];
