@@ -41,8 +41,11 @@ pub(super) struct FocusTune {
     dpi: u32,
     active_only: bool,
     save_scans: bool,
-    /// Spots fixed at Start (source-normalised), and their display labels.
+    /// The spots (source-normalised): placed from the frames when the tool opens, moved
+    /// by dragging on the preview during Setup, fixed from Start on (spec §4 step 7).
     spots: Option<[SpotRect; SPOT_COUNT]>,
+    /// The spot being dragged and the pointer's offset from its display centre.
+    drag: Option<(usize, egui::Vec2)>,
     labels: [&'static str; SPOT_COUNT],
     /// Scores by position index (0 = position 1) and spot.
     scores: Vec<[Option<f64>; SPOT_COUNT]>,
@@ -68,6 +71,7 @@ impl Default for FocusTune {
             active_only: false,
             save_scans: false,
             spots: None,
+            drag: None,
             labels: ["", "", "", "", "Centre"],
             scores: Vec::new(),
             levels: [None; SPOT_COUNT],
@@ -223,16 +227,101 @@ impl App {
         }
     }
 
-    /// The spots to draw on the preview: fixed once started, else placed from the current
-    /// frames (spec §4).
-    pub(super) fn focus_spots_overlay(&self) -> Option<Vec<(SpotRect, &'static str)>> {
-        let ft = self.focus_tune.as_ref()?;
-        let spots = match ft.spots {
-            Some(s) => s,
-            None => self.place_focus_spots(ft.active_only)?,
+    /// The preview while the tool is open (spec §4 step 7): the frames are hidden and take
+    /// no input; the spots are drawn with their labels and can be dragged during Setup.
+    /// `to_screen` / `to_norm` map display-normalised points to the screen and back.
+    pub(super) fn focus_canvas(
+        &mut self,
+        painter: &egui::Painter,
+        resp: &egui::Response,
+        img_rect: egui::Rect,
+        to_screen: impl Fn(egui::Pos2) -> egui::Pos2,
+        to_norm: impl Fn(egui::Pos2) -> egui::Pos2,
+    ) {
+        use egui::{CornerRadius, Pos2, Rect, Stroke, StrokeKind};
+        let o = self.orientation;
+        let Some(ft) = self.focus_tune.as_mut() else {
+            return;
         };
-        let labels = labels_for(&spots, self.orientation);
-        Some(spots.into_iter().zip(labels).collect())
+        let Some(spots) = ft.spots.as_mut() else {
+            return;
+        };
+        let editable = ft.step == Step::Setup;
+        // display-normalised rectangle of a spot
+        let disp = |r: &SpotRect| {
+            let a = o.to_display(r[0], r[1]);
+            let b = o.to_display(r[2], r[3]);
+            Rect::from_two_pos(Pos2::new(a.0, a.1), Pos2::new(b.0, b.1))
+        };
+        let screen = |r: &SpotRect| {
+            let d = disp(r);
+            Rect::from_two_pos(to_screen(d.min), to_screen(d.max))
+        };
+        let hit = |p: Pos2, spots: &[SpotRect; SPOT_COUNT]| {
+            (0..SPOT_COUNT)
+                .rev()
+                .find(|&i| screen(&spots[i]).expand(4.0).contains(p))
+        };
+        if editable {
+            if let Some(p) = resp.hover_pos()
+                && (ft.drag.is_some() || hit(p, spots).is_some())
+            {
+                resp.ctx.set_cursor_icon(if ft.drag.is_some() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                });
+            }
+            if resp.drag_started()
+                && let Some(p) = resp.interact_pointer_pos()
+                && let Some(i) = hit(p, spots)
+            {
+                ft.drag = Some((i, to_norm(p) - disp(&spots[i]).center()));
+            }
+            if let Some((i, off)) = ft.drag
+                && resp.dragged()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                let d = disp(&spots[i]);
+                let half = d.size() / 2.0;
+                let c = to_norm(p) - off;
+                // the spot keeps its size and stays wholly on the scan area
+                let c = Pos2::new(
+                    c.x.clamp(half.x, 1.0 - half.x),
+                    c.y.clamp(half.y, 1.0 - half.y),
+                );
+                let nd = Rect::from_center_size(c, d.size());
+                let a = o.to_source(nd.min.x, nd.min.y);
+                let b = o.to_source(nd.max.x, nd.max.y);
+                spots[i] = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
+            }
+            if resp.drag_stopped() {
+                ft.drag = None;
+            }
+        }
+        let labels = labels_for(spots, o);
+        let painter = painter.with_clip_rect(img_rect.expand(16.0));
+        for (i, r) in spots.iter().enumerate() {
+            let col = if ft.drag.is_some_and(|(d, _)| d == i) {
+                Color32::from_rgb(255, 200, 90)
+            } else {
+                Color32::from_rgb(255, 150, 40)
+            };
+            let sr = screen(r);
+            painter.rect_stroke(
+                sr,
+                CornerRadius::ZERO,
+                Stroke::new(2.0, col),
+                StrokeKind::Outside,
+            );
+            painter.text(
+                sr.center_top() - egui::Vec2::new(0.0, 4.0),
+                egui::Align2::CENTER_BOTTOM,
+                labels[i],
+                egui::FontId::proportional(12.0),
+                col,
+            );
+        }
     }
 
     fn place_focus_spots(&self, active_only: bool) -> Option<[SpotRect; SPOT_COUNT]> {
@@ -411,6 +500,13 @@ impl App {
         if self.focus_tune.is_none() {
             return;
         }
+        // place the spots from all frames as soon as there is a prescan to place them on
+        if self.focus_tune.as_ref().is_some_and(|f| f.spots.is_none()) {
+            let spots = self.place_focus_spots(false);
+            if let Some(ft) = self.focus_tune.as_mut() {
+                ft.spots = spots;
+            }
+        }
         let mut open = true;
         let blocked = self.focus_blocked();
         let busy = self.busy;
@@ -440,13 +536,26 @@ impl App {
             return;
         }
         match action {
+            Some(Act::Place(active_only)) => {
+                let spots = self.place_focus_spots(active_only);
+                if let Some(ft) = self.focus_tune.as_mut() {
+                    ft.active_only = active_only;
+                    match spots {
+                        Some(s) => {
+                            ft.spots = Some(s);
+                            ft.message = None;
+                        }
+                        None => ft.message = Some("No frames to place the spots on.".into()),
+                    }
+                }
+            }
             Some(Act::Start) => {
-                let active_only = self.focus_tune.as_ref().is_some_and(|f| f.active_only);
-                match self.place_focus_spots(active_only) {
+                let spots = self.focus_tune.as_ref().and_then(|f| f.spots);
+                match spots {
                     Some(spots) => {
                         let labels = labels_for(&spots, self.orientation);
                         let ft = self.focus_tune.as_mut().expect("open");
-                        ft.spots = Some(spots);
+                        ft.drag = None;
                         ft.labels = labels;
                         ft.scores = vec![[None; SPOT_COUNT]; ft.positions];
                         ft.levels = [None; SPOT_COUNT];
@@ -487,6 +596,8 @@ impl App {
                         dpi: ft.dpi,
                         active_only: ft.active_only,
                         save_scans: ft.save_scans,
+                        // the spots stay where the user put them
+                        spots: ft.spots,
                         ..FocusTune::default()
                     };
                     *ft = keep;
@@ -508,6 +619,8 @@ impl App {
 }
 
 enum Act {
+    /// Place the spots afresh from all frames (false) or the active frame (true).
+    Place(bool),
     Start,
     Scan(usize),
     Cancel,
@@ -520,7 +633,9 @@ fn setup_ui(ui: &mut egui::Ui, ft: &mut FocusTune, blocked: Option<&str>, act: &
     ui.label(
         "Finds the holder height that gives the sharpest scan. Small spots near each \
          corner of the film (and one in the middle) are scanned at every height position; \
-         the orange squares on the preview show where. Load film near all four corners          of the holder so each corner adjuster gets its own reading.",
+         the orange squares on the preview show where; drag them to move them. Load film \
+         near all four corners of the holder so each corner adjuster gets its own reading. \
+         The frames are hidden while this window is open.",
     );
     ui.add_space(6.0);
     egui::Grid::new("focus_setup")
@@ -557,10 +672,14 @@ fn setup_ui(ui: &mut egui::Ui, ft: &mut FocusTune, blocked: Option<&str>, act: &
                 ui.radio_value(&mut ft.dpi, 3200, "3200 ppi");
             });
             ui.end_row();
-            ui.label("Spots from");
+            ui.label("Place spots");
             ui.horizontal(|ui| {
-                ui.radio_value(&mut ft.active_only, false, "All frames");
-                ui.radio_value(&mut ft.active_only, true, "Active frame");
+                if ui.button("From All Frames").clicked() {
+                    *act = Some(Act::Place(false));
+                }
+                if ui.button("From Active Frame").clicked() {
+                    *act = Some(Act::Place(true));
+                }
             });
             ui.end_row();
             ui.label("Save spot scans");

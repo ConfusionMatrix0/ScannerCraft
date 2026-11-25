@@ -52,7 +52,9 @@ Setup ──Start──▶ Prompt(k=0) ──Scan──▶ Scanning(k) ──don
      (position `N` first, then lower one notch per step). Default Lowest;
    - **Resolution**: 2400 ppi (default) or 3200 ppi [I: 2400 is the GT-X980's useful
      optical limit; 3200 is offered for comparison];
-   - **Spots from**: All frames (default) or Active frame (§4);
+   - **where the spots go**: placed from all frames when the tool opens (§4); *Place spots:
+     From All Frames / From Active Frame* places them again; any spot can be dragged
+     (§4 step 7);
    - **Save spot scans**: off by default; when on, every spot scan is written as a 16-bit
      TIFF next to the report (§7) for later analysis.
 2. **Prompt(k)**, `k = 0 … N−1`: the position to set is `p_k = k + 1` (Lowest first) or
@@ -74,8 +76,8 @@ scan area in scanner orientation, frames-prescan spec), converted to inches with
 area size so that spots are square on the film.
 
 Input: the frame rectangles `F_j = [x0, y0, x1, y1]` (ordered so `x0 < x1`, `y0 < y1`; the
-fine rotation angle is ignored). With **All frames** this is every frame on the prescan;
-with **Active frame** only the active one.
+fine rotation angle is ignored). With **From All Frames** this is every frame on the
+prescan; with **From Active Frame** only the active one.
 
 1. Frames whose shorter side is under **twice the spot side** (0.5 in) are left out, unless
    no frame is that large (a small hand-drawn frame would otherwise pull a corner spot
@@ -90,9 +92,15 @@ with **Active frame** only the active one.
    nearest to it; the spot sits at that frame's centre.
 5. Each spot is a square of side **0.25 in** about its centre, clamped to the scan area.
 6. The spots are **labelled for the user in display orientation** (after Rot/Flip): a corner
-   spot is *top left*, *top right*, *bottom left* or *bottom right* by which side of the centre
-   of `B` its centre falls on as displayed. The preview draws each spot with its label while
-   the tool is open, so the user can see which adjuster each one belongs to.
+   spot is *top left*, *top right*, *bottom left* or *bottom right* by which side of the
+   mean of the four corner spot centres its centre falls on as displayed. The preview draws
+   each spot with its label while the tool is open, so the user can see which adjuster each
+   one belongs to. Labels follow the spots as they are moved, and are fixed at Start.
+7. **Moving spots.** While the tool is open the preview **hides the frames**, and they take
+   no pointer input, so a spot inside a frame can be grabbed. During Setup the user can drag
+   any spot anywhere on the scan area; it keeps its size and stays wholly on the area. From
+   Start on the spots are fixed, so every position scans the same film. Closing the tool
+   shows the frames again, unchanged.
 
 Inset by a quarter of the frame keeps the spot on image content (not the unexposed gap or
 the holder edge) even if the holder sits slightly differently after it is taken out and put
