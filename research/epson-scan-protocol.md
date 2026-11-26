@@ -297,6 +297,12 @@ Both use the same resolution, area, depth, color code `0x12` and gamma tables.
     and a status stuck at "Calibrating 0 %" looked hung. So the pass reports two phases
     before data: "Warming up lamp" while the lamp status (§2 step 2) reports busy, then
     "Calibrating" until the first block.
+  - [HW 2026-11-26] On a scanner left idle for a long time, the lamp status never
+    reported busy: not at idle, not before a film-area pass (100 ppi, 16-bit), not after.
+    The pass went straight to "Calibrating", and the first block came 5.4 s later (7.3 s
+    for the whole pass from opening). [I] The GT-X980's LED light source needs no
+    warm-up, so "Warming up lamp" will rarely or never show on this model. The phase stays
+    for scanners whose status does report it. Not checked: a reflective pass from cold.
 - **Not found:** any per-model horizontal offset or lens correction for the GT-X980.
 
 ## 6. Hardware observations [HW]
