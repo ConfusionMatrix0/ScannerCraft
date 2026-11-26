@@ -31,12 +31,12 @@ Delete or update it when the work below is done.
      (prescan vs final-scan raw levels).
   4. **IR Dust on E100 above 1200 ppi:** re-run the frame 4 scan, check dust removal with
      the (0, 0) offset fallback, decide whether slides need their own infrared alignment.
-  5. **Lamp warm-up status** on a cold scanner (never seen yet).
+  5. ~~Lamp warm-up status~~: checked 2026-11-26 on an idle scanner; the lamp never reports
+     busy (LED source), calibration took 5.4 s (protocol spec §5).
   6. **Touchscreen Mode:** the dialogs not opened in the review (Info, Metadata, Custom
      Negative Profile, Find Frames, Batch Export) and a real touchscreen.
-  7. **Software Dust for B&W: shelved** (soft-dust spec §4e). The detector on `main` is the
-     erratic one; resume only when the user asks. A stop-gap (hide its sliders or restore
-     the old detector) has been offered, not decided.
+  7. **Software Dust for B&W: shelved** (soft-dust spec §4e). Reverted 2026-11-26 to the
+     earlier detector (the user's choice); the redesign starts from `87ddf35` when asked.
   8. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
      quality mapping [I].
   9. Not started (README status): holder slot templates, reflective scanning, Linux and
@@ -71,7 +71,7 @@ All merged to `main`. The user hand-tested the first two in the app.
   (color adjust Q4). Ektachrome 100D has not been compared on a real E-6 slide.
 - More stocks from the same dataset (Velvia 50, Provia 100F, …) could be added through
   `tools/import_slide_dyes.py` (color adjust Q5).
-- The CLI still has `--film kodachrome` (dust mode plus Kodachrome 64 by default).
+- ~~The CLI's `--film kodachrome`~~: removed 2026-11-26; use `--film slide --slide-film kodachrome64`.
 
 ## Hardware test on the GT-X980, 2026-11-21 (done, from the desktop app)
 

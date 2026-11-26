@@ -94,6 +94,33 @@ impl FocusTune {
         }
     }
 
+    /// Store the scores of scan-order step `k` under its position and move on to the next
+    /// prompt, or to Results after the last step (spec §3 step 3). True when finished.
+    fn record(&mut self, k: usize, scores: &[f64]) -> bool {
+        let p = self.position_at(k);
+        for (s, &v) in scores.iter().enumerate().take(SPOT_COUNT) {
+            self.scores[p][s] = Some(v);
+        }
+        if k + 1 < self.positions {
+            self.step = Step::Prompt(k + 1);
+            false
+        } else {
+            self.step = Step::Results;
+            true
+        }
+    }
+
+    /// The running scan was cancelled or failed: back to its prompt, scores unchanged
+    /// (spec §3 step 3).
+    fn scan_failed(&mut self, why: &str) {
+        if let Some(k) = self.scanning.take() {
+            self.step = Step::Prompt(k);
+            self.message = Some(format!(
+                "The scan did not finish ({why}). Press Scan to try again."
+            ));
+        }
+    }
+
     /// Spot indices in table order: top left, top right, bottom left, bottom right, centre.
     fn table_order(&self) -> [usize; SPOT_COUNT] {
         let rank = |l: &str| match l {
@@ -384,7 +411,6 @@ impl App {
         let p = ft.position_at(k);
         let mut saved_err = None;
         for (s, img) in imgs.iter().enumerate().take(SPOT_COUNT) {
-            ft.scores[p][s] = Some(focus::sharpness(img));
             let (lo, hi) = *ft.levels[s].get_or_insert_with(|| levels_of(img));
             let tex = ctx.load_texture(
                 format!("focus_{p}_{s}"),
@@ -407,24 +433,18 @@ impl App {
                 }
             }
         }
+        let scores: Vec<f64> = imgs.iter().map(focus::sharpness).collect();
+        let finished = ft.record(k, &scores);
         ft.message = saved_err;
-        if k + 1 < ft.positions {
-            ft.step = Step::Prompt(k + 1);
-        } else {
-            ft.step = Step::Results;
+        if finished {
             self.focus_write_report();
         }
     }
 
     /// A focus tuning scan was cancelled or failed: back to its prompt (spec §3 step 3).
     pub(super) fn focus_scan_failed(&mut self, why: &str) {
-        if let Some(ft) = self.focus_tune.as_mut()
-            && let Some(k) = ft.scanning.take()
-        {
-            ft.step = Step::Prompt(k);
-            ft.message = Some(format!(
-                "The scan did not finish ({why}). Press Scan to try again."
-            ));
+        if let Some(ft) = self.focus_tune.as_mut() {
+            ft.scan_failed(why);
         }
     }
 
@@ -849,6 +869,94 @@ mod tests {
         ft.start_high = true;
         assert_eq!(ft.position_at(0), 4);
         assert_eq!(ft.position_at(4), 0);
+    }
+
+    /// A started run: spots fixed, labels set, empty scores (as Start leaves it).
+    fn started(positions: usize, start_high: bool) -> FocusTune {
+        let spots = [
+            [0.1, 0.1, 0.2, 0.2],
+            [0.8, 0.1, 0.9, 0.2],
+            [0.1, 0.8, 0.2, 0.9],
+            [0.8, 0.8, 0.9, 0.9],
+            [0.45, 0.45, 0.55, 0.55],
+        ];
+        FocusTune {
+            positions,
+            start_high,
+            labels: labels_for(&spots, crate::state::Orientation::default()),
+            spots: Some(spots),
+            scores: vec![[None; SPOT_COUNT]; positions],
+            step: Step::Prompt(0),
+            ..FocusTune::default()
+        }
+    }
+
+    /// Scores for position index `p` (0 = lowest): each corner peaks at its own position,
+    /// the centre at position 3.
+    fn scores_at(p: usize) -> Vec<f64> {
+        let peak = |best: usize| 100.0 - 10.0 * (p as f64 - best as f64).powi(2);
+        vec![peak(1), peak(2), peak(2), peak(3), peak(2)]
+    }
+
+    #[test]
+    fn a_full_run_walks_the_prompts_and_reports_each_corner() {
+        // highest first: scan order 5, 4, 3, 2, 1
+        let mut ft = started(5, true);
+        for k in 0..5 {
+            assert_eq!(ft.step, Step::Prompt(k));
+            ft.scanning = Some(k);
+            if k == 2 {
+                // a cancelled scan returns to the same prompt and stores nothing
+                ft.scan_failed("cancelled");
+                assert_eq!(ft.step, Step::Prompt(2));
+                assert!(ft.scores[2].iter().all(Option::is_none));
+                assert!(ft.message.as_deref().unwrap().contains("cancelled"));
+                ft.scanning = Some(k);
+            }
+            ft.scanning.take();
+            let finished = ft.record(k, &scores_at(ft.position_at(k)));
+            assert_eq!(finished, k == 4);
+        }
+        assert_eq!(ft.step, Step::Results);
+        // the scores sit under their positions, not the scan order
+        assert_eq!(ft.scores[0][0], Some(90.0));
+        assert_eq!(ft.scores[4][3], Some(90.0));
+
+        let res = ft.results();
+        let best: Vec<usize> = res.iter().map(|r| r.as_ref().unwrap().best).collect();
+        assert_eq!(best, vec![1, 2, 2, 3, 2]);
+
+        let report = App::focus_report_text(&ft);
+        assert!(report.contains("Top left: position 2"), "{report}");
+        assert!(report.contains("Top right: position 3"), "{report}");
+        assert!(report.contains("Bottom left: position 3"), "{report}");
+        assert!(report.contains("Bottom right: position 4"), "{report}");
+        assert!(
+            report.contains("Centre (information only): position 3"),
+            "{report}"
+        );
+        assert!(
+            report.contains("All four corners at one setting: position 3"),
+            "{report}"
+        );
+        // the table rows follow the display order
+        let tl = report.find("\nTop left ").unwrap();
+        let br = report.find("\nBottom right ").unwrap();
+        assert!(tl < br);
+    }
+
+    #[test]
+    fn rescanning_a_position_replaces_its_scores() {
+        let mut ft = started(3, false);
+        for k in 0..3 {
+            ft.record(k, &[1.0; SPOT_COUNT]);
+        }
+        assert_eq!(ft.step, Step::Results);
+        // Rescan Last goes back to the last prompt; its new scores replace the old ones
+        ft.step = Step::Prompt(2);
+        assert!(ft.record(2, &[5.0; SPOT_COUNT]));
+        assert_eq!(ft.scores[2][0], Some(5.0));
+        assert_eq!(ft.scores[1][0], Some(1.0));
     }
 
     #[test]
