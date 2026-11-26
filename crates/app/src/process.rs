@@ -36,8 +36,8 @@ pub struct ProcessArgs {
     dpi: u32,
     #[arg(long, value_enum, default_value_t = FilmArg::Negative)]
     film: FilmArg,
-    /// Slide film color from the film's dye spectra (color adjust spec §3b). Defaults to
-    /// Kodachrome 64 with `--film kodachrome` and to none otherwise.
+    /// Slide film color from the film's dye spectra (color adjust spec §3b); none by
+    /// default. `kodachrome64` also switches infrared dust removal to its Kodachrome mode.
     #[arg(long, value_enum)]
     slide_film: Option<SlideFilmArg>,
     /// Strength of the slide film color in percent.
@@ -248,7 +248,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
                 profile: Box::new(profile),
             }
         }
-        FilmArg::Slide | FilmArg::Kodachrome => ToneInput::Gamma {
+        FilmArg::Slide => ToneInput::Gamma {
             gamma_in: 1.0,
             gamma_out: a.gamma,
         },
@@ -257,11 +257,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     let dust = a.dust.then(|| dust::Settings {
         strength: a.dust_strength.clamp(1, 20),
         size: a.dust_size.clamp(1, 10),
-        mode: match a.film {
-            FilmArg::Negative => dust::FilmMode::Negative,
-            FilmArg::Slide => dust::FilmMode::Slide,
-            FilmArg::Kodachrome => dust::FilmMode::Kodachrome,
-        },
+        mode: crate::dust_mode(a.film, a.slide_film),
         dpi: a.dpi,
         ..Default::default()
     });
@@ -349,9 +345,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     // slide film color on the linear data (color adjust spec §3b)
     let slide_film = match (a.slide_film, a.film) {
         (Some(SlideFilmArg::None), _) => None,
-        (Some(SlideFilmArg::Kodachrome64), _) | (None, FilmArg::Kodachrome) => {
-            Some(imgproc::slidefilm::SlideFilm::Kodachrome64)
-        }
+        (Some(SlideFilmArg::Kodachrome64), _) => Some(imgproc::slidefilm::SlideFilm::Kodachrome64),
         (Some(SlideFilmArg::Ektachrome100d), _) => {
             Some(imgproc::slidefilm::SlideFilm::Ektachrome100D)
         }
@@ -375,7 +369,6 @@ pub fn process(a: ProcessArgs) -> Result<()> {
             detection: a.soft_dust_detection.clamp(1, 20),
             defect_size: a.soft_dust_size.clamp(1, 10),
             extension: a.soft_dust_extension.min(10),
-            dpi: a.dpi,
             ..Default::default()
         }),
         cms_in,

@@ -299,9 +299,10 @@ than 4096 pixels. Then:
   removal spec). Frames saved with the former Kodachrome image type load as Positive with
   no film. The panel is hidden for Negative frames and RAW output; its Reset restores None
   and 100 %.
-- CLI: `--slide-film none|kodachrome64|ektachrome100d` (default: Kodachrome 64 with
-  `--film kodachrome`, none otherwise), `--film-strength` (percent) and `--channel-width`
-  (w in nm, 10..200).
+- CLI: `--slide-film none|kodachrome64|ektachrome100d` (default: none), `--film-strength`
+  (percent) and `--channel-width` (w in nm, 10..200). As in the app, `--film slide` with
+  `--slide-film kodachrome64` also selects the Kodachrome infrared dust mode (`process` and
+  `clean`); the former `--film kodachrome` was removed 2026-11-26.
 
 **Choosing w** [I]. The scanner's channel responses are unknown, and they control how much
 color the model adds. On a Kodachrome 64 test slide (Taos street scene, per-channel

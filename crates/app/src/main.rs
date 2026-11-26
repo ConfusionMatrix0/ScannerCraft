@@ -138,15 +138,28 @@ fn parse_rgb(s: &str) -> Result<[f64; 3], String> {
 pub(crate) enum FilmArg {
     Negative,
     Slide,
-    Kodachrome,
 }
 
 /// Slide film color (color adjust spec §3b).
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum SlideFilmArg {
     None,
     Kodachrome64,
     Ektachrome100d,
+}
+
+/// Infrared dust removal mode, as the app chooses it: Kodachrome's dyes absorb infrared,
+/// so a slide with Kodachrome 64 chosen gets the Kodachrome mode (infrared dust removal
+/// spec §2a).
+pub(crate) fn dust_mode(
+    film: FilmArg,
+    slide_film: Option<SlideFilmArg>,
+) -> imgproc::dust::FilmMode {
+    match (film, slide_film) {
+        (FilmArg::Negative, _) => imgproc::dust::FilmMode::Negative,
+        (FilmArg::Slide, Some(SlideFilmArg::Kodachrome64)) => imgproc::dust::FilmMode::Kodachrome,
+        (FilmArg::Slide, _) => imgproc::dust::FilmMode::Slide,
+    }
 }
 
 #[derive(clap::Args)]
@@ -167,6 +180,9 @@ struct CleanArgs {
     dpi: u32,
     #[arg(long, value_enum, default_value_t = FilmArg::Negative)]
     film: FilmArg,
+    /// The slide film; `kodachrome64` with `--film slide` uses the Kodachrome mode.
+    #[arg(long, value_enum)]
+    slide_film: Option<SlideFilmArg>,
     /// Detection strength, 1–20.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=20))]
     strength: u8,
@@ -436,11 +452,7 @@ fn clean(a: CleanArgs) -> Result<()> {
         } else {
             dust::Repair::Inpaint
         },
-        mode: match a.film {
-            FilmArg::Negative => dust::FilmMode::Negative,
-            FilmArg::Slide => dust::FilmMode::Slide,
-            FilmArg::Kodachrome => dust::FilmMode::Kodachrome,
-        },
+        mode: dust_mode(a.film, a.slide_film),
         dpi: a.dpi,
         offset: a.offset,
         ..dust::Settings::default()
