@@ -146,24 +146,22 @@ impl DustMode {
 /// Software dust removal (without IR) defect polarity (`software-dust-removal.md` §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SoftDustPolarity {
-    /// Dust as it is on film: it blocks light (soft-dust spec §4d step 2).
-    #[default]
-    Auto,
     Dark,
     Bright,
+    /// Settings saved with the shelved detector's "Auto" (soft-dust spec §4e) load as Both.
+    #[default]
+    #[serde(alias = "Auto")]
     Both,
 }
 
 impl SoftDustPolarity {
-    pub const ALL: [SoftDustPolarity; 4] = [
-        SoftDustPolarity::Auto,
+    pub const ALL: [SoftDustPolarity; 3] = [
         SoftDustPolarity::Dark,
         SoftDustPolarity::Bright,
         SoftDustPolarity::Both,
     ];
     pub fn label(self) -> &'static str {
         match self {
-            SoftDustPolarity::Auto => "Auto",
             SoftDustPolarity::Dark => "Dark",
             SoftDustPolarity::Bright => "Bright",
             SoftDustPolarity::Both => "Both",

@@ -259,6 +259,9 @@ segmentation network on synthetic dust) is the way past the rule limit.
 
 ## 4d. Our detector and fill (Rust `imgproc::softdust`), 2026-11-22 [I]
 
+> **Not in the code since 2026-11-26:** shelved (§4e) and reverted to the earlier
+> detector. Kept here as the starting point of the redesign.
+
 Our application replaces the reference software's detector (§3) and the onion-peel repair (§4)
 with the method prototyped in §4c. §1–4 remain the record of the reference software's behaviour.
 All lengths below are given at **1600 ppi** and scale with the image's resolution
@@ -395,9 +398,17 @@ range and the preview path were not tested.
 - **Later, if rules stay brittle:** a learned per-component decision on these features,
   or a small segmentation network trained on synthetic dust over clean frames.
 
-**State of the code:** commit `87ddf35` (local, not pushed when shelved) contains the
-§4d filter and its wiring (raw-scan detection, Auto polarity, `dpi` scaling). The
-patch-copy fill (step 9) worked well and is worth keeping in any redesign.
+**State of the code:** commit `87ddf35` contains the §4d filter and its wiring (raw-scan
+detection, Auto polarity, `dpi` scaling). The patch-copy fill (step 9) worked well and is
+worth keeping in any redesign.
+
+**Reverted, 2026-11-26 (user's decision):** `imgproc::softdust` is back to the detector
+and onion-peel repair from before `87ddf35` (§3–4 as implemented then: detection on the
+processed image, Dark / Bright / Both, the defect size scaled with the preview scale).
+The dust brush, its linear size slider and the Loupe mask display from `87ddf35` stay.
+Settings saved with **Auto** polarity load as **Both**. To resume the redesign, start from
+`87ddf35`'s `softdust.rs` (`git show 87ddf35:crates/imgproc/src/softdust.rs`) and the plan
+above.
 
 ## 5. Open questions
 
