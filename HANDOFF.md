@@ -37,12 +37,32 @@ Delete or update it when the work below is done.
      Negative Profile, Find Frames, Batch Export) and a real touchscreen.
   7. **Software Dust for B&W:** redesigned on branch `soft-dust-v2` (soft-dust spec §4f),
      merged into `main` as `8311a94`. Briefing written for that attempt (history, failures,
-     plan): `HANDOFF-software-dust.md`.
-     Note for other tools: the user expected tools not to process on the zoomed-out
-     overview prescan (only once zoomed in on the active frame), and noted that
-     `PREVIEW_SIDE = 1400` in `gui/src/state.rs` downscales loaded files during preview
-     even though `Source::full` is already in memory. Review overview-preview gating and
-     full-res preview handling across the other tools as appropriate.
+     plan): `HANDOFF-software-dust.md`. The user's note about tools on the overview
+     preview is now item 7a.
+  7a. **Detail tools only when zoomed in** (decided by the user 2026-11-26; ready to start:
+     `soft-dust-v2` has landed as `8311a94`, so build on it):
+     - **Overview:** IR Dust, Sharpening, Grain Reduction, Exposure Merge and Software Dust
+       must not process on the zoomed-out overview at all; they run only when zoomed in.
+       The overview shows tone and color only. Today every tool runs on `Source::preview`
+       (long side ≤ `PREVIEW_SIDE = 1400`, `state.rs`); Sharpening and IR Dust scale their
+       settings for it, Grain Reduction and Exposure Merge don't. Software Dust v2 already
+       skips Software Dust when `Target.scale < 0.85` (`build.rs`); apply the same gate to
+       the other four in `build::chain`. In each panel, say that the preview needs a zoom
+       (our own wording). Scans are unaffected (`scale = 1`).
+     - **Scanner zoom prescan stays screen-fit** (`App::zoom_prescan_dpi`): don't scan at
+       the output ppi.
+     - **Bug:** `worker::zoom_prescan` returns `ZoomSource { scale: 1.0 }` although it scans
+       at the screen-fit dpi, below the output ppi. So `Sharpen::scaled_for_preview` and
+       the others treat the zoom preview as full size (Sharpening looks ~3× too strong
+       against a 2400 ppi scan). Set `scale = zoom dpi / output ppi`, and check that the
+       0.85 gate still lets tools run on a normal zoom (a screen-fit zoom is usually well
+       below 0.85 of 2400 ppi, so the gate must distinguish "overview" from "zoomed",
+       e.g. by `zoom_cache.is_some()`, not by scale alone).
+     - **Ask the user first:** zooming into a loaded file, `Source::crop_zoom` shrinks the
+       crop to 1400 px although `Source::full` is in memory. Should a loaded-file zoom be
+       1:1 (full resolution) instead? Not decided.
+     - Record the rule in the frames/prescan spec (§2.4/§2.5) and `ui-layout.md`; build,
+       run the checks, and hand over for the user to test in the app.
   8. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
      quality mapping [I].
   9. Not started (README status): holder slot templates, reflective scanning, Linux and
