@@ -35,7 +35,9 @@ Delete or update it when the work below is done.
      busy (LED source), calibration took 5.4 s (protocol spec §5).
   6. **Touchscreen Mode:** the dialogs not opened in the review (Info, Metadata, Custom
      Negative Profile, Find Frames, Batch Export) and a real touchscreen.
-  7. **Software Dust for B&W:** redesigned on branch `soft-dust-v2` (soft-dust spec §4f).
+  7. **Software Dust for B&W:** redesigned on branch `soft-dust-v2` (soft-dust spec §4f),
+     merged into `main` as `8311a94`. Briefing written for that attempt (history, failures,
+     plan): `HANDOFF-software-dust.md`.
      Note for other tools: the user expected tools not to process on the zoomed-out
      overview prescan (only once zoomed in on the active frame), and noted that
      `PREVIEW_SIDE = 1400` in `gui/src/state.rs` downscales loaded files during preview
