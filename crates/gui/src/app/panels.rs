@@ -1731,6 +1731,17 @@ impl App {
                     }
                 });
                 self.dust_brush_ui(ui, Tool::SoftDust);
+                let preview_scale = self
+                    .zoom_cache
+                    .as_ref()
+                    .map(|zc| zc.scale)
+                    .or_else(|| self.source.as_ref().map(|src| src.preview_scale));
+                if preview_scale.is_some_and(|sc| sc < 0.85) {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(230, 190, 90),
+                        "Zoom in to 1:1 to preview Software Dust (runs on the final scan).",
+                    );
+                }
                 ui.weak(
                     "Software dust removal for B&W silver film, positive slide film, and prints.",
                 );
@@ -2248,17 +2259,23 @@ impl App {
             let b = s.dust_brush_of_mut(tool);
             ui.horizontal(|ui| {
                 ui.label("Brush");
+                let modes: &[crate::state::BrushMode] = if tool == Tool::SoftDust {
+                    &crate::state::BrushMode::ALL_SOFT_DUST
+                } else {
+                    &crate::state::BrushMode::ALL
+                };
                 egui::ComboBox::from_id_salt(("dust_brush_mode", tool as u8))
                     .selected_text(b.mode.label())
                     .width(96.0)
                     .show_ui(ui, |ui| {
-                        for m in crate::state::BrushMode::ALL {
+                        for &m in modes {
                             ui.selectable_value(&mut b.mode, m, m.label());
                         }
                     })
                     .response
                     .on_hover_text(
                         "Clean here: look for dust only where you paint (green). \
+                         Focus here: boost sensitivity inside the painted area for faint hairs or edges (cyan). \
                          Ignore here: leave the painted areas alone (red). \
                          With nothing painted the tool works on the whole frame.",
                     );

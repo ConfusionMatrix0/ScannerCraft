@@ -358,25 +358,24 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
         ..Default::default()
     });
 
-    // the earlier detector (soft-dust spec §3–4); the §4d detector is shelved (§4e)
-    let soft_dust = s.active(Tool::SoftDust).then(|| {
-        let scaled_size =
-            ((f32::from(s.soft_dust_size) * t.scale.min(1.0)).round() as u8).clamp(1, 10);
-        softdust::Settings {
-            detection: s.soft_dust_detection.clamp(1, 20),
-            defect_size: scaled_size,
-            extension: s.soft_dust_extension.min(10),
-            polarity: match s.soft_dust_polarity {
-                SoftDustPolarity::Dark => softdust::Polarity::Dark,
-                SoftDustPolarity::Bright => softdust::Polarity::Bright,
-                SoftDustPolarity::Both => softdust::Polarity::Both,
-            },
-            mode: match s.soft_dust_mode {
-                SoftDustMode::Correct => softdust::Mode::Correct,
-                SoftDustMode::Mark => softdust::Mode::Mark,
-            },
-            sparse: false,
-        }
+    // Software dust removal (soft-dust spec §4f): skip on downscaled overview previews
+    // (scale < 0.85), where thin 1-px hairs are blurred by downscaling; run on 1:1 zoom
+    // preview and final scan.
+    let soft_dust = (s.active(Tool::SoftDust) && t.scale >= 0.85).then(|| softdust::Settings {
+        detection: s.soft_dust_detection.clamp(1, 20),
+        defect_size: s.soft_dust_size.clamp(1, 10),
+        extension: s.soft_dust_extension.min(10),
+        polarity: match s.soft_dust_polarity {
+            SoftDustPolarity::Auto => softdust::Polarity::Auto,
+            SoftDustPolarity::Dark => softdust::Polarity::Dark,
+            SoftDustPolarity::Bright => softdust::Polarity::Bright,
+            SoftDustPolarity::Both => softdust::Polarity::Both,
+        },
+        mode: match s.soft_dust_mode {
+            SoftDustMode::Correct => softdust::Mode::Correct,
+            SoftDustMode::Mark => softdust::Mode::Mark,
+        },
+        dpi: t.dpi,
     });
 
     let sharpen = s.active(Tool::Usm).then(|| {

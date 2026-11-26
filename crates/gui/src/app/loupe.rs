@@ -697,10 +697,12 @@ impl App {
         let erase = self.brush_erase || ui.input(|i| i.modifiers.alt);
         let col = if erase {
             Color32::from_gray(235)
-        } else if brush.mode == crate::state::BrushMode::Clean {
-            Color32::from_rgb(60, 220, 90)
         } else {
-            Color32::from_rgb(240, 70, 70)
+            match brush.mode {
+                crate::state::BrushMode::Clean => Color32::from_rgb(60, 220, 90),
+                crate::state::BrushMode::Focus => Color32::from_rgb(60, 200, 255),
+                crate::state::BrushMode::Ignore => Color32::from_rgb(240, 70, 70),
+            }
         };
         let p = ui.painter().with_clip_rect(view);
         p.circle_stroke(

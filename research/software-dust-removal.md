@@ -194,10 +194,15 @@ Our addition, replacing the earlier ignore brush, which only excluded areas and 
 ineffective on its own. The user paints a mask on the frame (shared rules: ui spec §5f,
 `imgproc::brush`):
 
-- **Mode Clean here** (the default for this tool): after Stage D, every detection outside
-  the painted area is cleared (mask code 0), so only the painted areas are marked or
-  repaired.
-- **Mode Ignore here:** every detection inside the painted area is cleared instead.
+- **Mode Clean here** (green overlay; default for this tool): after detection, every
+  detection outside the painted area is cleared (mask code 0), so only the painted areas
+  are marked or repaired.
+- **Mode Focus here** (cyan overlay; added 2026-11-26): normal global detections are kept
+  everywhere, and inside the painted area a local high-sensitivity pass runs on the
+  per-scale robust z-map (`focus_seed = clamp(2.8 − 0.06·(Detection − 10), 2.0, 3.6)`,
+  `focus_grow = 1.8`), relaxing scene-edge, crowding, and ring-texture penalties so faint
+  1-px wisps and lint straddling high-contrast edges are traced and repaired cleanly.
+- **Mode Ignore here** (red overlay): every detection inside the painted area is cleared.
 - **Nothing painted on the frame:** no restriction; the filter runs on the whole frame
   exactly as before. "Nothing painted" is judged on the whole frame, not on the part being
   processed, so a zoomed preview of an unpainted corner of a Clean mask changes nothing.
@@ -402,18 +407,93 @@ range and the preview path were not tested.
 detection, Auto polarity, `dpi` scaling). The patch-copy fill (step 9) worked well and is
 worth keeping in any redesign.
 
-**Reverted, 2026-11-26 (user's decision):** `imgproc::softdust` is back to the detector
-and onion-peel repair from before `87ddf35` (§3–4 as implemented then: detection on the
-processed image, Dark / Bright / Both, the defect size scaled with the preview scale).
-The dust brush, its linear size slider and the Loupe mask display from `87ddf35` stay.
-Settings saved with **Auto** polarity load as **Both**. To resume the redesign, start from
-`87ddf35`'s `softdust.rs` (`git show 87ddf35:crates/imgproc/src/softdust.rs`) and the plan
-above.
+**Reverted, 2026-11-26 (user's decision):** `imgproc::softdust` was temporarily
+reverted to §3–4 (`da4818d`) while the redesign below (§4f) was built.
+
+## 4f. Redesigned detector and fill (Rust `imgproc::softdust`), 2026-11-26 [I] / [HW]
+
+Replaces §4d with fixed-segmentation candidate extraction, per-scale robust top-hat
+normalization, and a single continuous dust score per component so that both `Detection`
+and `Defect size` are strictly monotonic by construction and runtime is bounded `O(W·H)`.
+All physical lengths are defined at **1600 ppi** and scale with `s = dpi / 1600` (odd
+windows rounded up to the next odd integer ≥ 3; areas scaled by `s²`). Arithmetic is
+32-bit floating point (`f64` for box-mean prefix sums); output pixels are rounded and
+clamped to 16-bit unsigned (`0..=65535`).
+
+1. **Detection domain & polarity.** Same as §4d steps 1–2 (`L = log2(Y + 1)` on the raw
+   scan when available, else on the processed image; `Auto` is the default and looks for
+   dark light-blocking defects on the raw scan). `Ls` is a separable 3×3 binomial filter
+   (`[1, 2, 1]/4`, edges replicated) when `odd(3·s) == 3` (preserves 50 % more amplitude on
+   1-px hairs than a flat 3×3 box mean while taming grain), or a DPI-scaled `odd(3·s)` box
+   mean above that.
+2. **Grain floor σ.** `hp = |Ls − box(Ls, odd(5·s))|`; `1.4826 × median(hp)` evaluated on
+   overlapping half-stride tiles (`tile = max(8, round(32·s))`, stride `tile/2`) and
+   bilinearly interpolated between tile centres, floored at `1e-4`.
+3. **Per-scale robust top-hat `z` (independent of `Defect size`).** Fixed multi-scale
+   top-hats at `k ∈ {7, 15, 25}` (scaled to `odd(k·s)`): `closing(Ls, k) − Ls` (dark),
+   `Ls − opening(Ls, k)` (bright), or the maximum of both. Each scale `th_k` is
+   standardized using overlapping half-stride tiles (`tile = max(16, round(48·s))`, stride
+   `tile/2`), bilinearly interpolated for shift-invariance across arbitrary zoom crops:
+   `z_k = max(0, (th_k − med_k) / max(p84_k − med_k, σ))`. Combined score
+   `z = max(z_7, z_15, z_25)`. Automatic global segmentation excludes a narrow
+   `min(round(12·s), W/4, H/4)` px film-edge border, while `z` retains its true edge
+   values so `BrushMode::Focus` works all the way to the image border. This keeps the
+   clean background scale- and DPI-invariant (`p50 ≈ 0.2`, `p95 ≈ 2.0` across both 1600
+   and 2400 ppi) and automatically damps busy textures.
+4. **Fixed candidate segmentation (independent of every slider).** 8-connected hysteresis
+   BFS in raster order of first seed with fixed `SEED_Z = 4.2` and `GROW_Z = 2.4`.
+   Components smaller than `max(3, round(4·s²))` px or exceeding `round(4000·s²)` px in
+   area or `round(500·s)` px in bounding-box extent are discarded (oversized regions still
+   mark visited pixels so percolation and quadratic blowup cannot occur). Candidate
+   extraction is cached per source image (`analyze_cached`), so dragging `Detection`,
+   `Defect size`, `Extension`, or `Mode` skips re-analysis.
+5. **Continuous per-component dust score [I].** Using slider-independent features (coarse
+   strength `peak_z25`, core strength `p75_z`, fine-to-coarse sharpness `th_7 / th_25` on
+   the core — or `max(sharp7, 0.85·sharp15)` for thickness > 5 px — coarse isolation
+   `min(1, peak_z25 / peak_z)`, 4..16 px ring isolation `peak_z / (ring99 + 1)`, ring
+   busyness `z ≥ 3`, 90th-percentile grain-normalized gradient `ring_grad90`, cross-axis
+   tone step `side_step` and `side_ratio`, crowding among fixed candidates with
+   `peak_z ≥ 5.5` within `120·s` px, and a sharpness-gated thin-filament elongation bonus
+   `s_filament = 1.2 · max(0, eff_sharp − 0.65) · ln(1 + max(0, elong − 2))` when
+   `side_ratio < 0.35` and `coarse_ratio > 0.75`):
+
+   ```text
+   score = 0.65·ln(1 + peak_z25) + 0.55·ln(1 + p75_z)
+         + 2.2·(eff_sharp − 0.65) + 1.6·(coarse_ratio − 0.75)
+         + 0.35·min(ring_ratio, 4) − 4.5·busy3 − 0.25·max(0, ring_grad90 − 2.5)
+         − 1.4·min(side_ratio, 2) − 1.5·side_step
+         − 0.35·ln(1 + max(0, crowd − 2))
+         + s_filament
+   ```
+
+   Component thickness is `area / max(4√λ₁, 1) / s` (in 1600-ppi pixels).
+6. **Monotonic slider filtering & brush.** A candidate is kept iff
+   `score ≥ 5.5 − (Detection − 1) · (5.2 / 19)` (`Detection` 1–20, default 10 → 3.04) and
+   `thickness ≤ 3 · Defect size` (`Defect size` 1–10, default 3 → 9 px). The dust brush
+   (§4b) then restricts kept pixels.
+7. **Repair & Mark.** In Correct mode, kept defects (including any `Focus here` brush
+   components) are repaired via the §4d step 9 grain-preserving patch-copy fill. In Mark
+   mode, core defect pixels are painted bright red/magenta (`[65535, 0, 16384]` RGB;
+   `65535` grey) and the `Extension` dilation halo (`round(extension·s)` px around the
+   core) is painted warm amber (`[65535, 42000, 0]` RGB; `52000` grey) so the `Extension`
+   slider gives live visual feedback.
+8. **Preview resolution rule.** On downscaled previews (`scale < 0.85`), the GUI skips
+   Software Dust and shows a panel notice ("Zoom in to 1:1 to preview Software Dust (runs
+   on the final scan)."). 1:1 zoom previews and final scans run the full filter.
+
+**Measured sweeps (release build, `cargo test --release -p app soft_dust_sweep -- --ignored --nocapture`) [HW]:**
+
+| Frame | Analyze | Patch fill (10 / 3) | Total | Max comp | Detection 1 → 20 (Size 3) | Size 1 → 10 (Det 10) | Crop-vs-full IoU |
+|---|---|---|---|---|---|---|---|
+| Test Image 1 (1600 ppi) | 0.24 s | 0.11 s | 0.35 s | 1 260 px | 937 → 16 858 px (monotonic) | 1 771 → 6 130 px (monotonic) | 73.5 % |
+| Test Image 2 (1600 ppi) | 0.16 s | 0.14 s | 0.30 s | 638 px | 1 699 → 40 509 px (monotonic) | 1 618 → 6 991 px (monotonic) | 85.0 % (tile wall) |
+| K400 Test 1 (2400 ppi) | 0.33 s | 0.16 s | 0.49 s | 1 884 px | 269 → 67 230 px (monotonic) | 2 516 → 8 353 px (monotonic) | — |
 
 ## 5. Open questions
 
-- **Q5. (shelved 2026-11-22)** A robust detector for B&W silver film: the §4d rules are
-  unstable across the slider range and at preview resolution (§4e). Redesign plan in §4e.
+- **Q5. (implemented 2026-11-26, §4f; awaiting user hand-test & hand-labeled evaluation)**
+  Verify §4f on real zoom previews and scans, and test whether any film stocks or dense
+  textures need a learned per-component classifier on top of the §4f features.
 - **Q4.** The original's default Detection and Defect size, and whether the defect size
   is meant to scale with the scan resolution. Ours (16 / 2) over-detect on B&W grain at
   1600 ppi (§4a).

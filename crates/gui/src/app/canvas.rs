@@ -1251,6 +1251,7 @@ impl App {
 pub(super) fn brush_tint(mode: crate::state::BrushMode) -> Color32 {
     match mode {
         crate::state::BrushMode::Clean => Color32::from_rgba_unmultiplied(40, 200, 70, 64),
+        crate::state::BrushMode::Focus => Color32::from_rgba_unmultiplied(45, 185, 255, 64),
         crate::state::BrushMode::Ignore => Color32::from_rgba_unmultiplied(230, 50, 50, 64),
     }
 }

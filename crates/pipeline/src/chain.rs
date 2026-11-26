@@ -326,6 +326,7 @@ impl Chain {
         };
 
         // step 4: infrared dust removal, on the encoded image, mapping values back to raw
+        let mut ir_mark: Option<Vec<bool>> = None;
         if let Some(set) = &self.dust {
             let ir = ir.ok_or(ChainError::Input("dust removal needs the infrared plane"))?;
             let curves = match &forward {
@@ -382,16 +383,44 @@ impl Chain {
             })?;
             rep.dust_offset_fallback = fallback;
             rep.dust = Some((c.offset.0, c.offset.1, c.defects));
-            img = c.image;
+            if set.repair == dust::Repair::Mark {
+                // Defer Mark overlay past color_to_gray / saturation so 16-bit grayscale
+                // and B&W profiles don't desaturate the red marks.
+                let marked: Vec<bool> = c
+                    .image
+                    .data()
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(img.data().as_chunks::<3>().0)
+                    .map(|(&after, &before)| after == [u16::MAX, 0, 0] && before != after)
+                    .collect();
+                ir_mark = Some(marked);
+            } else {
+                img = c.image;
+            }
         }
 
         // step 5: software dust removal without IR (software dust removal, order spec §1)
+        let mut soft_mark: Option<(Vec<u8>, u8, u32)> = None;
         if let Some(set) = &self.soft_dust {
             let c = timed(&mut rep, "software dust removal", || {
-                softdust::remove_with_brush(&img, set, self.soft_dust_brush.as_ref())
+                // detection on the raw scan, where dust blocks light (soft-dust spec §4f)
+                let negative = matches!(self.tone_input, ToneInput::Negative { .. });
+                softdust::remove_with(
+                    &img,
+                    Some(raw),
+                    negative,
+                    set,
+                    self.soft_dust_brush.as_ref(),
+                )
             });
             rep.soft_dust = Some(c.defects);
-            img = c.image;
+            if set.mode == softdust::Mode::Mark {
+                soft_mark = Some((c.mask, set.extension, set.dpi));
+            } else {
+                img = c.image;
+            }
         }
 
         // step 6: input color management
@@ -466,6 +495,26 @@ impl Chain {
         // step 16: output color management
         if let Some(cms) = &self.cms_out {
             img = timed(&mut rep, "output color management", || cms.apply(&img))?;
+        }
+
+        // Deferred dust Mark overlays: painted after tone/desaturation stages so they
+        // stay brightly colored in 16-bit grayscale / B&W negative mode.
+        if let Some(mask) = ir_mark {
+            let ch = img.channels() as usize;
+            let data = img.data_mut();
+            for (i, &m) in mask.iter().enumerate() {
+                if m {
+                    let o = i * ch;
+                    if ch == 1 {
+                        data[o] = 65535;
+                    } else {
+                        data[o..o + 3].copy_from_slice(&[65535, 0, 0]);
+                    }
+                }
+            }
+        }
+        if let Some((mask, ext, dpi)) = soft_mark {
+            softdust::paint_marks(&mut img, &mask, ext, dpi);
         }
 
         // final scaling and rotation, last
@@ -658,6 +707,48 @@ mod tests {
         assert_eq!(
             &masked.data()[3 * outside_idx..3 * outside_idx + 3],
             &raw.data()[3 * outside_idx..3 * outside_idx + 3]
+        );
+    }
+
+    #[test]
+    fn soft_dust_mark_stays_colored_with_desaturation() {
+        let mut raw = Image16::new(120, 120, 3);
+        let mut s = 12345u32;
+        for px in raw.data_mut().chunks_mut(3) {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let n = ((s >> 16) % 801) as i32 - 400;
+            px.fill((24_000 + n) as u16);
+        }
+        // Dark 4x4 dust speck at (58, 58)
+        for dy in 0..4u32 {
+            for dx in 0..4u32 {
+                let o = ((58 + dx) * 3) as usize;
+                raw.row_mut(58 + dy)[o..o + 3].fill(3_000);
+            }
+        }
+        let (out, rep) = Chain {
+            soft_dust: Some(softdust::Settings {
+                detection: 10,
+                defect_size: 3,
+                extension: 2,
+                polarity: softdust::Polarity::Auto,
+                mode: softdust::Mode::Mark,
+                dpi: 1600,
+            }),
+            // Simulates 16-bit grayscale / monochrome negative desaturation
+            saturation: Some(Saturation {
+                amount: 0.0,
+                protect: false,
+            }),
+            ..Default::default()
+        }
+        .run(&raw, None)
+        .unwrap();
+        assert!(rep.soft_dust.unwrap_or(0) >= 9);
+        assert_eq!(
+            &out.row(59)[59 * 3..59 * 3 + 3],
+            &[65535, 0, 16384],
+            "Mark core stays bright red even with saturation=0"
         );
     }
 }

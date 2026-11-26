@@ -143,25 +143,27 @@ impl DustMode {
     }
 }
 
-/// Software dust removal (without IR) defect polarity (`software-dust-removal.md` §2).
+/// Software dust removal (without IR) defect polarity (`software-dust-removal.md` §2, §4f).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SoftDustPolarity {
+    /// Dust as it is on film: it blocks light (dark on the raw scan).
+    #[default]
+    Auto,
     Dark,
     Bright,
-    /// Settings saved with the shelved detector's "Auto" (soft-dust spec §4e) load as Both.
-    #[default]
-    #[serde(alias = "Auto")]
     Both,
 }
 
 impl SoftDustPolarity {
-    pub const ALL: [SoftDustPolarity; 3] = [
+    pub const ALL: [SoftDustPolarity; 4] = [
+        SoftDustPolarity::Auto,
         SoftDustPolarity::Dark,
         SoftDustPolarity::Bright,
         SoftDustPolarity::Both,
     ];
     pub fn label(self) -> &'static str {
         match self {
+            SoftDustPolarity::Auto => "Auto",
             SoftDustPolarity::Dark => "Dark",
             SoftDustPolarity::Bright => "Bright",
             SoftDustPolarity::Both => "Both",
@@ -482,15 +484,20 @@ pub enum BrushMode {
     /// Look for dust and scratches only in the painted area (green).
     #[default]
     Clean,
+    /// Run normally everywhere, plus a high-sensitivity pass inside the painted area (cyan).
+    Focus,
     /// Look for them everywhere except the painted area (red).
     Ignore,
 }
 
 impl BrushMode {
     pub const ALL: [BrushMode; 2] = [BrushMode::Clean, BrushMode::Ignore];
+    pub const ALL_SOFT_DUST: [BrushMode; 3] =
+        [BrushMode::Clean, BrushMode::Focus, BrushMode::Ignore];
     pub fn label(self) -> &'static str {
         match self {
             BrushMode::Clean => "Clean here",
+            BrushMode::Focus => "Focus here",
             BrushMode::Ignore => "Ignore here",
         }
     }
@@ -543,6 +550,7 @@ impl DustBrush {
         imgproc::brush::BrushMask {
             mode: match self.mode {
                 BrushMode::Clean => imgproc::brush::BrushMode::Clean,
+                BrushMode::Focus => imgproc::brush::BrushMode::Focus,
                 BrushMode::Ignore => imgproc::brush::BrushMode::Ignore,
             },
             stamps: self
@@ -828,7 +836,7 @@ impl Default for FrameSettings {
             dust_brush: DustBrush::new(BrushMode::Ignore),
             soft_dust_on: true,
             soft_dust_mode: SoftDustMode::Correct,
-            soft_dust_polarity: SoftDustPolarity::Both,
+            soft_dust_polarity: SoftDustPolarity::Auto,
             soft_dust_detection: 10,
             soft_dust_size: 3,
             soft_dust_extension: 2,
@@ -1230,7 +1238,13 @@ impl Source {
         from_scanner: bool,
     ) -> Self {
         let side = full.width().max(full.height());
-        let s = (PREVIEW_SIDE as f32 / side as f32).min(1.0);
+        // Loaded files already have full-resolution pixels in memory; keep them at 1:1 so
+        // detail-sensitive tools (Software Dust, USM, etc.) never run on a downscaled copy.
+        let s = if !from_scanner {
+            1.0
+        } else {
+            (PREVIEW_SIDE as f32 / side as f32).min(1.0)
+        };
         let pw = ((full.width() as f32 * s).round() as u32).max(1);
         let ph = ((full.height() as f32 * s).round() as u32).max(1);
         let down = |i: &Image16| {
@@ -1257,9 +1271,9 @@ impl Source {
         }
     }
 
-    /// Build a high-resolution preview crop of normalised source `rect` from `full`
-    /// (for loaded files, so zooming in renders crisp detail instead of upscaling the
-    /// overview preview).
+    /// Build a full-resolution preview crop of normalised source `rect` from `full`
+    /// (for loaded files, matching a scanner zoom prescan at `scale = 1.0` so detail-sensitive
+    /// tools like Software Dust see the unblurred pixels).
     pub fn crop_zoom(&self, rect: [f32; 4]) -> ZoomSource {
         let (fw, fh) = (self.full.width(), self.full.height());
         let px = |v: f32, n: u32| ((v.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
@@ -1269,18 +1283,7 @@ impl Source {
         let y1 = px(rect[1].max(rect[3]), fh).max((y0 + 1).min(fh));
         let cw = (x1 - x0).max(1);
         let ch = (y1 - y0).max(1);
-        let side = cw.max(ch);
-        let s = (PREVIEW_SIDE as f32 / side as f32).min(1.0);
-        let pw = ((cw as f32 * s).round() as u32).max(1);
-        let ph = ((ch as f32 * s).round() as u32).max(1);
-        let cut = |img: &Image16| {
-            let cropped = img.crop(x0, y0, cw, ch);
-            if s < 1.0 {
-                imgproc::geometry::scale(&cropped, pw, ph, imgproc::geometry::Kernel::Triangle)
-            } else {
-                cropped
-            }
-        };
+        let cut = |img: &Image16| img.crop(x0, y0, cw, ch);
         let actual_rect = [
             x0 as f32 / fw as f32,
             y0 as f32 / fh as f32,
@@ -1289,8 +1292,8 @@ impl Source {
         ];
         ZoomSource {
             rect: actual_rect,
-            dpi: ((self.dpi as f32) * s).round().max(1.0) as u32,
-            scale: s,
+            dpi: self.dpi,
+            scale: 1.0,
             raw: Arc::new(cut(&self.full)),
             ir: self.ir.as_deref().map(|i| Arc::new(cut(i))),
             long: self.long.as_deref().map(|i| Arc::new(cut(i))),

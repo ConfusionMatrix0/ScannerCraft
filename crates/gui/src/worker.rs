@@ -830,14 +830,24 @@ mod tiff_dpi {
     }
 }
 
-/// Load a raw color scan with its infrared (inside the file or "<name>-ir") and long
-/// exposure ("<name>-long"), if present.
+/// Load a raw color or greyscale scan with its infrared (inside the file or "<name>-ir")
+/// and long exposure ("<name>-long"), if present. 1-channel greyscale scans are expanded
+/// to 3-channel RGB so the preview and filter pipeline can open B&W RAW TIFFs directly.
 fn load(path: &std::path::Path) -> Result<Source> {
     let (full, mut ir) =
         fileout::load_with_infrared(path).with_context(|| format!("reading {}", path.display()))?;
-    if full.channels() != 3 {
-        anyhow::bail!("{} is not an RGB scan", path.display());
-    }
+    let full = match full.channels() {
+        3 => full,
+        1 => {
+            let mut rgb = Vec::with_capacity(full.data().len() * 3);
+            for &v in full.data() {
+                rgb.extend_from_slice(&[v, v, v]);
+            }
+            Image16::from_vec(full.width(), full.height(), 3, rgb)
+                .ok_or_else(|| anyhow::anyhow!("expanding greyscale {}", path.display()))?
+        }
+        _ => anyhow::bail!("{} is not an RGB or greyscale scan", path.display()),
+    };
     if ir.is_none() {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let candidates = [

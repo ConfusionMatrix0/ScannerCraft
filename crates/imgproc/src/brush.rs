@@ -7,7 +7,9 @@
 //!
 //! What the painted area means depends on the [`BrushMode`]:
 //! - [`BrushMode::Clean`]: the filter may change pixels only inside the painted area;
-//! - [`BrushMode::Ignore`]: the filter may change pixels only outside it.
+//! - [`BrushMode::Ignore`]: the filter may change pixels only outside it;
+//! - [`BrushMode::Focus`]: the filter runs normally everywhere, and runs a higher-sensitivity
+//!   pass (relaxing texture/edge penalties) inside the painted area.
 //!
 //! A mask with nothing painted anywhere on the frame places no restriction: the filter
 //! works on the whole frame, as it does without a brush. That is decided on the whole
@@ -20,6 +22,8 @@ pub enum BrushMode {
     /// Look for dust and scratches only inside the painted area.
     #[default]
     Clean,
+    /// Look for dust everywhere normally, plus a high-sensitivity pass inside the painted area.
+    Focus,
     /// Look for them everywhere except the painted area.
     Ignore,
 }
@@ -82,9 +86,9 @@ impl BrushMask {
     }
 
     /// Where the filter may change pixels on a `w × h` image, or `None` when the mask has
-    /// no stamps. The caller passes a mask only when it paints something on the frame.
+    /// no stamps or is in [`BrushMode::Focus`] (which adds detections rather than restricting).
     pub fn allowed(&self, w: usize, h: usize) -> Option<Vec<bool>> {
-        if self.stamps.is_empty() {
+        if self.stamps.is_empty() || self.mode == BrushMode::Focus {
             return None;
         }
         let mut p = self.painted(w, h);
@@ -92,6 +96,14 @@ impl BrushMask {
             p.iter_mut().for_each(|v| *v = !*v);
         }
         Some(p)
+    }
+
+    /// Painted pixels for [`BrushMode::Focus`], or `None` for other modes / empty masks.
+    pub fn focus(&self, w: usize, h: usize) -> Option<Vec<bool>> {
+        if self.stamps.is_empty() || self.mode != BrushMode::Focus {
+            return None;
+        }
+        Some(self.painted(w, h))
     }
 }
 

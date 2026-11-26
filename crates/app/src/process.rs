@@ -369,6 +369,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
             detection: a.soft_dust_detection.clamp(1, 20),
             defect_size: a.soft_dust_size.clamp(1, 10),
             extension: a.soft_dust_extension.min(10),
+            dpi: a.dpi,
             ..Default::default()
         }),
         cms_in,
@@ -449,4 +450,235 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     }
     println!("saved {}", a.out.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Sweep Detection 1–20 and Defect size 1–10 on real B&W RAW test frames
+    /// (`SOFT_DUST_SWEEP_DIR`, default `%USERPROFILE%\Desktop\BW Test\Dust`), asserting
+    /// monotonicity in both sliders, bounded runtime, and capped component size.
+    ///
+    /// Run with:
+    /// `cargo test --release -p app soft_dust_sweep -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn soft_dust_sweep() {
+        let dir = std::env::var_os("SOFT_DUST_SWEEP_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+                    .join("Desktop")
+                    .join("BW Test")
+                    .join("Dust")
+            });
+        let files = [
+            ("Test Image 1_RAW.tif", 1600u32),
+            ("Test Image 2_RAW.tif", 1600u32),
+            ("K400_Test_1_SC_RAW.tif", 2400u32),
+        ];
+        for (name, dpi) in files {
+            let path = dir.join(name);
+            if !path.exists() {
+                continue;
+            }
+            let raw = fileout::load_tiff16(&path)
+                .unwrap_or_else(|e| panic!("failed to load {}: {e}", path.display()));
+            let t0 = Instant::now();
+            let cands = softdust::analyze(&raw, true, true, softdust::Polarity::Auto, dpi);
+            let analyze_s = t0.elapsed().as_secs_f64();
+            let max_comp = cands
+                .items()
+                .iter()
+                .map(|c| c.pixels.len())
+                .max()
+                .unwrap_or(0);
+            println!(
+                "\n=== {name} ({}x{} @ {dpi} dpi): {} cands in {analyze_s:.3}s, max_comp={max_comp} px ===",
+                raw.width(),
+                raw.height(),
+                cands.items().len()
+            );
+            assert!(
+                analyze_s < 2.0,
+                "{name}: analyze took {analyze_s:.2}s (budget 2.0s)"
+            );
+            assert!(
+                max_comp <= 4000,
+                "{name}: component exceeded cap: {max_comp} px"
+            );
+
+            // Sweep Detection 1..=20 (size = 3)
+            let mut prev = 0usize;
+            for det in 1..=20u8 {
+                let s = softdust::Settings {
+                    detection: det,
+                    defect_size: 3,
+                    extension: 2,
+                    polarity: softdust::Polarity::Auto,
+                    mode: softdust::Mode::Mark,
+                    dpi,
+                };
+                let c = cands.apply(&raw, &s, None);
+                assert!(
+                    c.defects >= prev,
+                    "{name}: Detection not monotonic at {det}: {} < {prev}",
+                    c.defects
+                );
+                if matches!(det, 1 | 5 | 8 | 10 | 12 | 15 | 18 | 20) {
+                    println!("  Det {det:2} (size 3): {:6} px", c.defects);
+                }
+                prev = c.defects;
+            }
+
+            // Sweep Defect size 1..=10 (Detection = 10)
+            let mut prev_sz = 0usize;
+            for sz in 1..=10u8 {
+                let s = softdust::Settings {
+                    detection: 10,
+                    defect_size: sz,
+                    extension: 2,
+                    polarity: softdust::Polarity::Auto,
+                    mode: softdust::Mode::Mark,
+                    dpi,
+                };
+                let c = cands.apply(&raw, &s, None);
+                assert!(
+                    c.defects >= prev_sz,
+                    "{name}: Defect size not monotonic at {sz}: {} < {prev_sz}",
+                    c.defects
+                );
+                if matches!(sz, 1 | 2 | 3 | 4 | 6 | 8 | 10) {
+                    println!("  Size {sz:2} (Det 10): {:6} px", c.defects);
+                }
+                prev_sz = c.defects;
+            }
+
+            // Full Correct pass timing at default (Detection 10, Size 3)
+            let tc = Instant::now();
+            let def = softdust::Settings {
+                detection: 10,
+                defect_size: 3,
+                extension: 2,
+                polarity: softdust::Polarity::Auto,
+                mode: softdust::Mode::Correct,
+                dpi,
+            };
+            let repaired = cands.apply(&raw, &def, None);
+            let repair_s = tc.elapsed().as_secs_f64();
+            let total_s = analyze_s + repair_s;
+            println!(
+                "  Correct (Det 10, Size 3): {} px repaired in {repair_s:.3}s (total {total_s:.3}s)",
+                repaired.defects
+            );
+            assert!(
+                total_s < 2.0,
+                "{name}: total analyze+repair took {total_s:.2}s (budget 2.0s)"
+            );
+        }
+    }
+
+    /// Render Rust `softdust` masks and repaired positives on real (RAW, POS) pairs into
+    /// `SOFT_DUST_REVIEW_OUT` for visual before/marks/after inspection, and verify
+    /// crop-vs-full-frame consistency on real frames.
+    #[test]
+    #[ignore]
+    fn soft_dust_render_review() {
+        let dir = std::env::var_os("SOFT_DUST_SWEEP_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+                    .join("Desktop")
+                    .join("BW Test")
+                    .join("Dust")
+            });
+        let out_dir = std::env::var_os("SOFT_DUST_REVIEW_OUT")
+            .map(PathBuf::from)
+            .expect("set SOFT_DUST_REVIEW_OUT");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let pairs = [
+            ("test1", "Test Image 1_RAW.tif", "Test Image 1.tif", 1600u32),
+            ("test2", "Test Image 2_RAW.tif", "Test Image 2.tif", 1600u32),
+        ];
+        for (tag, raw_name, pos_name, dpi) in pairs {
+            let raw = fileout::load_tiff16(&dir.join(raw_name)).unwrap();
+            let pos = fileout::load_tiff16(&dir.join(pos_name)).unwrap();
+            let cands = softdust::analyze(&raw, true, true, softdust::Polarity::Auto, dpi);
+            let opts = fileout::TiffOptions::new(dpi);
+            for det in [8u8, 10, 13] {
+                let s_fix = softdust::Settings {
+                    detection: det,
+                    defect_size: 3,
+                    extension: 2,
+                    polarity: softdust::Polarity::Auto,
+                    mode: softdust::Mode::Correct,
+                    dpi,
+                };
+                let fixed = cands.apply(&pos, &s_fix, None);
+                fileout::save(
+                    &out_dir.join(format!("{tag}_fixed_d{det}.tif")),
+                    &fixed.image,
+                    &opts,
+                )
+                .unwrap();
+                // Save 8-bit mask as 16-bit TIFF (0 or 65535) for easy Python overlay
+                let mut mask_im = imgproc::Image16::new(pos.width(), pos.height(), 1);
+                for (dst, &m) in mask_im.data_mut().iter_mut().zip(&fixed.mask) {
+                    *dst = if m == 2 { 65535 } else { 0 };
+                }
+                fileout::save(
+                    &out_dir.join(format!("{tag}_mask_d{det}.tif")),
+                    &mask_im,
+                    &opts,
+                )
+                .unwrap();
+                println!("{tag} d={det}: {} defect px saved", fixed.defects);
+            }
+
+            // Real crop-vs-full-frame consistency check (interior 800x600 crop)
+            let (cx0, cy0, cw, ch) = (400u32, 300u32, 800u32, 600u32);
+            let mut crop_raw = imgproc::Image16::new(cw, ch, raw.channels());
+            let chn = raw.channels() as usize;
+            for y in 0..ch {
+                let sr = raw.row(cy0 + y);
+                crop_raw
+                    .row_mut(y)
+                    .copy_from_slice(&sr[(cx0 as usize) * chn..(cx0 as usize + cw as usize) * chn]);
+            }
+            let s10 = softdust::Settings {
+                detection: 10,
+                defect_size: 3,
+                extension: 2,
+                polarity: softdust::Polarity::Auto,
+                mode: softdust::Mode::Mark,
+                dpi,
+            };
+            let full_m = cands.apply(&raw, &s10, None).mask;
+            let crop_m = softdust::remove_with(&crop_raw, Some(&crop_raw), true, &s10, None).mask;
+            // Compare interior of crop (excluding 64 px crop margin where tile stats differ)
+            let margin = 64usize;
+            let (mut both, mut full_only, mut crop_only) = (0usize, 0usize, 0usize);
+            for y in margin..(ch as usize - margin) {
+                for x in margin..(cw as usize - margin) {
+                    let fm =
+                        full_m[(cy0 as usize + y) * raw.width() as usize + (cx0 as usize + x)] == 2;
+                    let cm = crop_m[y * cw as usize + x] == 2;
+                    match (fm, cm) {
+                        (true, true) => both += 1,
+                        (true, false) => full_only += 1,
+                        (false, true) => crop_only += 1,
+                        (false, false) => {}
+                    }
+                }
+            }
+            let iou = both as f64 / (both + full_only + crop_only).max(1) as f64;
+            println!(
+                "  {tag} crop-vs-full interior: both={both}, full_only={full_only}, crop_only={crop_only}, IoU={:.1}%",
+                100.0 * iou
+            );
+        }
+    }
 }
