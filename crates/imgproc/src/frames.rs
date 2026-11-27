@@ -82,7 +82,7 @@ impl Default for FindOptions {
 }
 
 /// The nominal size across the strip for a nominal length along it: 24 mm for 35 mm
-/// film (36 mm frames), 56 mm for 120 film (6×4.5 to 6×17).
+/// film (18 mm half-frame and 36 mm full-frame), 56 mm for 120 film (6×4.5 to 6×17).
 pub fn format_across_mm(along_mm: f32) -> f32 {
     if along_mm < 40.0 { 24.0 } else { 56.0 }
 }
@@ -320,10 +320,10 @@ fn strips_along_y(
             std::cmp::Ordering::Equal => o.polarity,
         };
         let rows = match pol {
-            Polarity::Negative => strip.frames_by_runs(&neg.gaps, o.nominal_mm),
+            Polarity::Negative => strip.frames_by_runs(&neg.gaps, o.nominal_mm, true),
             Polarity::Positive => strip
                 .frames_by_gate(&pos, o.nominal_mm)
-                .unwrap_or_else(|| strip.frames_by_runs(&pos.gaps, o.nominal_mm)),
+                .unwrap_or_else(|| strip.frames_by_runs(&pos.gaps, o.nominal_mm, false)),
         };
         let content = |x: usize, y: usize| match pol {
             Polarity::Negative => lit(x, y) && !neg.base_like(x, y),
@@ -339,11 +339,16 @@ fn strips_along_y(
                 (fx0, a, fx1, b)
             })
             .collect();
-        // 5b. Length check at the strip's ends: an end frame longer than the reference
-        // length by more than the tolerance has taken in unexposed or light-struck leader
-        // [HW: a 645 strip's first frame came out 51.3 mm instead of 42]; it is trimmed
-        // back from its outer end, keeping the edge it shares with its neighbour. Shorter
-        // end frames are left alone: a picture cut off by the holder is real.
+        // 5b. Length check along the strip:
+        // - An end frame longer than the reference length by more than the tolerance has
+        //   taken in unexposed or light-struck leader [HW: a 645 strip's first frame came
+        //   out 51.3 mm instead of 42]; trim it back from its outer end, keeping the edge
+        //   it shares with its neighbour.
+        // - A frame shorter than the reference length by more than the tolerance (e.g. an
+        //   underexposed shadow band at one edge reading as film base [HW 2026-11-27:
+        //   half-frame 30 came out 15.0 mm with a 3.8 mm gap beside it]) is expanded back
+        //   toward the reference length into any excess inter-frame gap, keeping the
+        //   strip's typical gap to each neighbour and never expanding past an outer end.
         if let Some(rl) = along_reference(&found, o.nominal_mm.map(|n| n * mm)) {
             let n = found.len();
             for (i, f) in found.iter_mut().enumerate() {
@@ -362,6 +367,41 @@ fn strips_along_y(
                     f.1 = (f.3 as f32 - rl).round().max(f.1 as f32) as usize;
                 } else {
                     f.3 = (f.1 as f32 + rl).round().min(f.3 as f32) as usize;
+                }
+            }
+            let mut gaps: Vec<f32> = found
+                .windows(2)
+                .map(|w| w[1].1.saturating_sub(w[0].3) as f32)
+                .filter(|&g| g > 0.0 && g <= 6.0 * mm)
+                .collect();
+            let typical_gap = if gaps.is_empty() {
+                mm
+            } else {
+                gaps.sort_by(f32::total_cmp);
+                gaps[gaps.len() / 2]
+            };
+            for i in 0..n {
+                let len = (found[i].3 - found[i].1) as f32;
+                if 1.0 - len / rl <= o.aspect_tolerance {
+                    continue;
+                }
+                let room_before = if i > 0 {
+                    (found[i].1.saturating_sub(found[i - 1].3) as f32 - typical_gap).max(0.0)
+                } else {
+                    0.0
+                };
+                let room_after = if i + 1 < n {
+                    (found[i + 1].1.saturating_sub(found[i].3) as f32 - typical_gap).max(0.0)
+                } else {
+                    0.0
+                };
+                let avail = room_before + room_after;
+                if avail > 0.0 {
+                    let grow = (rl - len).min(avail);
+                    let db = grow * (room_before / avail);
+                    let da = grow - db;
+                    found[i].1 = (found[i].1 as f32 - db).round().max(strip.y0 as f32) as usize;
+                    found[i].3 = (found[i].3 as f32 + da).round().min(strip.y1 as f32) as usize;
                 }
             }
         }
@@ -443,14 +483,43 @@ impl Strip<'_> {
     fn negative_model(&self) -> Option<NegModel> {
         let work = self.work;
         let (c0, c1) = self.central();
-        let film: Vec<[f32; 3]> = (self.y0..self.y1)
-            .flat_map(|y| (c0..c1).map(move |x| (x, y)))
+        // Exclude rows within ±2 mm of open light when estimating the film base: the
+        // anti-aliased transition between open light (~92%) and film has neutral pixels
+        // just below `open_t` whose blue channel is much higher than the orange mask,
+        // which otherwise pulls the 99.5th-percentile base above real gap rows [HW:
+        // half-frame strip with open-light ends and a dark leader].
+        let h = self.y1 - self.y0;
+        let open_row: Vec<bool> = (self.y0..self.y1)
+            .map(|y| {
+                (c0..c1).filter(|&x| work.lum(x, y) >= self.open_t).count() * 10 >= (c1 - c0).max(1)
+            })
+            .collect();
+        let pad = (2.0 * self.mm).round().max(1.0) as usize;
+        let near_open = |i: usize| {
+            let a = i.saturating_sub(pad);
+            let b = (i + pad + 1).min(h);
+            open_row[a..b].iter().any(|&o| o)
+        };
+        let mut film: Vec<[f32; 3]> = (self.y0..self.y1)
+            .enumerate()
+            .filter(|&(i, _)| !near_open(i))
+            .flat_map(|(_, y)| (c0..c1).map(move |x| (x, y)))
             .filter(|&(x, y)| {
                 let l = work.lum(x, y);
                 l > self.lit_t && l < self.open_t
             })
             .map(|(x, y)| work.px[y * work.w + x])
             .collect();
+        if film.is_empty() {
+            film = (self.y0..self.y1)
+                .flat_map(|y| (c0..c1).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let l = work.lum(x, y);
+                    l > self.lit_t && l < self.open_t
+                })
+                .map(|(x, y)| work.px[y * work.w + x])
+                .collect();
+        }
         if film.is_empty() {
             return None;
         }
@@ -463,14 +532,14 @@ impl Strip<'_> {
             open_t: self.open_t,
             gaps: Vec::new(),
         };
-        // gap rows, cleaned up over about ±0.5 mm
+        // gap rows, cleaned up over about ±0.25 mm (keeps narrow 0.8–1.0 mm half-frame gaps)
         let gaps: Vec<bool> = (self.y0..self.y1)
             .map(|y| {
                 (c0..c1).filter(|&x| m.base_like(x, y)).count() as f32
                     >= GAP_FRACTION * (c1 - c0) as f32
             })
             .collect();
-        m.gaps = majority(&gaps, self.half_mm());
+        m.gaps = majority(&gaps, self.gap_smooth_r());
         Some(m)
     }
 
@@ -485,7 +554,11 @@ impl Strip<'_> {
             .filter(|&l| l < self.open_t)
             .collect();
         let floor = percentile(film_px, POS_FLOOR_Q).max(1e-6);
-        let gap_t = POS_GAP_FACTOR * floor;
+        // Unexposed slide gaps sit near Dmax (< 3 % of open light; E100 measured ~0.12 %).
+        // Capping `gap_t` at 3 % of open light (`0.05 * open_t`) stops ordinary dense
+        // negative picture rows (whose 5th-percentile floor can be 3–6 %, making 2.5×floor
+        // match mid-tones) from voting as positive slide gaps [HW 2026-11-27].
+        let gap_t = (POS_GAP_FACTOR * floor).min(0.05 * self.open_t);
         let gaps: Vec<bool> = (self.y0..self.y1)
             .map(|y| {
                 !open_row(y)
@@ -502,23 +575,42 @@ impl Strip<'_> {
             })
             .collect();
         PosModel {
-            gaps: majority(&gaps, self.half_mm()),
+            gaps: majority(&gaps, self.gap_smooth_r()),
             film_rows,
             content_t: POS_CONTENT_FACTOR * floor,
         }
     }
 
-    fn half_mm(&self) -> usize {
-        (0.5 * self.mm).round().max(1.0) as usize
+    fn gap_smooth_r(&self) -> usize {
+        (0.25 * self.mm).round().max(1.0) as usize
     }
 
     /// Steps 4 (negatives, and slides without a pitch fit): runs of non-gap rows.
-    fn frames_by_runs(&self, gaps: &[bool], nominal_mm: Option<f32>) -> Vec<(usize, usize)> {
+    fn frames_by_runs(
+        &self,
+        gaps: &[bool],
+        nominal_mm: Option<f32>,
+        drop_dark_leader: bool,
+    ) -> Vec<(usize, usize)> {
         let mm = self.mm;
         let image: Vec<bool> = gaps.iter().map(|g| !g).collect();
+        let (c0, c1) = self.central();
         let cands: Vec<(usize, usize)> = runs(&image, (10.0 * mm) as usize)
             .into_iter()
             .map(|(a, b)| (a + self.y0, b + self.y0))
+            .filter(|&(a, b)| {
+                if !drop_dark_leader {
+                    return true;
+                }
+                // Drop pitch-black light-struck film leader runs on negative strips:
+                // they have no image content (90th-percentile central luminance stays
+                // near or below `lit_t` = 1 % of open light) [HW: half-frame leader
+                // measured 0.1–0.9 % vs real frames ≥ 8 %].
+                let lums: Vec<f32> = (a..b)
+                    .flat_map(|y| (c0..c1).map(move |x| self.work.lum(x, y)))
+                    .collect();
+                percentile(lums, 0.90) > 1.5 * self.lit_t
+            })
             .collect();
         if cands.is_empty() {
             return cands;
@@ -694,14 +786,15 @@ impl Strip<'_> {
 }
 
 /// Nominal frame (gate) lengths along the strip tried for slides when no format is chosen:
-/// 35 mm, 6×4.5, 6×6, 6×7, 6×8, 6×9 (the same lengths as the Find Frames format entries).
-const FRAME_LENGTHS_MM: [f32; 6] = [36.0, 41.5, 56.0, 69.5, 76.0, 84.0];
+/// 35 mm half-frame, 35 mm, 6×4.5, 6×6, 6×7, 6×8, 6×9 (the same lengths as the Find Frames
+/// format entries).
+const FRAME_LENGTHS_MM: [f32; 7] = [18.0, 36.0, 41.5, 56.0, 69.5, 76.0, 84.0];
 /// Tolerance on the frame length between two gaps: the larger of 1.5 mm and 4 % of the
 /// length [I: covers soft gate edges and prescan resolution; HW: E100 frames measured
 /// 36.2–36.5 mm between gaps].
 const GATE_TOLERANCE_MM: f32 = 1.5;
 /// Longest run that counts as a gap between frames in the polarity vote (step 3a) [I: our
-/// choice; gaps measured 1-9 mm on 35 mm and 120 strips, frames are 24 mm or more].
+/// choice; gaps measured 1-9 mm on 35 mm and 120 strips, frames are 18 mm or more].
 const MAX_GAP_MM: f32 = 12.0;
 const GATE_TOLERANCE_REL: f32 = 0.04;
 /// Width given to a gap that is not seen: between two dense frames, or thinner than the
@@ -1577,6 +1670,143 @@ mod tests {
         for fr in &f {
             assert!((mm(fr.h) - 36.0).abs() < 2.0, "{}", mm(fr.h));
             assert!((mm(fr.w) - 24.0).abs() < 2.0, "{}", mm(fr.w));
+        }
+    }
+
+    #[test]
+    fn finds_half_frame_35mm_negatives() {
+        // 35 mm half-frame: 18 mm frames along the strip, 1 mm gaps, 24 mm image across
+        let im = strip(10, 18.0, 1.0, 35.0, 24.0);
+        let mm = |p: u32| p as f32 / 300.0 * 25.4;
+        for nominal_mm in [None, Some(18.0)] {
+            let f = find_frames(
+                &im,
+                &FindOptions {
+                    dpi: 300,
+                    polarity: Polarity::Negative,
+                    nominal_mm,
+                    across_mm: nominal_mm.map(format_across_mm),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(f.len(), 10, "{nominal_mm:?}: {f:?}");
+            for fr in &f {
+                assert!((mm(fr.h) - 18.0).abs() < 1.5, "{}", mm(fr.h));
+                assert!((mm(fr.w) - 24.0).abs() < 2.0, "{}", mm(fr.w));
+            }
+        }
+        // Touching half-frames (0.2 mm gaps) split cleanly with nominal 18 mm
+        let touching = strip(4, 18.0, 0.2, 35.0, 24.0);
+        let split = find_frames(
+            &touching,
+            &FindOptions {
+                dpi: 300,
+                polarity: Polarity::Negative,
+                nominal_mm: Some(18.0),
+                across_mm: Some(format_across_mm(18.0)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(split.len(), 4, "{split:?}");
+    }
+
+    #[test]
+    fn ignores_dark_leader_and_open_light_on_half_frame_strip() {
+        // Mirrors real GT-X980 half-frame top strip: open-light bars at both ends,
+        // 50 mm of pitch-black light-struck film leader (~0.8% lum), then 6 half-frame
+        // negatives (18 mm × 24 mm, 1.0 mm orange-base gaps).
+        let dpi = 300.0;
+        let px = |mm: f32| (mm / 25.4 * dpi).round() as u32;
+        let base = [25500u16, 10800, 5300]; // ~39%, 16.5%, 8.1%
+        let open = [60500u16, 60300, 60000]; // ~92%
+        let leader = [1180u16, 260, 90]; // ~1.8%, 0.4%, 0.14% (lum ≈ 0.8%)
+        let w = px(90.0);
+        let h = px(20.0 + 5.0 + 50.0 + 6.0 * 19.0 + 5.0 + 20.0);
+        let mut im = Image16::new(w, h, 3);
+        let sx0 = px(25.0);
+        let sx1 = sx0 + px(35.0);
+        let img_x0 = sx0 + px(5.5);
+        let img_x1 = sx0 + px(29.5);
+        for y in 0..h {
+            let ymm = y as f32 / dpi * 25.4;
+            let row = im.row_mut(y);
+            for x in sx0..sx1 {
+                let o = (x * 3) as usize;
+                let v = if (20.0..25.0).contains(&ymm) || (189.0..194.0).contains(&ymm) {
+                    open
+                } else if (25.0..25.5).contains(&ymm) || (188.5..189.0).contains(&ymm) {
+                    // anti-aliased transition between open light and film
+                    [30000, 28000, 27000]
+                } else if (25.5..74.0).contains(&ymm) {
+                    leader
+                } else if (74.0..188.5).contains(&ymm) {
+                    let t = ymm - 74.0;
+                    let m = t % 19.0;
+                    let in_frame = m >= 1.0 && (x >= img_x0 && x < img_x1);
+                    if in_frame {
+                        let k = 0.20 + 0.55 * (((x * 7 + y * 3) % 97) as f32 / 97.0);
+                        base.map(|b| (b as f32 * k) as u16)
+                    } else {
+                        base
+                    }
+                } else {
+                    continue;
+                };
+                row[o..o + 3].copy_from_slice(&v);
+            }
+        }
+        let mm = |p: u32| p as f32 / 300.0 * 25.4;
+        for nominal_mm in [None, Some(18.0)] {
+            let f = find_frames(
+                &im,
+                &FindOptions {
+                    dpi: 300,
+                    polarity: Polarity::Negative,
+                    nominal_mm,
+                    across_mm: nominal_mm.map(format_across_mm),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(f.len(), 6, "{nominal_mm:?}: {f:?}");
+            let first = f.iter().min_by_key(|r| r.y).unwrap();
+            assert!(
+                mm(first.y) > 73.0,
+                "leader must not become a frame: first y={} mm",
+                mm(first.y)
+            );
+            for fr in &f {
+                assert!((mm(fr.h) - 18.0).abs() < 1.5, "{}", mm(fr.h));
+                assert!((mm(fr.w) - 24.0).abs() < 2.0, "{}", mm(fr.w));
+            }
+        }
+    }
+
+    #[test]
+    fn finds_half_frame_35mm_slides() {
+        // 35 mm half-frame slide strip: 10 frames of 18 mm with uneven 0.8–2.0 mm gaps
+        let gaps = [1.2, 1.0, 1.5, 0.8, 1.4, 1.1, 2.0, 0.9, 1.3, 1.2];
+        let dpi = 300.0;
+        let px = |mm: f32| (mm / 25.4 * dpi).round() as u32;
+        let total: f32 = gaps.iter().sum::<f32>() + 10.0 * 18.0;
+        let mut im = Image16::new(px(80.0), px(60.0 + total + 10.0), 3);
+        paint_slides(&mut im, 20.0, 18.0, &gaps);
+        let mm = |p: u32| p as f32 / 300.0 * 25.4;
+        for nominal_mm in [None, Some(18.0)] {
+            let f = find_frames_typed(
+                &im,
+                &FindOptions {
+                    dpi: 300,
+                    nominal_mm,
+                    across_mm: nominal_mm.map(format_across_mm),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(f.len(), 10, "{nominal_mm:?}: {f:?}");
+            for (fr, pol) in &f {
+                assert_eq!(*pol, Polarity::Positive);
+                assert!((mm(fr.h) - 18.0).abs() < 1.5, "{}", mm(fr.h));
+                assert!((mm(fr.w) - 24.0).abs() < 3.0, "{}", mm(fr.w));
+            }
         }
     }
 

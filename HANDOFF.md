@@ -1,10 +1,21 @@
-# Session handoff (2026-11-27, after modular file input & camera RAW expansion)
+# Session handoff (2026-11-27, after half-frame support, Find Frames & GPU fixes, and Frame Naming)
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest milestone: UI polish, aspect-ratio locks, and GPU pipette/brush fixes (`ui-polish`, fast-forwarded to `main`)
+## Latest milestone: 35 mm half-frame support, Find Frames & zoom/aspect fixes, and Frame Naming (`half-frame-format`, fast-forwarded to `main`)
+
+- **Done (user-tested on a live GT-X980 35 mm half-frame holder with 31 frames):**
+  - Removed obsolete merged worktrees (`.claude/worktrees/*`) and eight merged local branches.
+  - Added 35 mm half-frame (`18 × 24 mm`) support to `imgproc::frames` (`FRAME_LENGTHS_MM`, `research/frame-finding.md` §3a), `Frame ▸ Find Frames ▸ Filmstrip 35 mm Half-Frame`, and **Scan Dimensions** format presets.
+  - Hardened `imgproc::frames` against real half-frame edge cases: excluded `±2 mm` around open-light borders from `NegModel::base`, tightened gap majority smoothing to `±0.25 mm`, dropped pitch-black light-struck film leader runs (`p90 ≤ 1.5 × lit_t`), capped `PosModel` dark-gap threshold at `3%` of open light so dense negative rows never vote as slides, and expanded short interior frames (shadow-edge bites) back toward the reference length into excess inter-frame gaps.
+  - Switched GUI `find_frames` to run on full-res raw prescans (`src.full` at `src.dpi`) instead of the downscaled overview proxy (`src.preview`), fixed the `auto_grads` index bug + added `auto_grad_cache`, and added `App::select_active` for instant overview frame switching across 30+ frames.
+  - Fixed `AspectLock::AsShot` / `Original` to respect portrait/landscape orientation (and lock to frame aspect on scanner prescans rather than the whole flatbed), clamped orientation flips / format changes inside `zoom_rect` when zoomed in, and fixed the zoom low-res backdrop on the GPU fast path via `gpu.readback_display_patch` + `live_scan_has_frame`.
+  - Added configurable **Options ▸ Frame Naming** (`Prefix`, `Separator`, `Number padding` incl. `Auto`, `Start at`, `Suffix`, live `Preview`, and **Rename Current Frames**), persisted in `prefs.ron` and wired into Find Frames and newly created frames.
+  - Format, clippy (`-D warnings`), and all **276** workspace tests pass (7 ignored diagnostics/benchmarks).
+
+## Previous milestone: UI polish, aspect-ratio locks, and GPU pipette/brush fixes (`ui-polish`, fast-forwarded to `main`)
 
 - **Done (user-tested on 45 MP `.nef` and 2400 ppi `.tif` files):**
   - Disabled **IR Dust** on the tool strip/menu when an opened file has no embedded or sibling IR channel, and added **Image ▸ Load IR Channel…** (plus a **Load IR…** button in the IR Dust panel) to attach a separate IR TIFF from any folder or filename.
@@ -62,7 +73,7 @@ Delete or update it when the work below is done.
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **271** workspace tests pass (7 ignored
+- Format, clippy (0 warnings) and all **276** workspace tests pass (7 ignored
   diagnostics/benchmarks).
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),

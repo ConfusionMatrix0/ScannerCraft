@@ -13,7 +13,8 @@ use imgproc::Image16;
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    Frame, FrameNumberCorners, FrameSettings, Holder, MetadataFields, Orientation, Output, Source,
+    Frame, FrameNaming, FrameNumberCorners, FrameSettings, Holder, MetadataFields, Orientation,
+    Output, Source,
 };
 
 /// Application-level persistent preferences (`prefs.ron`).
@@ -50,6 +51,8 @@ pub struct Prefs {
     pub auto_soft_dust_correct_on_scan: bool,
     /// Which corners of each frame show the frame number badge.
     pub frame_number_corners: FrameNumberCorners,
+    /// Auto-generated frame filename pattern (Options ▸ Frame Naming).
+    pub frame_naming: FrameNaming,
 }
 
 impl Default for Prefs {
@@ -75,6 +78,7 @@ impl Default for Prefs {
             loupe_on: false,
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: FrameNumberCorners::default(),
+            frame_naming: FrameNaming::default(),
         }
     }
 }

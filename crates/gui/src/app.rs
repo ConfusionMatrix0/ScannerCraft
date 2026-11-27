@@ -149,6 +149,7 @@ const MIN_PRESCAN_DPI: u32 = 300;
 
 const FIND_FORMATS: &[(&str, f32)] = &[
     ("Filmstrip 35 mm", 36.0),
+    ("Filmstrip 35 mm Half-Frame", 18.0),
     ("Medium Format 6 x 4.5 cm", 41.5),
     ("Medium Format 6 x 6 cm", 56.0),
     ("Medium Format 6 x 7 cm", 69.5),
@@ -410,6 +411,9 @@ pub struct App {
     processed: Option<Arc<Image16>>,
     /// Cached pre-Gradation input histogram for the active frame (TC-03).
     input_hist_cache: Option<(String, [[u32; 256]; 3])>,
+    /// Cached per-frame auto-gradation results for the GPU multi-frame fast path, avoiding
+    /// redundant CPU `Chain::run` + `auto::analyse` across all frames on every edit/switch.
+    auto_grad_cache: std::collections::HashMap<String, Option<imgproc::tone::gradation::Gradation>>,
     /// Cached whole-preview image after the tone input, for the Loupe's "before" reading.
     densito_before_cache: Option<(String, Arc<Image16>)>,
     /// Vertical scale factor for the Input Histogram bars (TC-08).
@@ -440,6 +444,9 @@ pub struct App {
     /// True while a Prescan or ZoomPrescan is streaming `Msg::Live` frames to the main
     /// preview canvas; suppresses stale `Msg::Preview` overwrites until the scan finishes.
     live_main_scan: bool,
+    /// True once the active `live_main_scan` has delivered its first `Msg::Live` texture
+    /// (until then, keep displaying the current GPU overview cropped to `zoom_rect`).
+    live_scan_has_frame: bool,
     icon_size: IconSize,
     text_visible: bool,
     /// Scanner Status: the running (or last) job, its thumbnail and the files written.
@@ -534,6 +541,8 @@ pub struct App {
     auto_soft_dust_correct_on_scan: bool,
     /// Which corners of each frame display the frame number badge.
     frame_number_corners: crate::state::FrameNumberCorners,
+    /// Auto-generated frame filename pattern (Options ▸ Frame Naming).
+    frame_naming: crate::state::FrameNaming,
     /// Tools ▸ Scanner ▸ Holder Focus Tuning, while open (focus tuning spec).
     focus_tune: Option<focus_tune::FocusTune>,
     /// Currently focused tool panel (highlighted with an accent border and toggled by Ctrl+T).
@@ -611,6 +620,7 @@ impl App {
             texture_area: [0.0, 0.0, 1.0, 1.0],
             processed: None,
             input_hist_cache: None,
+            auto_grad_cache: std::collections::HashMap::new(),
             densito_before_cache: None,
             hist_scale: 1.0,
             generation: 0,
@@ -629,6 +639,7 @@ impl App {
             busy: false,
             busy_zoom: false,
             live_main_scan: false,
+            live_scan_has_frame: false,
             icon_size: IconSize::Normal,
             text_visible: true,
             scan_status: None,
@@ -691,6 +702,7 @@ impl App {
             collapse_detail_tools: false,
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: crate::state::FrameNumberCorners::default(),
+            frame_naming: crate::state::FrameNaming::default(),
             focus_tune: None,
             active_tool: None,
             decoders,
@@ -719,6 +731,7 @@ impl App {
         );
         app.auto_soft_dust_correct_on_scan = prefs.auto_soft_dust_correct_on_scan;
         app.frame_number_corners = prefs.frame_number_corners;
+        app.frame_naming = prefs.frame_naming;
 
         if let Some(st) = cc.storage {
             let get = |k: &str| st.get_string(k);
@@ -753,15 +766,16 @@ impl App {
         app
     }
 
-    /// Generate the next unused `"Image N"` filename for a newly created frame.
+    /// Generate the next unused filename for a newly created frame using `frame_naming`.
     pub(super) fn next_frame_name(&self) -> String {
-        let mut n = self.frames.len() + 1;
+        let start = self.frame_naming.start_at;
+        let mut n = start.saturating_add(self.frames.len() as u32);
         loop {
-            let candidate = format!("Image {n}");
+            let candidate = self.frame_naming.format_name(n, n);
             if self.frames.iter().all(|f| f.name != candidate) {
                 return candidate;
             }
-            n += 1;
+            n = n.saturating_add(1);
         }
     }
 
@@ -806,6 +820,7 @@ impl App {
             Task::ZoomPrescan { .. } | Task::ZoomIrOnly { .. } | Task::ZoomLongOnly { .. }
         );
         self.live_main_scan = matches!(t, Task::Prescan { .. } | Task::ZoomPrescan { .. });
+        self.live_scan_has_frame = false;
         self.saved.clear();
         self.live_thumb = None;
         self.live_thumb_image = None;
@@ -1007,7 +1022,7 @@ impl App {
 
     /// Texture ID and size of the active preview (zero-copy GPU texture when active).
     pub(super) fn preview_tex_id_size(&self) -> Option<(egui::TextureId, Vec2)> {
-        if self.gpu_active && !self.live_main_scan {
+        if self.gpu_active && !(self.live_main_scan && self.live_scan_has_frame) {
             self.gpu_display_tex
         } else {
             self.texture.as_ref().map(|t| (t.id(), t.size_vec2()))
@@ -1098,6 +1113,7 @@ impl App {
             .filter(|&i| i != self.active)
             .collect();
         order.push(self.active);
+        let mut frame_indices: Vec<usize> = Vec::with_capacity(order.len());
         let frames: Vec<_> = order
             .into_iter()
             .filter_map(|i| {
@@ -1189,6 +1205,7 @@ impl App {
                         st.radius *= scale_r;
                     }
                 }
+                frame_indices.push(i);
                 Some(FrameJob {
                     rect: (lx0, ly0, lw, lh),
                     chain,
@@ -1409,17 +1426,32 @@ impl App {
                 .all(|f| gpu::supports_chain(&f.chain, false) && f.chain.soft_dust.is_none())
                 && let Some(gpu) = self.gpu.as_mut()
             {
+                if self.auto_grad_cache.len() > 256 {
+                    self.auto_grad_cache.clear();
+                }
                 let auto_grads: Vec<Option<imgproc::tone::gradation::Gradation>> = frames
                     .iter()
-                    .enumerate()
-                    .map(|(idx, fj)| {
+                    .zip(&frame_indices)
+                    .map(|(fj, &frame_idx)| {
                         let opts = fj.chain.auto_tone.as_ref()?;
-                        let mut g = fj.chain.gradation.clone().unwrap_or_default();
                         let (px, py, pw, ph) = self
                             .frames
-                            .get(idx)
+                            .get(frame_idx)
                             .map(|f| f.pixels(src.ui_proxy.width(), src.ui_proxy.height()))
                             .unwrap_or((0, 0, src.ui_proxy.width(), src.ui_proxy.height()));
+                        let key = format!(
+                            "{px},{py},{pw},{ph}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                            fj.chain.film_color,
+                            fj.chain.tone_input,
+                            fj.chain.cms_in,
+                            fj.chain.color_to_gray,
+                            fj.chain.gradation,
+                            opts,
+                        );
+                        if let Some(cached) = self.auto_grad_cache.get(&key) {
+                            return cached.clone();
+                        }
+                        let mut g = fj.chain.gradation.clone().unwrap_or_default();
                         let crop = src.ui_proxy.crop(px, py, pw, ph);
                         let pre = pipeline::chain::Chain {
                             film_color: fj.chain.film_color,
@@ -1434,7 +1466,9 @@ impl App {
                         if let Some(a) = imgproc::tone::auto::analyse(&pre, opts) {
                             a.apply_to(&mut g);
                         }
-                        Some(g)
+                        let res = Some(g);
+                        self.auto_grad_cache.insert(key, res.clone());
+                        res
                     })
                     .collect();
                 let gpu_frames: Vec<gpu::GpuFrame<'_>> = frames
@@ -1662,6 +1696,7 @@ impl App {
                     self.overview_texture = None;
                     self.overview_image = None;
                     self.input_hist_cache = None;
+                    self.auto_grad_cache.clear();
                     self.densito_before_cache = None;
                     self.texture_area = [0.0, 0.0, 1.0, 1.0];
                     let mut next_settings = FrameSettings {
@@ -1732,6 +1767,7 @@ impl App {
                         // (frames spec §2.5), already oriented with Rot/Flip
                         self.texture = Some(t.clone());
                         self.texture_area = area;
+                        self.live_scan_has_frame = true;
                     }
                     self.live_thumb = Some(t);
                 }
@@ -2143,19 +2179,21 @@ impl App {
                 self.status = "Wait for the zoom prescan to finish before changing frames.".into();
             }
             Action::NextFrame => {
-                self.active = (self.active + 1) % self.frames.len();
+                let next = (self.active + 1) % self.frames.len();
                 if self.zoom_rect.is_some() {
+                    self.active = next;
                     self.zoom_to_active_frame();
                 } else {
-                    self.dirty = true;
+                    self.select_active(next);
                 }
             }
             Action::PrevFrame => {
-                self.active = (self.active + self.frames.len() - 1) % self.frames.len();
+                let prev = (self.active + self.frames.len() - 1) % self.frames.len();
                 if self.zoom_rect.is_some() {
+                    self.active = prev;
                     self.zoom_to_active_frame();
                 } else {
-                    self.dirty = true;
+                    self.select_active(prev);
                 }
             }
             Action::DeleteActive => {
@@ -2224,10 +2262,12 @@ impl App {
             }
             Action::FlipOrientation => {
                 // Swap physical width and height (in inches, not normalised bed fractions!)
-                // about the frame centre so non-square scan beds never distort frames.
+                // about the frame centre so non-square scan beds never distort frames, and
+                // keep the result inside the active zoomed FOV when zoomed in.
                 let bed = self.source_inches();
+                let bounds = self.zoom_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
                 self.frames[self.active].rect =
-                    flip_frame_physical(self.frames[self.active].rect, bed);
+                    flip_frame_physical_in_bounds(self.frames[self.active].rect, bed, bounds);
                 let (w, h) = self.active_frame_inches();
                 if (w - h).abs() >= 0.01 {
                     self.dim_portrait = h > w;
@@ -2330,27 +2370,47 @@ impl App {
     /// Crop the cached display-oriented overview image to `rect` (source-normalised) so
     /// zoom prescan can composite live strips onto the scaled overview without blanking (TC-01).
     fn crop_overview_backdrop(&self, rect: [f32; 4]) -> Option<egui::ColorImage> {
-        let ov = self.overview_image.as_ref()?;
-        let [ow, oh] = ov.size;
-        if ow == 0 || oh == 0 {
-            return None;
-        }
         let d = self.display_rect_of(rect);
-        let x0 = ((d.min.x * ow as f32).floor() as usize).min(ow - 1);
-        let y0 = ((d.min.y * oh as f32).floor() as usize).min(oh - 1);
-        let x1 = ((d.max.x * ow as f32).ceil() as usize).max(x0 + 1).min(ow);
-        let y1 = ((d.max.y * oh as f32).ceil() as usize).max(y0 + 1).min(oh);
-        let cw = x1 - x0;
-        let ch = y1 - y0;
-        let mut pixels = Vec::with_capacity(cw * ch);
-        for y in y0..y1 {
-            pixels.extend_from_slice(&ov.pixels[y * ow + x0..y * ow + x1]);
+        if let Some(ov) = self.overview_image.as_ref() {
+            let [ow, oh] = ov.size;
+            if ow == 0 || oh == 0 {
+                return None;
+            }
+            let x0 = ((d.min.x * ow as f32).floor() as usize).min(ow - 1);
+            let y0 = ((d.min.y * oh as f32).floor() as usize).min(oh - 1);
+            let x1 = ((d.max.x * ow as f32).ceil() as usize).max(x0 + 1).min(ow);
+            let y1 = ((d.max.y * oh as f32).ceil() as usize).max(y0 + 1).min(oh);
+            let cw = x1 - x0;
+            let ch = y1 - y0;
+            let mut pixels = Vec::with_capacity(cw * ch);
+            for y in y0..y1 {
+                pixels.extend_from_slice(&ov.pixels[y * ow + x0..y * ow + x1]);
+            }
+            return Some(egui::ColorImage {
+                size: [cw, ch],
+                source_size: Vec2::new(cw as f32, ch as f32),
+                pixels,
+            });
         }
-        Some(egui::ColorImage {
-            size: [cw, ch],
-            source_size: Vec2::new(cw as f32, ch as f32),
-            pixels,
-        })
+        // On the GPU fast path `overview_image` is not populated on CPU; read back only the
+        // zoomed frame's patch directly from the live GPU overview texture (< 1 ms).
+        if self.gpu_active
+            && self.texture_area == [0.0, 0.0, 1.0, 1.0]
+            && let (Some(gpu), Some((_, sz))) = (self.gpu.as_ref(), self.gpu_display_tex)
+        {
+            let ow = sz.x.round().max(1.0) as u32;
+            let oh = sz.y.round().max(1.0) as u32;
+            let x0 = ((d.min.x * ow as f32).floor() as u32).min(ow - 1);
+            let y0 = ((d.min.y * oh as f32).floor() as u32).min(oh - 1);
+            let x1 = ((d.max.x * ow as f32).ceil() as u32).max(x0 + 1).min(ow);
+            let y1 = ((d.max.y * oh as f32).ceil() as u32).max(y0 + 1).min(oh);
+            let (cw, ch, rgba) = gpu.readback_display_patch(x0, y0, x1 - x0, y1 - y0)?;
+            return Some(egui::ColorImage::from_rgba_unmultiplied(
+                [cw as usize, ch as usize],
+                &rgba,
+            ));
+        }
+        None
     }
 
     /// Zoom prescan resolution for normalised source `rect` (frames/prescan spec §2.4).
@@ -3366,6 +3426,45 @@ impl App {
 }
 
 impl App {
+    /// Switch the active frame in overview mode without re-rendering the whole overview
+    /// texture when the background tone mode is unchanged and the frame does not overlap
+    /// any other frame.
+    pub(super) fn select_active(&mut self, idx: usize) {
+        if idx == self.active || idx >= self.frames.len() {
+            return;
+        }
+        let prev = &self.frames[self.active];
+        let next = &self.frames[idx];
+        let prev_raw = prev.settings.depth.is_raw() && prev.settings.file_type.supports_raw();
+        let next_raw = next.settings.depth.is_raw() && next.settings.file_type.supports_raw();
+        let same_bg = prev_raw == next_raw && prev.settings.image_type == next.settings.image_type;
+        let nr = next.rect;
+        let (nx0, ny0, nx1, ny1) = (
+            nr[0].min(nr[2]),
+            nr[1].min(nr[3]),
+            nr[0].max(nr[2]),
+            nr[1].max(nr[3]),
+        );
+        let overlaps = self.frames.iter().enumerate().any(|(i, f)| {
+            if i == idx {
+                return false;
+            }
+            let r = f.rect;
+            let (x0, y0, x1, y1) = (
+                r[0].min(r[2]),
+                r[1].min(r[3]),
+                r[0].max(r[2]),
+                r[1].max(r[3]),
+            );
+            nx0 < x1 && nx1 > x0 && ny0 < y1 && ny1 > y0
+        });
+        self.active = idx;
+        self.cancel_interactive_modes();
+        if self.zoom_rect.is_some() || !same_bg || overlaps {
+            self.dirty = true;
+        }
+    }
+
     /// Replace the frames with those found on the preview (frames spec §3), widened by
     /// the outset and numbered in the chosen order as displayed (frames spec §3.6a).
     /// Each new frame takes the active frame's settings and gets its own negative levels.
@@ -3377,8 +3476,19 @@ impl App {
             self.status = "Nothing to search: open a raw scan or make a prescan first.".into();
             return;
         };
-        let p = &src.preview;
-        let dpi = ((src.dpi as f32) * src.preview_scale).round().max(1.0) as u32;
+        // Run frame finding on the full raw prescan (typically 300 ppi) rather than the
+        // triangle-downscaled overview proxy (`preview`, ≤1400 px), whose blur smears out
+        // narrow 0.8–1.0 mm half-frame gaps. Fall back to `preview` only for very large
+        // opened files (>4096 px).
+        let use_full = src.from_scanner || src.full.width().max(src.full.height()) <= 4096;
+        let (p, dpi) = if use_full {
+            (&src.full, src.dpi.max(1))
+        } else {
+            (
+                &src.preview,
+                ((src.dpi as f32) * src.preview_scale).round().max(1.0) as u32,
+            )
+        };
         let template = self.settings().clone();
         let polarity = match template.image_type {
             ImageType::Negative => Polarity::Negative,
@@ -3470,6 +3580,8 @@ impl App {
             (found[0].w as f32, found[0].h as f32)
         };
         let order = numbering_order(&centres, first, self.find_prefs.sort);
+        let name_start = self.frame_naming.start_at;
+        let name_max = name_start.saturating_add(order.len().saturating_sub(1) as u32);
         self.frames = order
             .iter()
             .enumerate()
@@ -3490,7 +3602,9 @@ impl App {
                         (f.y + f.h) as f32 / h,
                     ],
                     angle: 0.0,
-                    name: format!("Image {}", idx + 1),
+                    name: self
+                        .frame_naming
+                        .format_name(name_start.saturating_add(idx as u32), name_max),
                     queued: true,
                     settings: FrameSettings {
                         neg_levels: None,
@@ -3599,10 +3713,117 @@ impl App {
                         });
                         ui.end_row();
                     });
+                let mut prefs_changed = false;
+                ui.add_space(8.0);
+                ui.separator();
+                ui.heading("Frame Naming");
+                egui::Grid::new("opt_naming")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Prefix");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.frame_naming.prefix)
+                                    .desired_width(140.0)
+                                    .hint_text("optional"),
+                            )
+                            .changed()
+                        {
+                            prefs_changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Separator");
+                        ui.horizontal(|ui| {
+                            for sep in crate::state::NameSeparator::ALL {
+                                if ui
+                                    .selectable_label(
+                                        self.frame_naming.separator == sep,
+                                        sep.label(),
+                                    )
+                                    .clicked()
+                                {
+                                    self.frame_naming.separator = sep;
+                                    prefs_changed = true;
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Number padding");
+                        egui::ComboBox::from_id_salt("opt_name_padding")
+                            .selected_text(self.frame_naming.padding.label())
+                            .width(160.0)
+                            .show_ui(ui, |ui| {
+                                for p in crate::state::NumberPadding::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.frame_naming.padding,
+                                            p,
+                                            p.label(),
+                                        )
+                                        .changed()
+                                    {
+                                        prefs_changed = true;
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Start at");
+                        if typed_u32(
+                            ui,
+                            "opt_name_start",
+                            &mut self.frame_naming.start_at,
+                            0..=9999,
+                            56.0,
+                        ) {
+                            prefs_changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Suffix");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.frame_naming.suffix)
+                                    .desired_width(140.0)
+                                    .hint_text("optional"),
+                            )
+                            .changed()
+                        {
+                            prefs_changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Preview");
+                        ui.horizontal(|ui| {
+                            let start = self.frame_naming.start_at;
+                            let count = self.frames.len().max(12) as u32;
+                            let max_n = start.saturating_add(count.saturating_sub(1));
+                            let ex1 = self.frame_naming.format_name(start, max_n);
+                            let ex2 = self
+                                .frame_naming
+                                .format_name(start.saturating_add(1), max_n);
+                            ui.weak(format!("{ex1}, {ex2}, …"));
+                            if ui
+                                .add_enabled(
+                                    !self.frames.is_empty(),
+                                    egui::Button::new("Rename Current Frames"),
+                                )
+                                .clicked()
+                            {
+                                let max_cur = start
+                                    .saturating_add(self.frames.len().saturating_sub(1) as u32);
+                                for (idx, f) in self.frames.iter_mut().enumerate() {
+                                    f.name = self
+                                        .frame_naming
+                                        .format_name(start.saturating_add(idx as u32), max_cur);
+                                }
+                                self.status = format!("Renamed {} frame(s).", self.frames.len());
+                                prefs_changed = true;
+                            }
+                        });
+                        ui.end_row();
+                    });
                 ui.add_space(8.0);
                 ui.separator();
                 ui.heading("Interface & Workflow");
-                let mut prefs_changed = false;
                 egui::Grid::new("opt_ui")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
@@ -3809,6 +4030,7 @@ impl App {
             loupe_zoom: self.loupe_zoom,
             auto_soft_dust_correct_on_scan: self.auto_soft_dust_correct_on_scan,
             frame_number_corners: self.frame_number_corners,
+            frame_naming: self.frame_naming.clone(),
             ..Default::default()
         }
     }
@@ -3863,6 +4085,7 @@ impl App {
             self.active = meta.active.min(self.frames.len() - 1);
             self.source = Some(src);
             self.input_hist_cache = None;
+            self.auto_grad_cache.clear();
             self.densito_before_cache = None;
             self.texture_area = [0.0, 0.0, 1.0, 1.0];
             self.refresh_all_negative_levels();
@@ -5044,9 +5267,46 @@ pub(crate) fn typed_u32(
 }
 
 /// Set a source-normalised frame `rect` to physical display dimensions `(disp_w_in, disp_h_in)`
-/// inches, centred on the existing frame. If the requested size exceeds the scan bed on either
-/// axis (e.g. `8 × 10 in` on the `6 × 9.5 in` film holder), both axes scale uniformly to fit
-/// so the exact aspect ratio is preserved instead of distorting.
+/// inches, centred on the existing frame. If the requested size exceeds `bounds` on either
+/// axis (the scan bed, or the active `zoom_rect` when zoomed in), both axes scale uniformly
+/// to fit so the exact aspect ratio is preserved and the frame stays inside the visible FOV.
+pub(super) fn set_frame_display_inches_in_bounds(
+    rect: [f32; 4],
+    disp_w_in: f32,
+    disp_h_in: f32,
+    src_bed_in: (f32, f32),
+    swaps: bool,
+    bounds: [f32; 4],
+) -> [f32; 4] {
+    let (aw, ah) = (src_bed_in.0.max(0.1), src_bed_in.1.max(0.1));
+    let (bx0, by0, bx1, by1) = (
+        bounds[0].min(bounds[2]).clamp(0.0, 1.0),
+        bounds[1].min(bounds[3]).clamp(0.0, 1.0),
+        bounds[0].max(bounds[2]).clamp(0.0, 1.0),
+        bounds[1].max(bounds[3]).clamp(0.0, 1.0),
+    );
+    let bw = (bx1 - bx0).max(1e-4);
+    let bh = (by1 - by0).max(1e-4);
+    let (src_w_in, src_h_in) = if swaps {
+        (disp_h_in, disp_w_in)
+    } else {
+        (disp_w_in, disp_h_in)
+    };
+    let max_w_in = bw * aw;
+    let max_h_in = bh * ah;
+    let fit = (max_w_in / src_w_in.max(1e-4))
+        .min(max_h_in / src_h_in.max(1e-4))
+        .min(1.0);
+    let nw = ((src_w_in * fit) / aw).clamp(0.001, bw);
+    let nh = ((src_h_in * fit) / ah).clamp(0.001, bh);
+    let cx = (rect[0] + rect[2]) * 0.5;
+    let cy = (rect[1] + rect[3]) * 0.5;
+    let x0 = (cx - nw * 0.5).clamp(bx0, (bx1 - nw).max(bx0));
+    let y0 = (cy - nh * 0.5).clamp(by0, (by1 - nh).max(by0));
+    [x0, y0, (x0 + nw).min(bx1), (y0 + nh).min(by1)]
+}
+
+#[cfg(test)]
 pub(super) fn set_frame_display_inches(
     rect: [f32; 4],
     disp_w_in: f32,
@@ -5054,41 +5314,51 @@ pub(super) fn set_frame_display_inches(
     src_bed_in: (f32, f32),
     swaps: bool,
 ) -> [f32; 4] {
-    let (aw, ah) = (src_bed_in.0.max(0.1), src_bed_in.1.max(0.1));
-    let (src_w_in, src_h_in) = if swaps {
-        (disp_h_in, disp_w_in)
-    } else {
-        (disp_w_in, disp_h_in)
-    };
-    let fit = (aw / src_w_in.max(1e-4))
-        .min(ah / src_h_in.max(1e-4))
-        .min(1.0);
-    let nw = ((src_w_in * fit) / aw).clamp(0.01, 1.0);
-    let nh = ((src_h_in * fit) / ah).clamp(0.01, 1.0);
-    let cx = (rect[0] + rect[2]) * 0.5;
-    let cy = (rect[1] + rect[3]) * 0.5;
-    let x0 = (cx - nw * 0.5).clamp(0.0, (1.0 - nw).max(0.0));
-    let y0 = (cy - nh * 0.5).clamp(0.0, (1.0 - nh).max(0.0));
-    [x0, y0, (x0 + nw).min(1.0), (y0 + nh).min(1.0)]
+    set_frame_display_inches_in_bounds(
+        rect,
+        disp_w_in,
+        disp_h_in,
+        src_bed_in,
+        swaps,
+        [0.0, 0.0, 1.0, 1.0],
+    )
 }
 
-/// Swap a frame's physical width and height in inches about its centre. Converts through
-/// physical inches and scales uniformly if the rotated size exceeds the scan bed so non-square
-/// frames (including large formats like 8×10) always preserve their aspect ratio.
-pub(super) fn flip_frame_physical(rect: [f32; 4], src_bed_in: (f32, f32)) -> [f32; 4] {
+/// Swap a frame's physical width and height in inches about its centre, fitting uniformly
+/// and clamping inside `bounds` (the scan bed, or the active `zoom_rect` when zoomed in).
+pub(super) fn flip_frame_physical_in_bounds(
+    rect: [f32; 4],
+    src_bed_in: (f32, f32),
+    bounds: [f32; 4],
+) -> [f32; 4] {
     let (aw, ah) = (src_bed_in.0.max(0.1), src_bed_in.1.max(0.1));
+    let (bx0, by0, bx1, by1) = (
+        bounds[0].min(bounds[2]).clamp(0.0, 1.0),
+        bounds[1].min(bounds[3]).clamp(0.0, 1.0),
+        bounds[0].max(bounds[2]).clamp(0.0, 1.0),
+        bounds[1].max(bounds[3]).clamp(0.0, 1.0),
+    );
+    let bw = (bx1 - bx0).max(1e-4);
+    let bh = (by1 - by0).max(1e-4);
     let cur_w_in = (rect[2] - rect[0]).abs() * aw;
     let cur_h_in = (rect[3] - rect[1]).abs() * ah;
-    let fit = (aw / cur_h_in.max(1e-4))
-        .min(ah / cur_w_in.max(1e-4))
+    let max_w_in = bw * aw;
+    let max_h_in = bh * ah;
+    let fit = (max_w_in / cur_h_in.max(1e-4))
+        .min(max_h_in / cur_w_in.max(1e-4))
         .min(1.0);
-    let nw = ((cur_h_in * fit) / aw).clamp(0.01, 1.0);
-    let nh = ((cur_w_in * fit) / ah).clamp(0.01, 1.0);
+    let nw = ((cur_h_in * fit) / aw).clamp(0.001, bw);
+    let nh = ((cur_w_in * fit) / ah).clamp(0.001, bh);
     let cx = (rect[0] + rect[2]) * 0.5;
     let cy = (rect[1] + rect[3]) * 0.5;
-    let x0 = (cx - nw * 0.5).clamp(0.0, (1.0 - nw).max(0.0));
-    let y0 = (cy - nh * 0.5).clamp(0.0, (1.0 - nh).max(0.0));
-    [x0, y0, (x0 + nw).min(1.0), (y0 + nh).min(1.0)]
+    let x0 = (cx - nw * 0.5).clamp(bx0, (bx1 - nw).max(bx0));
+    let y0 = (cy - nh * 0.5).clamp(by0, (by1 - nh).max(by0));
+    [x0, y0, (x0 + nw).min(bx1), (y0 + nh).min(by1)]
+}
+
+#[cfg(test)]
+pub(super) fn flip_frame_physical(rect: [f32; 4], src_bed_in: (f32, f32)) -> [f32; 4] {
+    flip_frame_physical_in_bounds(rect, src_bed_in, [0.0, 0.0, 1.0, 1.0])
 }
 
 #[cfg(test)]
@@ -5172,5 +5442,16 @@ mod tests {
             assert!(fw > fh, "flipped 8x10 must be landscape, got {fw}x{fh}");
             assert!(((fw / fh) - 1.25).abs() < 0.01, "aspect={}", fw / fh);
         }
+    }
+
+    #[test]
+    fn flip_orientation_while_zoomed_stays_inside_zoom_fov() {
+        let bed = (5.9, 9.7);
+        let zoom = [0.40, 0.20, 0.60, 0.30];
+        // Portrait frame sitting near the left edge of the zoomed FOV
+        let frame = [0.405, 0.21, 0.48, 0.29];
+        let flipped = flip_frame_physical_in_bounds(frame, bed, zoom);
+        assert!(flipped[0] >= zoom[0] - 1e-6 && flipped[2] <= zoom[2] + 1e-6);
+        assert!(flipped[1] >= zoom[1] - 1e-6 && flipped[3] <= zoom[3] + 1e-6);
     }
 }

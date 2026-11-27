@@ -662,12 +662,12 @@ impl App {
         if let Some(i) = select_idx
             && i != self.active
         {
-            self.active = i;
-            self.cancel_interactive_modes();
             if self.zoom_rect.is_some() {
+                self.active = i;
+                self.cancel_interactive_modes();
                 self.zoom_to_active_frame();
             } else {
-                self.dirty = true;
+                self.select_active(i);
             }
         }
         if let Some((a, b)) = swap_pair {
@@ -684,6 +684,7 @@ impl App {
         /// Standard film/sheet formats as `(label, short_side_mm, long_side_mm)`.
         const FORMAT_PRESETS: &[(&str, f32, f32)] = &[
             ("35 mm (24 × 36 mm)", 24.0, 36.0),
+            ("35 mm Half-Frame (18 × 24 mm)", 18.0, 24.0),
             ("6 × 4.5 cm (41.5 × 56 mm)", 41.5, 56.0),
             ("6 × 6 cm (56 × 56 mm)", 56.0, 56.0),
             ("6 × 7 cm (56 × 69.5 mm)", 56.0, 69.5),
@@ -872,12 +873,14 @@ impl App {
                                     (long_mm, short_mm)
                                 };
                                 let r = self.frames[self.active].rect;
-                                self.frames[self.active].rect = set_frame_display_inches(
+                                let bounds = self.zoom_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                                self.frames[self.active].rect = set_frame_display_inches_in_bounds(
                                     r,
                                     disp_w_mm / 25.4,
                                     disp_h_mm / 25.4,
                                     bed,
                                     swaps,
+                                    bounds,
                                 );
                                 self.refresh_negative_levels();
                             }
@@ -911,7 +914,17 @@ impl App {
                 let bed = self.source_inches();
                 let swaps = self.orientation.swaps();
                 let (disp_bed_w, disp_bed_h) = if swaps { (bed.1, bed.0) } else { bed };
-                let src_aspect = (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3);
+                let from_scanner = self.source.as_ref().is_some_and(|s| s.from_scanner);
+                let src_aspect = if from_scanner {
+                    cur_aspect
+                } else {
+                    (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3)
+                };
+                let frame_portrait = if (in_w_in - in_h_in).abs() < 1e-4 {
+                    self.dim_portrait
+                } else {
+                    in_h_in > in_w_in
+                };
                 let cur_lock = self.settings().aspect_lock;
                 let mut picked: Option<AspectLock> = None;
                 let choices: [AspectLock; 13] = [
@@ -961,15 +974,16 @@ impl App {
                 }
                 if let Some(lock) = picked {
                     self.settings_mut().aspect_lock = lock;
-                    if let Some(target_ratio) = lock.ratio(src_aspect, self.dim_portrait) {
+                    if let Some(target_ratio) = lock.ratio(src_aspect, frame_portrait) {
                         let (nw_in, nh_in) = if in_w_in / in_h_in.max(1e-6) > target_ratio {
                             (in_h_in * target_ratio, in_h_in)
                         } else {
                             (in_w_in, in_w_in / target_ratio)
                         };
                         let r = self.frames[self.active].rect;
+                        let bounds = self.zoom_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
                         self.frames[self.active].rect =
-                            set_frame_display_inches(r, nw_in, nh_in, bed, swaps);
+                            set_frame_display_inches_in_bounds(r, nw_in, nh_in, bed, swaps, bounds);
                         self.refresh_negative_levels();
                     }
                     self.dirty = true;
@@ -1048,8 +1062,15 @@ impl App {
             let bed = self.source_inches();
             let swaps = self.orientation.swaps();
             let r = self.frames[self.active].rect;
-            self.frames[self.active].rect =
-                set_frame_display_inches(r, disp_w_mm / 25.4, disp_h_mm / 25.4, bed, swaps);
+            let bounds = self.zoom_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            self.frames[self.active].rect = set_frame_display_inches_in_bounds(
+                r,
+                disp_w_mm / 25.4,
+                disp_h_mm / 25.4,
+                bed,
+                swaps,
+                bounds,
+            );
             self.refresh_negative_levels();
         } else if flip_orient {
             self.do_action(Action::FlipOrientation, &ui.ctx().clone());
@@ -1178,8 +1199,10 @@ impl App {
                     let bed = self.source_inches();
                     let swaps = self.orientation.swaps();
                     let r = self.frames[self.active].rect;
-                    self.frames[self.active].rect =
-                        set_frame_display_inches(r, new_w_in, new_h_in, bed, swaps);
+                    let bounds = self.zoom_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                    self.frames[self.active].rect = set_frame_display_inches_in_bounds(
+                        r, new_w_in, new_h_in, bed, swaps, bounds,
+                    );
                     if (new_w_in - new_h_in).abs() >= 0.01 {
                         self.dim_portrait = new_h_in > new_w_in;
                     }

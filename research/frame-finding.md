@@ -145,12 +145,18 @@ to open light:
    90th-percentile luminance is lit (dense slide film). If none, the same along rows
    (strips lying across the bed). Each strip's extent along its length: the first to the
    last row that is more than half lit (a slide strip's ends are open light).
-3. Gap rows, two models per strip, each cleaned by a majority filter over about ±0.5 mm:
+3. Gap rows, two models per strip, each cleaned by a majority filter over about ±0.25 mm
+   (keeps narrow 0.8–1.0 mm half-frame gaps intact):
    - negative: at least 97 % of the central 20–80 % of the strip width is base-like or
-     open light (above 60 %);
+     open light (above 60 %); rows within ±2 mm of open-light rows are excluded when
+     sampling the 99.5th-percentile film base so open-light transition borders do not
+     contaminate the orange mask [HW 2026-11-27: half-frame strip with open-light ends
+     and light-struck leader];
    - positive: not open light, and at least 97 % of the central width is below
-     2.5 × the dark floor, where the dark floor is the 5th percentile of the strip's
-     central film pixels (open light excluded) [HW: E100 floor ≈ gap level].
+     `min(2.5 × dark floor, 3 % of open light)`, where the dark floor is the 5th
+     percentile of the strip's central film pixels (open light excluded) [HW: E100 floor
+     ≈ 0.12 % of open light; the 3 % cap stops dense negative picture rows from voting
+     as slide gaps, HW 2026-11-27].
 
    3a. **Polarity per strip:** count gap runs (≥ 0.5 mm and at most 12 mm long, not the
    whole strip) in each model; the strip is searched as the polarity with more runs, and
@@ -162,15 +168,18 @@ to open light:
    4 / 3; E100 1 / 6.] The found frames carry their polarity, and the app gives a frame
    found as the other polarity the matching image type (Negative, or Positive).
 4. Frames:
-   - **negative:** runs of non-gap rows at least 10 mm long. A run whose length is
+   - **negative:** runs of non-gap rows at least 10 mm long; runs whose 90th-percentile
+     central luminance is at most 1.5 × the lit threshold (pitch-black light-struck film
+     leader) are dropped before splitting [HW 2026-11-27: leader measured 0.1–0.9 % vs
+     real frames ≥ 8 %]. A run whose length is
      k times the typical frame length (k ≥ 2, within 10 %) is split into k equal frames;
      runs under 40 % of the typical length are dropped. The typical length is the median
-     run, or the chosen film format's nominal length (35 mm: 36; 6×4.5: 41.5; 6×6: 56;
-     6×7: 69.5 mm).
+     run, or the chosen film format's nominal length (35 mm half-frame: 18; 35 mm: 36;
+     6×4.5: 41.5; 6×6: 56; 6×7: 69.5 mm).
    - **positive (gate chain):** the camera's gate fixes the frame length, but the gap
      between frames varies (older cameras space frames unevenly, from about 0.5 to 5 mm),
      so **no fixed pitch is assumed**. The frame length L is the chosen format's nominal
-     length, else each of 36, 41.5, 56, 69.5, 76 and 84 mm is tried. The gate tolerance is
+     length, else each of 18, 36, 41.5, 56, 69.5, 76 and 84 mm is tried. The gate tolerance is
      the larger of 1.5 mm and 4 % of L [I]. Starting from each gap run in turn, build a
      chain:
      - forward: the next gap is the run whose start lies within the tolerance of
@@ -192,8 +201,8 @@ to open light:
 
    5a. **Aspect-ratio check** (our addition; tolerance in Options ▸ "Aspect ratio
    tolerance", default 5 % [I]). Frames on one strip share their size across it, which
-   the film format sets: 24 mm for 35 mm (frame length < 40 mm), 56 mm for 120 film, or
-   the custom size's "across" value. The reference size across is:
+   the film format sets: 24 mm for 35 mm and 35 mm half-frame (frame length < 40 mm),
+   56 mm for 120 film, or the custom size's "across" value. The reference size across is:
    - the strip's median frame size across, when there are at least three frames and it
      agrees with the format's within 10 %, or when no format is chosen;
    - otherwise the format's size;
@@ -205,18 +214,22 @@ to open light:
    across is corrected here; the length along the strip is step 5b. [HW: in the app, the third E100 frame came out about 10 % short across, its
    lower edge lost in a dark picture; the check restores it.]
 
-   5b. **Length check at the strip's ends** (our addition; same tolerance; runs before
+   5b. **Length check along the strip** (our addition; same tolerance; runs before
    5a). The reference length along the strip is the strip's median frame length when
    it has at least three frames and agrees with the format's length within 10 % (or no
    format is chosen), else the format's length; none with no format and fewer than
    three frames. The first or last frame of a strip that is **longer** than the
    reference by more than the tolerance has taken in unexposed or light-struck leader:
    it is cut to the reference length from its outer end, keeping the edge it shares
-   with its neighbour (a strip's only frame: the end nearer the strip's end). A
-   **shorter** end frame is left alone, since a picture cut off by the holder is real;
-   middle frames are not changed. [HW 2026-11-22: on a 645 strip with a fogged leader
-   the first frame came out 51.3 mm long; with 5b it is 42.4 mm and starts at the
-   picture's edge, with or without the 6 × 4.5 format chosen.]
+   with its neighbour (a strip's only frame: the end nearer the strip's end). A frame
+   that is **shorter** than the reference by more than the tolerance because an
+   underexposed shadow band at one edge read as film base is expanded back toward the
+   reference length into any excess inter-frame gap, keeping the strip's median gap
+   to each neighbour and never expanding past an outer end [HW 2026-11-27: half-frame
+   30 came out 15.0 mm with a 3.8 mm gap beside it; restored to 17.6 mm]. [HW 2026-11-22:
+   on a 645 strip with a fogged leader the first frame came out 51.3 mm long; with 5b
+   it is 42.4 mm and starts at the picture's edge, with or without the 6 × 4.5 format
+   chosen.]
 
 **Result on the 120 test strip [HW]:** three frames of 56.6–56.9 × 56.1–56.4 mm, matching
 the hand-measured gaps, in about 15 ms. The same strip scanned at a different origin gave
@@ -233,8 +246,9 @@ prescan gave 12 frames (no slides) in Negative mode and 2 frames (each negative 
 one frame) in Positive mode.
 
 **UI:** Frame ▸ Find Frames ▸ All frames (Ctrl+F) uses the median length; the format
-entries supply the nominal length: 35 mm (36), 6×4.5 (41.5), 6×6 (56), 6×7 (69.5), 6×8
-(76), 6×9 (84), 6×12 (112) and 6×17 (168 mm, one frame per strip in the holder). A
+entries supply the nominal length: 35 mm (36), 35 mm half-frame (18), 6×4.5 (41.5),
+6×6 (56), 6×7 (69.5), 6×8 (76), 6×9 (84), 6×12 (112) and 6×17 (168 mm, one frame per
+strip in the holder). A
 **custom size** (across × along the strip, in mm) can be set in Options and used from
 the same menu (our addition). Frames are found automatically after a scanner prescan.
 Each found frame takes the active frame's settings and its own negative levels; found

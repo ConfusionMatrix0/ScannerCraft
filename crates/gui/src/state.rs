@@ -684,10 +684,15 @@ impl AspectLock {
         let oriented = |long: f32, short: f32| {
             if portrait { short / long } else { long / short }
         };
+        let orient_ratio = |r: f32| {
+            let s = r.max(1e-3);
+            let (long, short) = if s >= 1.0 { (s, 1.0) } else { (1.0, s) };
+            oriented(long, short)
+        };
         match self {
             Self::Free => None,
-            Self::AsShot => Some(source_aspect.max(1e-3)),
-            Self::Original(r) => Some(r.max(1e-3)),
+            Self::AsShot => Some(orient_ratio(source_aspect)),
+            Self::Original(r) => Some(orient_ratio(r)),
             Self::Custom(w, h) => Some((w.max(0.01) / h.max(0.01)).clamp(0.05, 20.0)),
             Self::R1x1 => Some(1.0),
             Self::R2x1 => Some(oriented(2.0, 1.0)),
@@ -1254,6 +1259,118 @@ pub struct ZoomSource {
     pub long: Option<Arc<Image16>>,
 }
 
+/// Separator inserted between non-empty parts of an auto-generated frame name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NameSeparator {
+    #[default]
+    Space,
+    Underscore,
+    Hyphen,
+    None,
+}
+
+impl NameSeparator {
+    pub const ALL: [Self; 4] = [Self::Space, Self::Underscore, Self::Hyphen, Self::None];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Space => " ",
+            Self::Underscore => "_",
+            Self::Hyphen => "-",
+            Self::None => "",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Space => "Space",
+            Self::Underscore => "_",
+            Self::Hyphen => "-",
+            Self::None => "None",
+        }
+    }
+}
+
+/// Zero-padding style for the frame number in auto-generated frame names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NumberPadding {
+    #[default]
+    None,
+    Digits2,
+    Digits3,
+    Digits4,
+    Auto,
+}
+
+impl NumberPadding {
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::Digits2,
+        Self::Digits3,
+        Self::Digits4,
+        Self::Auto,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None (1)",
+            Self::Digits2 => "2 digits (01)",
+            Self::Digits3 => "3 digits (001)",
+            Self::Digits4 => "4 digits (0001)",
+            Self::Auto => "Auto (match count)",
+        }
+    }
+    pub fn width(self, max_number: u32) -> usize {
+        match self {
+            Self::None => 1,
+            Self::Digits2 => 2,
+            Self::Digits3 => 3,
+            Self::Digits4 => 4,
+            Self::Auto => max_number.max(1).to_string().len(),
+        }
+    }
+}
+
+/// Configurable structure for auto-generated frame names (Options ▸ Frame Naming).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameNaming {
+    pub prefix: String,
+    pub separator: NameSeparator,
+    pub padding: NumberPadding,
+    pub start_at: u32,
+    pub suffix: String,
+}
+
+impl Default for FrameNaming {
+    fn default() -> Self {
+        Self {
+            prefix: "Image".into(),
+            separator: NameSeparator::Space,
+            padding: NumberPadding::None,
+            start_at: 1,
+            suffix: String::new(),
+        }
+    }
+}
+
+impl FrameNaming {
+    /// Format a frame name for `number`, using `max_number` to determine digit width when
+    /// `padding` is [`NumberPadding::Auto`].
+    pub fn format_name(&self, number: u32, max_number: u32) -> String {
+        let w = self.padding.width(max_number);
+        let num = format!("{number:0w$}");
+        let mut parts: Vec<&str> = Vec::with_capacity(3);
+        let p = self.prefix.trim();
+        if !p.is_empty() {
+            parts.push(p);
+        }
+        parts.push(&num);
+        let s = self.suffix.trim();
+        if !s.is_empty() {
+            parts.push(s);
+        }
+        parts.join(self.separator.as_str())
+    }
+}
+
 /// Find Frames preferences (frames spec §3.6a).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FindPrefs {
@@ -1792,5 +1909,42 @@ mod tests {
         s.set_depth(Depth::GrayRaw16);
         assert!(s.set_file_type(FileType::Jpeg));
         assert_eq!(s.depth, Depth::Gray8);
+    }
+
+    #[test]
+    fn frame_naming_formats_patterns() {
+        let def = FrameNaming::default();
+        assert_eq!(def.format_name(1, 31), "Image 1");
+        assert_eq!(def.format_name(31, 31), "Image 31");
+
+        let custom = FrameNaming {
+            prefix: "Roll04".into(),
+            separator: NameSeparator::Underscore,
+            padding: NumberPadding::Digits2,
+            start_at: 1,
+            suffix: "hf".into(),
+        };
+        assert_eq!(custom.format_name(1, 31), "Roll04_01_hf");
+        assert_eq!(custom.format_name(31, 31), "Roll04_31_hf");
+
+        let bare = FrameNaming {
+            prefix: "  ".into(),
+            separator: NameSeparator::None,
+            padding: NumberPadding::Digits3,
+            start_at: 1,
+            suffix: "".into(),
+        };
+        assert_eq!(bare.format_name(7, 31), "007");
+
+        let auto_pad = FrameNaming {
+            prefix: "Img".into(),
+            separator: NameSeparator::Hyphen,
+            padding: NumberPadding::Auto,
+            start_at: 1,
+            suffix: "raw".into(),
+        };
+        assert_eq!(auto_pad.format_name(1, 9), "Img-1-raw");
+        assert_eq!(auto_pad.format_name(1, 31), "Img-01-raw");
+        assert_eq!(auto_pad.format_name(1, 120), "Img-001-raw");
     }
 }

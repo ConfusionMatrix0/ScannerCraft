@@ -716,9 +716,7 @@ impl App {
             && let Some(i) = frame_at(p)
             && i != self.active
         {
-            self.active = i;
-            self.cancel_interactive_modes();
-            self.dirty = true;
+            self.select_active(i);
             return;
         }
 
@@ -757,9 +755,7 @@ impl App {
                     && let Some(i) = frame_at(p)
                     && i != self.active
                 {
-                    self.active = i;
-                    self.cancel_interactive_modes();
-                    self.dirty = true;
+                    self.select_active(i);
                     return;
                 }
                 self.mask_drag_start = Some(to_frame_uv(p));
@@ -991,11 +987,21 @@ impl App {
                     } else {
                         (bed.0, bed.1)
                     };
-                    let src_aspect = (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3);
+                    let from_scanner = self.source.as_ref().is_some_and(|s| s.from_scanner);
+                    let src_aspect = if from_scanner {
+                        (orig.width() / orig.height().max(1e-6)).max(1e-3)
+                    } else {
+                        (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3)
+                    };
+                    let frame_portrait = if (orig.width() - orig.height()).abs() < 1e-3 {
+                        self.dim_portrait
+                    } else {
+                        orig.height() > orig.width()
+                    };
                     if let Some(target_ratio) = self
                         .settings()
                         .aspect_lock
-                        .ratio(src_aspect, self.dim_portrait)
+                        .ratio(src_aspect, frame_portrait)
                     {
                         let horiz = edges[0] || edges[2];
                         let vert = edges[1] || edges[3];
@@ -1138,9 +1144,7 @@ impl App {
                 && let Some(i) = frame_at(p)
                 && i != self.active
             {
-                self.active = i;
-                self.cancel_interactive_modes();
-                self.dirty = true;
+                self.select_active(i);
             }
         }
 
