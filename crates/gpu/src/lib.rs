@@ -72,6 +72,9 @@ struct PreParams {
     _pad0: u32,
     _pad1: u32,
     _pad2: u32,
+    c2g_w0: [f32; 4],
+    c2g_w1: [f32; 4],
+    c2g_t: [f32; 4],
 }
 
 #[repr(C)]
@@ -97,6 +100,10 @@ struct PostParams {
     contrast: f32,
     shadows: f32,
     highlights: f32,
+    sat_amount: f32,
+    sat_protect: u32,
+    _pad0: u32,
+    _pad1: u32,
 }
 
 #[repr(C)]
@@ -162,8 +169,6 @@ struct MarkParams {
 pub fn supports_chain(chain: &Chain, has_post_dust_input: bool) -> bool {
     if chain.scale_to.is_some()
         || chain.multi_exposure.is_some()
-        || chain.color_to_gray.is_some()
-        || chain.gamma_correction.is_some()
         || chain.shadows.is_some()
         || !chain.selective.is_empty()
         || !chain.selective_regions.is_empty()
@@ -188,12 +193,6 @@ pub fn supports_chain(chain: &Chain, has_post_dust_input: bool) -> bool {
         && (sh.threshold > 0.0 || sh.dark_mode)
     {
         // Threshold requires global detail range min/max; dark_mode is unused by UI.
-        return false;
-    }
-    if let Some(sat) = &chain.saturation
-        && sat.amount != 0.0
-        && sat.amount != 1.0
-    {
         return false;
     }
     true
@@ -238,6 +237,71 @@ fn gradation_lut3(g: &imgproc::tone::gradation::Gradation) -> [Vec<u16>; 3] {
             .map(|&t| ((t + 0.5) as i32).clamp(0, 65535) as u16)
             .collect()
     })
+}
+
+fn grad_and_gamma_lut3(
+    grad: Option<&imgproc::tone::gradation::Gradation>,
+    gamma: Option<(f64, f64)>,
+) -> Option<[Vec<u16>; 3]> {
+    let gamma_t = gamma.and_then(|(gi, go)| imgproc::tone::gamma_table(gi, go));
+    match (grad, gamma_t) {
+        (Some(g), Some(gt)) => {
+            let mut lut = gradation_lut3(g);
+            for ch in &mut lut {
+                for v in ch.iter_mut() {
+                    *v = gt[usize::from(*v)];
+                }
+            }
+            Some(lut)
+        }
+        (Some(g), None) => Some(gradation_lut3(g)),
+        (None, Some(gt)) => Some([gt.clone(), gt.clone(), gt]),
+        (None, None) => None,
+    }
+}
+
+fn pack_c2g(c2g: Option<&imgproc::color::ColorToGray>) -> (u32, [f32; 4], [f32; 4], [f32; 4]) {
+    let Some(c) = c2g else {
+        return (0, [0.0; 4], [0.0; 4], [0.0; 4]);
+    };
+    let l: [f32; 6] = c
+        .weights
+        .map(|u| (-u.clamp(-100.0, 100.0)).round() as i16 as f32);
+    let sum: f32 = c.grey.iter().sum();
+    let [wr, wg, wb] = if (sum - 1.0).abs() <= 1e-5 {
+        c.grey
+    } else {
+        imgproc::color::REC601
+    };
+    let tint_amt = (f64::from(c.tint_strength).clamp(0.0, 100.0) / 100.0) * 0.25;
+    let (mut flags, tr, tg, tb) = (32u32, 0.0f32, 0.0f32, 0.0f32);
+    let (tr, tg, tb) = if tint_amt > 0.0 {
+        flags |= 64u32;
+        let h = (f64::from(c.tint_hue).rem_euclid(360.0)) / 60.0;
+        let x = 1.0 - (h % 2.0 - 1.0).abs();
+        let (r, g, b) = match h as i32 {
+            0 => (1.0, x, 0.0),
+            1 => (x, 1.0, 0.0),
+            2 => (0.0, 1.0, x),
+            3 => (0.0, x, 1.0),
+            4 => (x, 0.0, 1.0),
+            _ => (1.0, 0.0, x),
+        };
+        let avg = (r + g + b) / 3.0;
+        (
+            ((r - avg) * tint_amt) as f32,
+            ((g - avg) * tint_amt) as f32,
+            ((b - avg) * tint_amt) as f32,
+        )
+    } else {
+        (tr, tg, tb)
+    };
+    (
+        flags,
+        [l[0], l[1], l[2], l[3]],
+        [l[4], l[5], wr, wg],
+        [wb, tr, tg, tb],
+    )
 }
 
 fn orient_dims(w: u32, h: u32, r: &Rotation) -> (u32, u32) {
@@ -948,6 +1012,9 @@ impl GpuPreview {
                 _pad0: 0,
                 _pad1: 0,
                 _pad2: 0,
+                c2g_w0: [0.0; 4],
+                c2g_w1: [0.0; 4],
+                c2g_t: [0.0; 4],
             };
             self.ctx
                 .queue
@@ -1010,8 +1077,10 @@ impl GpuPreview {
             self.last_before_key = Some(before_key);
         }
 
-        // 2. Stage A: pre_basic (film_color -> tone_input -> [GPU softdust repair] -> cms_in -> gradation)
+        // 2. Stage A: pre_basic (film_color -> tone_input -> [GPU softdust repair] -> cms_in -> color_to_gray -> gradation -> gamma_correction)
         let grad_opt = auto_gradation.or(frame_chain.gradation.as_ref());
+        let gamma_opt = frame_chain.gamma_correction;
+        let c2g_opt = frame_chain.color_to_gray.as_ref();
         let has_cms = frame_chain.cms_in.is_some();
         let film_opt = if input_is_post_dust {
             None
@@ -1025,11 +1094,12 @@ impl GpuPreview {
         };
         let repair_key_str = gpu_repair.map(|(_, k)| k).unwrap_or("");
         let pre_key = format!(
-            "{raw_ptr:x}|{input_is_post_dust}|{frame_rect:?}|{:?}|{:?}|{:?}|{:?}|{has_cms}|{repair_key_str}",
+            "{raw_ptr:x}|{input_is_post_dust}|{frame_rect:?}|{:?}|{:?}|{:?}|{:?}|{gamma_opt:?}|{c2g_opt:?}|{has_cms}|{repair_key_str}",
             base.tone_input, film_opt, frame_chain.tone_input, grad_opt
         );
         let pre_changed = self.last_pre_key.as_deref() != Some(pre_key.as_str());
         if pre_changed {
+            let (c2g_flags, c2g_w0, c2g_w1, c2g_t) = pack_c2g(c2g_opt);
             if let Some((prep, rkey)) = gpu_repair {
                 self.ensure_repair_textures(src_w, src_h);
                 self.ensure_mask_textures(fw, fh);
@@ -1077,6 +1147,9 @@ impl GpuPreview {
                         _pad0: 0,
                         _pad1: 0,
                         _pad2: 0,
+                        c2g_w0: [0.0; 4],
+                        c2g_w1: [0.0; 4],
+                        c2g_t: [0.0; 4],
                     };
                     self.ctx
                         .queue
@@ -1177,11 +1250,11 @@ impl GpuPreview {
                     self.last_repair_key = Some(full_repair_key);
                 }
 
-                // Sub-stage A3: cms_in + gradation (repaired_tex -> pre_basic_tex, post-dust mode)
-                let mut flags = 1u32 << 4; // input_is_post_dust: skip film_color & tone_input
-                if let Some(g) = grad_opt {
+                // Sub-stage A3: cms_in + color_to_gray + gradation + gamma_correction (repaired_tex -> pre_basic_tex)
+                let mut flags = (1u32 << 4) | c2g_flags;
+                if let Some(lut) = grad_and_gamma_lut3(grad_opt, gamma_opt) {
                     flags |= 1;
-                    let fg_lut = pack_lut3(&gradation_lut3(g));
+                    let fg_lut = pack_lut3(&lut);
                     self.ctx.queue.write_buffer(
                         &self.frame_grad_lut_buf,
                         0,
@@ -1208,6 +1281,9 @@ impl GpuPreview {
                     _pad0: 0,
                     _pad1: 0,
                     _pad2: 0,
+                    c2g_w0,
+                    c2g_w1,
+                    c2g_t,
                 };
                 self.ctx
                     .queue
@@ -1278,10 +1354,10 @@ impl GpuPreview {
                     0,
                     bytemuck::cast_slice(&ft_lut),
                 );
-                let mut flags = u32::from(input_is_post_dust) << 4;
-                if let Some(g) = grad_opt {
+                let mut flags = (u32::from(input_is_post_dust) << 4) | c2g_flags;
+                if let Some(lut) = grad_and_gamma_lut3(grad_opt, gamma_opt) {
                     flags |= 1;
-                    let fg_lut = pack_lut3(&gradation_lut3(g));
+                    let fg_lut = pack_lut3(&lut);
                     self.ctx.queue.write_buffer(
                         &self.frame_grad_lut_buf,
                         0,
@@ -1315,6 +1391,9 @@ impl GpuPreview {
                     _pad0: 0,
                     _pad1: 0,
                     _pad2: 0,
+                    c2g_w0,
+                    c2g_w1,
+                    c2g_t,
                 };
                 self.ctx
                     .queue
@@ -1508,12 +1587,16 @@ impl GpuPreview {
         }
 
         // 4. Stage C: post_basic + Phase 2 detail filters (Sharpening, Grain)
-        let desat = frame_chain
-            .saturation
-            .as_ref()
-            .is_some_and(|s| s.amount == 0.0);
+        let sat_opt = frame_chain.saturation.as_ref().and_then(|s| {
+            let amt = if (0.0..=4.0).contains(&s.amount) {
+                s.amount
+            } else {
+                1.0
+            };
+            (amt != 1.0).then_some((amt as f32, s.protect))
+        });
         let post_key = format!(
-            "{pre_key}|{basic_opt:?}|{desat}|{:?}|{:?}|{:?}",
+            "{pre_key}|{basic_opt:?}|{sat_opt:?}|{:?}|{:?}|{:?}",
             frame_chain.sharpen, frame_chain.grain, rotation
         );
         let post_changed = self.last_post_key.as_deref() != Some(post_key.as_str());
@@ -1536,9 +1619,12 @@ impl GpuPreview {
                 } else {
                     (1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
                 };
-            if desat {
+            let (sat_amount, sat_protect) = if let Some((amt, prot)) = sat_opt {
                 flags |= 4;
-            }
+                (amt, u32::from(prot))
+            } else {
+                (1.0, 0)
+            };
             let qp = PostParams {
                 src_w,
                 src_h,
@@ -1560,6 +1646,10 @@ impl GpuPreview {
                 contrast,
                 shadows,
                 highlights,
+                sat_amount,
+                sat_protect,
+                _pad0: 0,
+                _pad1: 0,
             };
             self.ctx
                 .queue
@@ -2270,6 +2360,95 @@ mod tests {
         assert!(
             max_diff <= 1,
             "GPU Sharpen + Grain differed from CPU by {max_diff}"
+        );
+    }
+
+    #[test]
+    fn gpu_c2g_gamma_and_saturation_match_cpu() {
+        let Some(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let (w, h) = (64u32, 48u32);
+        let raw = sample_img(w, h);
+        let base = Chain {
+            tone_input: ToneInput::None,
+            ..Default::default()
+        };
+
+        // 1. B&W Mix (ColorToGray with channel weights + sepia toning) + GammaCorrection
+        let c2g_chain = Chain {
+            tone_input: ToneInput::None,
+            color_to_gray: Some(imgproc::color::ColorToGray {
+                weights: [40.0, 20.0, -30.0, -15.0, -50.0, 10.0],
+                grey: imgproc::color::REC601,
+                tint_hue: 35.0,
+                tint_strength: 60.0,
+            }),
+            gamma_correction: Some((1.0, 1.4)),
+            ..Default::default()
+        };
+        assert!(supports_chain(&c2g_chain, false));
+        let (cpu_c2g, _) = c2g_chain.run(&raw, None).unwrap();
+        let mut gpu = GpuPreview::new(ctx);
+        gpu.render_frame(
+            &raw,
+            false,
+            &base,
+            (0, 0, w, h),
+            &c2g_chain,
+            None,
+            &Rotation::default(),
+            None,
+            None,
+        );
+        let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
+        let mut max_diff = 0u8;
+        for i in 0..(w * h) as usize {
+            for c in 0..3 {
+                let cpu8 = (cpu_c2g.data()[i * 3 + c] >> 8) as u8;
+                let gpu8 = rgba[i * 4 + c];
+                max_diff = max_diff.max(cpu8.abs_diff(gpu8));
+            }
+        }
+        assert!(
+            max_diff <= 1,
+            "GPU ColorToGray + GammaCorrection differed from CPU by {max_diff}"
+        );
+
+        // 2. General Saturation (boost > 1 with protect = true)
+        let sat_chain = Chain {
+            tone_input: ToneInput::None,
+            saturation: Some(imgproc::color::Saturation {
+                amount: 1.8,
+                protect: true,
+            }),
+            ..Default::default()
+        };
+        assert!(supports_chain(&sat_chain, false));
+        let (cpu_sat, _) = sat_chain.run(&raw, None).unwrap();
+        gpu.render_frame(
+            &raw,
+            false,
+            &base,
+            (0, 0, w, h),
+            &sat_chain,
+            None,
+            &Rotation::default(),
+            None,
+            None,
+        );
+        let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
+        let mut max_diff = 0u8;
+        for i in 0..(w * h) as usize {
+            for c in 0..3 {
+                let cpu8 = (cpu_sat.data()[i * 3 + c] >> 8) as u8;
+                let gpu8 = rgba[i * 4 + c];
+                max_diff = max_diff.max(cpu8.abs_diff(gpu8));
+            }
+        }
+        assert!(
+            max_diff <= 1,
+            "GPU Saturation (protect=true) differed from CPU by {max_diff}"
         );
     }
 

@@ -1236,6 +1236,7 @@ impl App {
                         film_color: f0.chain.film_color,
                         tone_input: f0.chain.tone_input.clone(),
                         cms_in: f0.chain.cms_in.clone(),
+                        color_to_gray: f0.chain.color_to_gray.clone(),
                         ..Default::default()
                     }
                     .run(&crop, None)

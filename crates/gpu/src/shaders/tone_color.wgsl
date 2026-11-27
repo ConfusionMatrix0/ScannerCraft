@@ -24,16 +24,21 @@ struct PreParams {
     flip_h: u32,
     flip_v: u32,
     // flags:
-    // bit 0: has_frame_grad
+    // bit 0: has_frame_grad (includes composed gamma_correction if any)
     // bit 1: has_film_color
     // bit 2: has_cms_in (AdobeRGB -> sRGB)
     // bit 3: base_only (renders `before` directly in display orientation)
     // bit 4: input_is_post_dust (raw_tex already has film_color + tone_input + dust applied inside frame)
+    // bit 5: has_c2g (ColorToGray / B&W Mix)
+    // bit 6: has_c2g_tint (B&W Mix toning)
     flags: u32,
     film_strength: f32,
     _pad0: u32,
     _pad1: u32,
     _pad2: u32,
+    c2g_w0: vec4<f32>, // [l0, l1, l2, l3]
+    c2g_w1: vec4<f32>, // [l4, l5, wr, wg]
+    c2g_t: vec4<f32>,  // [wb, tint_r*amt, tint_g*amt, tint_b*amt]
 }
 
 @group(0) @binding(0) var<uniform> p: PreParams;
@@ -121,6 +126,43 @@ fn apply_adobe_to_srgb(rgb_u16: vec3<u32>) -> vec3<u32> {
     return vec3<u32>(round(clamp(enc, vec3<f32>(0.0), vec3<f32>(1.0)) * 65535.0));
 }
 
+fn apply_c2g(rgb_u16: vec3<u32>, has_tint: bool) -> vec3<u32> {
+    let c = 65535.0 - f32(rgb_u16.x);
+    let m = 65535.0 - f32(rgb_u16.y);
+    let y = 65535.0 - f32(rgb_u16.z);
+
+    let a0 = min(m, y) - c; // red
+    let a1 = y - max(c, m); // yellow
+    let a2 = min(c, y) - m; // green
+    let a3 = c - max(m, y); // cyan
+    let a4 = min(c, m) - y; // blue
+    let a5 = m - max(c, y); // magenta
+
+    var delta: f32 = 0.0;
+    if (a0 > 0.0 && p.c2g_w0.x != 0.0) { delta += 3.0 * round(a0 * p.c2g_w0.x / 100.0); }
+    if (a1 > 0.0 && p.c2g_w0.y != 0.0) { delta += 3.0 * round(a1 * p.c2g_w0.y / 100.0); }
+    if (a2 > 0.0 && p.c2g_w0.z != 0.0) { delta += 3.0 * round(a2 * p.c2g_w0.z / 100.0); }
+    if (a3 > 0.0 && p.c2g_w0.w != 0.0) { delta += 3.0 * round(a3 * p.c2g_w0.w / 100.0); }
+    if (a4 > 0.0 && p.c2g_w1.x != 0.0) { delta += 3.0 * round(a4 * p.c2g_w1.x / 100.0); }
+    if (a5 > 0.0 && p.c2g_w1.y != 0.0) { delta += 3.0 * round(a5 * p.c2g_w1.y / 100.0); }
+
+    let mr = 65535.0 - clamp(c + delta, 0.0, 65535.0);
+    let mg = 65535.0 - clamp(m + delta, 0.0, 65535.0);
+    let mb = 65535.0 - clamp(y + delta, 0.0, 65535.0);
+
+    let grey = u32(clamp(p.c2g_w1.z * mr + p.c2g_w1.w * mg + p.c2g_t.x * mb, 0.0, 65535.0));
+    if (!has_tint) {
+        return vec3<u32>(grey, grey, grey);
+    }
+    let lum = f32(grey);
+    let n = lum / 65535.0;
+    let mid = 4.0 * n * (1.0 - n) * 65535.0;
+    let tr = u32(round(clamp(lum + p.c2g_t.y * mid, 0.0, 65535.0)));
+    let tg = u32(round(clamp(lum + p.c2g_t.z * mid, 0.0, 65535.0)));
+    let tb = u32(round(clamp(lum + p.c2g_t.w * mid, 0.0, 65535.0)));
+    return vec3<u32>(tr, tg, tb);
+}
+
 fn orient_pre(sx: u32, sy: u32) -> vec2<u32> {
     let w = p.src_w;
     let h = p.src_h;
@@ -187,6 +229,9 @@ fn pre_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
         if ((p.flags & 4u) != 0u) {
             rgb = apply_adobe_to_srgb(rgb);
         }
+        if ((p.flags & 32u) != 0u) {
+            rgb = apply_c2g(rgb, (p.flags & 64u) != 0u);
+        }
         if ((p.flags & 1u) != 0u) {
             rgb = vec3<u32>(
                 grad_lut_at(0u, rgb.x),
@@ -231,7 +276,7 @@ struct PostParams {
     flip_v: u32,
     // bit 0: has_basic
     // bit 1: has_local (shadows != 0 || highlights != 0)
-    // bit 2: desaturate_mono
+    // bit 2: has_saturation
     flags: u32,
     exposure_gain: f32,
     blacks: f32,
@@ -239,6 +284,10 @@ struct PostParams {
     contrast: f32,
     shadows: f32,
     highlights: f32,
+    sat_amount: f32,
+    sat_protect: u32,
+    _pad0: u32,
+    _pad1: u32,
 }
 
 @group(0) @binding(0) var<uniform> q: PostParams;
@@ -337,10 +386,20 @@ fn post_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
             b = apply_basic_ch(b, local_gain);
         }
         if ((q.flags & 4u) != 0u) {
-            let y = u32(clamp(0.299 * f32(r) + 0.587 * f32(g) + 0.114 * f32(b), 0.0, 65535.0));
-            r = y;
-            g = y;
-            b = y;
+            let c = vec3<f32>(f32(r), f32(g), f32(b));
+            let y = 0.299 * c.x + 0.587 * c.y + 0.114 * c.z;
+            let s = q.sat_amount;
+            let k = y * (1.0 - s);
+            var n = c * s + vec3<f32>(k);
+            if (q.sat_protect != 0u && s > 1.0) {
+                let mx = max(c.x, max(c.y, c.z));
+                let mn = min(c.x, min(c.y, c.z));
+                let sat0 = select(0.0, (mx - mn) / mx, mx > 0.0);
+                n = mix(n, c, sat0);
+            }
+            r = u32(clamp(n.x, 0.0, 65535.0));
+            g = u32(clamp(n.y, 0.0, 65535.0));
+            b = u32(clamp(n.z, 0.0, 65535.0));
         }
     }
 
