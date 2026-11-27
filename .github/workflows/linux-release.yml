@@ -1,0 +1,46 @@
+name: Linux Release Build
+
+# Manual-only workflow (Actions ▸ Linux Release Build ▸ Run workflow).
+# Builds portable native Linux x86_64 binaries (ScannerCraft, scannercraft-cli,
+# scannercraft-raw-decoder) on Ubuntu 22.04 (glibc 2.35 for broad distro
+# compatibility), packages them with runtime data into a .tar.gz archive, and
+# uploads it as a workflow artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run cargo test --workspace before packaging"
+        type: boolean
+        default: true
+
+env:
+  CARGO_TERM_COLOR: always
+  LCMS2_STATIC: "1"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        if: ${{ inputs.run_tests }}
+        run: cargo test --workspace
+
+      - name: Build ScannerCraft, CLI, and RAW decoder (Linux x86_64 release)
+        run: cargo build --release -p gui -p app -p raw-decoder
+
+      - name: Package portable Linux tarball
+        run: bash packaging/linux/package-tarball.sh target/release/ScannerCraft
+
+      - name: Upload Linux .tar.gz artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScannerCraft-linux-x86_64-tarball
+          path: target/linux/ScannerCraft-*-linux-*.tar.gz
+          if-no-files-found: error

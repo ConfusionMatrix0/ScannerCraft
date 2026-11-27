@@ -1,4 +1,19 @@
-# Packaging ScannerCraft (Linux Flatpak & macOS)
+# Packaging ScannerCraft (Linux & macOS)
+
+## Linux (Portable native `.tar.gz`)
+
+### 1. Building via GitHub Actions (without a local Linux machine)
+
+The workflow `.github/workflows/linux-release.yml` is manual-only (**Actions ▸ Linux Release Build ▸ Run workflow**). It runs on `ubuntu-22.04` (glibc 2.35 for broad distro compatibility), optionally runs `cargo test --workspace`, builds `ScannerCraft`, `scannercraft-cli`, and `scannercraft-raw-decoder`, checks dynamic library links with `ldd`, and uploads `ScannerCraft-<version>-linux-x86_64.tar.gz` as a workflow artifact.
+
+### 2. Building locally on Linux
+
+```bash
+cargo build --release -p gui -p app -p raw-decoder
+bash packaging/linux/package-tarball.sh target/release/ScannerCraft
+```
+
+The script writes `target/linux/ScannerCraft-<version>-linux-<arch>.tar.gz` containing the binaries, `profiles.filmdb`, `decoders/`, `70-scannercraft-epson.rules`, `THIRD-PARTY-NOTICES.md`, and `README-Linux.txt`. Extract anywhere and run `./ScannerCraft`.
 
 ## Linux (Flatpak — distro-agnostic)
 
