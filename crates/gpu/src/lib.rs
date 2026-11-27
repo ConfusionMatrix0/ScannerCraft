@@ -13,6 +13,8 @@ use imgproc::Image16;
 use imgproc::geometry::Rotation;
 use pipeline::chain::{Chain, ToneInput};
 
+mod softdust;
+
 /// Shared `wgpu` device and queue (either borrowed from `eframe` or created headless for tests).
 #[derive(Clone)]
 pub struct GpuContext {
@@ -170,15 +172,8 @@ pub fn supports_chain(chain: &Chain, has_post_dust_input: bool) -> bool {
     {
         return false;
     }
-    if !has_post_dust_input {
-        if chain.dust.is_some() {
-            return false;
-        }
-        if let Some(sd) = &chain.soft_dust
-            && sd.mode != imgproc::softdust::Mode::Mark
-        {
-            return false;
-        }
+    if !has_post_dust_input && chain.dust.is_some() {
+        return false;
     }
     if let Some(cms) = &chain.cms_in {
         use colormgmt::ProfileSource;
@@ -323,6 +318,9 @@ pub struct GpuPreview {
     raw_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
     src_dims: Option<(u32, u32)>,
     pre_basic_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
+    repair_dims: Option<(u32, u32)>,
+    pre_dust_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
+    repaired_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
     dst_dims: Option<(u32, u32)>,
     working_a: Option<(wgpu::Texture, wgpu::TextureView)>,
     working_b: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -342,6 +340,10 @@ pub struct GpuPreview {
     mask_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
     horiz_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
 
+    soft_dust: softdust::GpuSoftDust,
+
+    last_pre_dust_key: Option<String>,
+    last_repair_key: Option<String>,
     last_pre_key: Option<String>,
     last_post_key: Option<String>,
     last_before_key: Option<String>,
@@ -520,6 +522,8 @@ impl GpuPreview {
         let film_lut_buf = mk_sto("film_lut", 33 * 33 * 33 * 4 * std::mem::size_of::<f32>());
         let kernel_buf = mk_sto("detail_kernel", 64 * std::mem::size_of::<f32>());
 
+        let soft_dust = softdust::GpuSoftDust::new(ctx.clone());
+
         Self {
             ctx,
             pre_pipeline,
@@ -554,6 +558,9 @@ impl GpuPreview {
             raw_tex: None,
             src_dims: None,
             pre_basic_tex: None,
+            repair_dims: None,
+            pre_dust_tex: None,
+            repaired_tex: None,
             dst_dims: None,
             working_a: None,
             working_b: None,
@@ -569,6 +576,9 @@ impl GpuPreview {
             mask_dims: None,
             mask_tex: None,
             horiz_tex: None,
+            soft_dust,
+            last_pre_dust_key: None,
+            last_repair_key: None,
             last_pre_key: None,
             last_post_key: None,
             last_before_key: None,
@@ -578,6 +588,22 @@ impl GpuPreview {
 
     pub fn max_texture_dim(&self) -> u32 {
         self.ctx.device.limits().max_texture_dimension_2d
+    }
+
+    /// Run Software Dust `analyze()` on GPU for `frame_rect` inside `raw` (Phase 3a).
+    pub fn analyze_soft_dust(
+        &mut self,
+        raw: &Arc<Image16>,
+        frame_rect: (u32, u32, u32, u32),
+        is_raw: bool,
+        negative: bool,
+        polarity: imgproc::softdust::Polarity,
+        dpi: u32,
+    ) -> imgproc::softdust::Candidates {
+        self.ensure_raw(raw);
+        let raw_view = &self.raw_tex.as_ref().unwrap().1;
+        self.soft_dust
+            .analyze(raw_view, frame_rect, is_raw, negative, polarity, dpi)
     }
 
     fn ensure_film_lut(&mut self, fc: &pipeline::chain::FilmColor) {
@@ -656,10 +682,44 @@ impl GpuPreview {
         let view = tex.create_view(&Default::default());
         self.raw_tex = Some((tex, view));
         self.raw_key = Some(key);
+        self.last_pre_dust_key = None;
+        self.last_repair_key = None;
         self.last_pre_key = None;
         self.last_post_key = None;
         self.last_before_key = None;
         self.last_blur_key = None;
+    }
+
+    fn ensure_repair_textures(&mut self, src_w: u32, src_h: u32) {
+        if self.repair_dims == Some((src_w, src_h)) {
+            return;
+        }
+        let mk = |label| {
+            let t = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: src_w,
+                    height: src_h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let v = t.create_view(&Default::default());
+            (t, v)
+        };
+        self.pre_dust_tex = Some(mk("pre_dust_tex"));
+        self.repaired_tex = Some(mk("repaired_tex"));
+        self.repair_dims = Some((src_w, src_h));
+        self.last_pre_dust_key = None;
+        self.last_repair_key = None;
     }
 
     fn ensure_src_textures(&mut self, src_w: u32, src_h: u32) {
@@ -829,8 +889,10 @@ impl GpuPreview {
 
     /// Render a single-frame preview on GPU.
     ///
-    /// When `input_is_post_dust` is true, `raw` is already post-`film_color`/post-`tone_input`/post-`dust`
-    /// inside `frame_rect` (so `pre_basic` skips `film_color` and `tone_input` inside the frame).
+    /// - When `input_is_post_dust` is true, `raw` is already post-`film_color`/post-`tone_input`/post-`dust`
+    ///   inside `frame_rect` (so `pre_basic` skips `film_color` and `tone_input` inside the frame).
+    /// - When `repair_plan` is `Some((prep, key))` (and `!input_is_post_dust`), Software Dust
+    ///   `Mode::Correct` patch-copy repair runs directly on GPU between `tone_input` and `cms_in`/`gradation`.
     #[allow(clippy::too_many_arguments)]
     pub fn render_frame(
         &mut self,
@@ -842,6 +904,7 @@ impl GpuPreview {
         auto_gradation: Option<&imgproc::tone::gradation::Gradation>,
         rotation: &Rotation,
         mark_mask: Option<(&[u8], u8, u32)>,
+        repair_plan: Option<(&imgproc::softdust::PreparedRepair, &str)>,
     ) -> (bool, u32, u32) {
         let (src_w, src_h) = (raw.width(), raw.height());
         let (dst_w, dst_h) = orient_dims(src_w, src_h, rotation);
@@ -947,7 +1010,7 @@ impl GpuPreview {
             self.last_before_key = Some(before_key);
         }
 
-        // 2. Stage A: pre_basic (film_color -> tone_input -> cms_in -> gradation)
+        // 2. Stage A: pre_basic (film_color -> tone_input -> [GPU softdust repair] -> cms_in -> gradation)
         let grad_opt = auto_gradation.or(frame_chain.gradation.as_ref());
         let has_cms = frame_chain.cms_in.is_some();
         let film_opt = if input_is_post_dust {
@@ -955,116 +1018,363 @@ impl GpuPreview {
         } else {
             frame_chain.film_color
         };
+        let gpu_repair = if !input_is_post_dust {
+            repair_plan.filter(|(p, _)| !p.pieces.is_empty() && fw > 0 && fh > 0)
+        } else {
+            None
+        };
+        let repair_key_str = gpu_repair.map(|(_, k)| k).unwrap_or("");
         let pre_key = format!(
-            "{raw_ptr:x}|{input_is_post_dust}|{frame_rect:?}|{:?}|{:?}|{:?}|{:?}|{has_cms}",
+            "{raw_ptr:x}|{input_is_post_dust}|{frame_rect:?}|{:?}|{:?}|{:?}|{:?}|{has_cms}|{repair_key_str}",
             base.tone_input, film_opt, frame_chain.tone_input, grad_opt
         );
         let pre_changed = self.last_pre_key.as_deref() != Some(pre_key.as_str());
         if pre_changed {
-            let base_lut = pack_lut3(&tone_input_lut3(&base.tone_input));
-            let ft_lut = pack_lut3(&tone_input_lut3(&frame_chain.tone_input));
-            self.ctx
-                .queue
-                .write_buffer(&self.base_lut_buf, 0, bytemuck::cast_slice(&base_lut));
-            self.ctx
-                .queue
-                .write_buffer(&self.frame_tone_lut_buf, 0, bytemuck::cast_slice(&ft_lut));
-            let mut flags = u32::from(input_is_post_dust) << 4;
-            if let Some(g) = grad_opt {
-                flags |= 1;
-                let fg_lut = pack_lut3(&gradation_lut3(g));
-                self.ctx.queue.write_buffer(
-                    &self.frame_grad_lut_buf,
-                    0,
-                    bytemuck::cast_slice(&fg_lut),
+            if let Some((prep, rkey)) = gpu_repair {
+                self.ensure_repair_textures(src_w, src_h);
+                self.ensure_mask_textures(fw, fh);
+
+                // Sub-stage A1: film_color + tone_input -> pre_dust_tex (cached across dust slider drags)
+                let pre_dust_key = format!(
+                    "{raw_ptr:x}|{frame_rect:?}|{:?}|{:?}|{:?}",
+                    base.tone_input, film_opt, frame_chain.tone_input
                 );
-            }
-            let film_strength = if let Some(fc) = &film_opt {
-                flags |= 2;
-                self.ensure_film_lut(fc);
-                fc.strength
+                if self.last_pre_dust_key.as_deref() != Some(pre_dust_key.as_str()) {
+                    let base_lut = pack_lut3(&tone_input_lut3(&base.tone_input));
+                    let ft_lut = pack_lut3(&tone_input_lut3(&frame_chain.tone_input));
+                    self.ctx.queue.write_buffer(
+                        &self.base_lut_buf,
+                        0,
+                        bytemuck::cast_slice(&base_lut),
+                    );
+                    self.ctx.queue.write_buffer(
+                        &self.frame_tone_lut_buf,
+                        0,
+                        bytemuck::cast_slice(&ft_lut),
+                    );
+                    let mut flags = 0u32;
+                    let film_strength = if let Some(fc) = &film_opt {
+                        flags |= 2;
+                        self.ensure_film_lut(fc);
+                        fc.strength
+                    } else {
+                        0.0
+                    };
+                    let pp = PreParams {
+                        src_w,
+                        src_h,
+                        dst_w,
+                        dst_h,
+                        fx0,
+                        fy0,
+                        fx1,
+                        fy1,
+                        turns,
+                        flip_h,
+                        flip_v,
+                        flags,
+                        film_strength,
+                        _pad0: 0,
+                        _pad1: 0,
+                        _pad2: 0,
+                    };
+                    self.ctx
+                        .queue
+                        .write_buffer(&self.pre_uniform, 0, bytemuck::bytes_of(&pp));
+                    let bg = self
+                        .ctx
+                        .device
+                        .create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("pre_dust_bg"),
+                            layout: &self.pre_bgl,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: self.pre_uniform.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(
+                                        &self.raw_tex.as_ref().unwrap().1,
+                                    ),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: self.base_lut_buf.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 3,
+                                    resource: self.frame_tone_lut_buf.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 4,
+                                    resource: self.frame_grad_lut_buf.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 5,
+                                    resource: self.film_lut_buf.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 6,
+                                    resource: wgpu::BindingResource::TextureView(
+                                        &self.pre_dust_tex.as_ref().unwrap().1,
+                                    ),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 7,
+                                    resource: wgpu::BindingResource::TextureView(
+                                        &self.before_tex.as_ref().unwrap().1,
+                                    ),
+                                },
+                            ],
+                        });
+                    let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = enc.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(&self.pre_pipeline);
+                        pass.set_bind_group(0, &bg, &[]);
+                        pass.dispatch_workgroups(src_w.div_ceil(16), src_h.div_ceil(16), 1);
+                    }
+                    self.ctx.queue.submit(Some(enc.finish()));
+                    self.last_pre_dust_key = Some(pre_dust_key.clone());
+                    self.last_repair_key = None;
+                }
+
+                // Sub-stage A2: GPU patch-copy repair (pre_dust_tex -> repaired_tex)
+                let full_repair_key = format!("{pre_dust_key}|{rkey}");
+                if self.last_repair_key.as_deref() != Some(full_repair_key.as_str()) {
+                    let mtex = &self.mask_tex.as_ref().unwrap().0;
+                    self.ctx.queue.write_texture(
+                        mtex.as_image_copy(),
+                        &prep.defect_mask,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(fw),
+                            rows_per_image: Some(fh),
+                        },
+                        wgpu::Extent3d {
+                            width: fw,
+                            height: fh,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+                    enc.copy_texture_to_texture(
+                        self.pre_dust_tex.as_ref().unwrap().0.as_image_copy(),
+                        self.repaired_tex.as_ref().unwrap().0.as_image_copy(),
+                        wgpu::Extent3d {
+                            width: src_w,
+                            height: src_h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    let src_view = &self.pre_dust_tex.as_ref().unwrap().1;
+                    let dst_view = &self.repaired_tex.as_ref().unwrap().1;
+                    let def_view = &self.mask_tex.as_ref().unwrap().1;
+                    self.soft_dust
+                        .encode_repair(&mut enc, src_view, dst_view, def_view, frame_rect, prep);
+                    self.ctx.queue.submit(Some(enc.finish()));
+                    self.last_repair_key = Some(full_repair_key);
+                }
+
+                // Sub-stage A3: cms_in + gradation (repaired_tex -> pre_basic_tex, post-dust mode)
+                let mut flags = 1u32 << 4; // input_is_post_dust: skip film_color & tone_input
+                if let Some(g) = grad_opt {
+                    flags |= 1;
+                    let fg_lut = pack_lut3(&gradation_lut3(g));
+                    self.ctx.queue.write_buffer(
+                        &self.frame_grad_lut_buf,
+                        0,
+                        bytemuck::cast_slice(&fg_lut),
+                    );
+                }
+                if has_cms {
+                    flags |= 4;
+                }
+                let pp = PreParams {
+                    src_w,
+                    src_h,
+                    dst_w,
+                    dst_h,
+                    fx0,
+                    fy0,
+                    fx1,
+                    fy1,
+                    turns,
+                    flip_h,
+                    flip_v,
+                    flags,
+                    film_strength: 0.0,
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
+                };
+                self.ctx
+                    .queue
+                    .write_buffer(&self.pre_uniform, 0, bytemuck::bytes_of(&pp));
+                let bg = self
+                    .ctx
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("post_repair_pre_bg"),
+                        layout: &self.pre_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.pre_uniform.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &self.repaired_tex.as_ref().unwrap().1,
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: self.base_lut_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: self.frame_tone_lut_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: self.frame_grad_lut_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: self.film_lut_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &self.pre_basic_tex.as_ref().unwrap().1,
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 7,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &self.before_tex.as_ref().unwrap().1,
+                                ),
+                            },
+                        ],
+                    });
+                let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&self.pre_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.dispatch_workgroups(src_w.div_ceil(16), src_h.div_ceil(16), 1);
+                }
+                self.ctx.queue.submit(Some(enc.finish()));
             } else {
-                0.0
-            };
-            if has_cms {
-                flags |= 4;
+                let base_lut = pack_lut3(&tone_input_lut3(&base.tone_input));
+                let ft_lut = pack_lut3(&tone_input_lut3(&frame_chain.tone_input));
+                self.ctx
+                    .queue
+                    .write_buffer(&self.base_lut_buf, 0, bytemuck::cast_slice(&base_lut));
+                self.ctx.queue.write_buffer(
+                    &self.frame_tone_lut_buf,
+                    0,
+                    bytemuck::cast_slice(&ft_lut),
+                );
+                let mut flags = u32::from(input_is_post_dust) << 4;
+                if let Some(g) = grad_opt {
+                    flags |= 1;
+                    let fg_lut = pack_lut3(&gradation_lut3(g));
+                    self.ctx.queue.write_buffer(
+                        &self.frame_grad_lut_buf,
+                        0,
+                        bytemuck::cast_slice(&fg_lut),
+                    );
+                }
+                let film_strength = if let Some(fc) = &film_opt {
+                    flags |= 2;
+                    self.ensure_film_lut(fc);
+                    fc.strength
+                } else {
+                    0.0
+                };
+                if has_cms {
+                    flags |= 4;
+                }
+                let pp = PreParams {
+                    src_w,
+                    src_h,
+                    dst_w,
+                    dst_h,
+                    fx0,
+                    fy0,
+                    fx1,
+                    fy1,
+                    turns,
+                    flip_h,
+                    flip_v,
+                    flags,
+                    film_strength,
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
+                };
+                self.ctx
+                    .queue
+                    .write_buffer(&self.pre_uniform, 0, bytemuck::bytes_of(&pp));
+                let bg = self
+                    .ctx
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("pre_bg"),
+                        layout: &self.pre_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.pre_uniform.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &self.raw_tex.as_ref().unwrap().1,
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: self.base_lut_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: self.frame_tone_lut_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: self.frame_grad_lut_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: self.film_lut_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &self.pre_basic_tex.as_ref().unwrap().1,
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 7,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &self.before_tex.as_ref().unwrap().1,
+                                ),
+                            },
+                        ],
+                    });
+                let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&self.pre_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.dispatch_workgroups(src_w.div_ceil(16), src_h.div_ceil(16), 1);
+                }
+                self.ctx.queue.submit(Some(enc.finish()));
             }
-            let pp = PreParams {
-                src_w,
-                src_h,
-                dst_w,
-                dst_h,
-                fx0,
-                fy0,
-                fx1,
-                fy1,
-                turns,
-                flip_h,
-                flip_v,
-                flags,
-                film_strength,
-                _pad0: 0,
-                _pad1: 0,
-                _pad2: 0,
-            };
-            self.ctx
-                .queue
-                .write_buffer(&self.pre_uniform, 0, bytemuck::bytes_of(&pp));
-            let bg = self
-                .ctx
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("pre_bg"),
-                    layout: &self.pre_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: self.pre_uniform.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(
-                                &self.raw_tex.as_ref().unwrap().1,
-                            ),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: self.base_lut_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: self.frame_tone_lut_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: self.frame_grad_lut_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: self.film_lut_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: wgpu::BindingResource::TextureView(
-                                &self.pre_basic_tex.as_ref().unwrap().1,
-                            ),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 7,
-                            resource: wgpu::BindingResource::TextureView(
-                                &self.before_tex.as_ref().unwrap().1,
-                            ),
-                        },
-                    ],
-                });
-            let mut enc = self.ctx.device.create_command_encoder(&Default::default());
-            {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.pre_pipeline);
-                pass.set_bind_group(0, &bg, &[]);
-                pass.dispatch_workgroups(src_w.div_ceil(16), src_h.div_ceil(16), 1);
-            }
-            self.ctx.queue.submit(Some(enc.finish()));
             self.last_pre_key = Some(pre_key.clone());
             self.last_blur_key = None;
             self.last_post_key = None;
@@ -1746,7 +2056,7 @@ impl GpuPreview {
     }
 }
 
-fn bgl_uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn bgl_uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -1759,7 +2069,7 @@ fn bgl_uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn bgl_storage_ro(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn bgl_storage_ro(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -1772,7 +2082,20 @@ fn bgl_storage_ro(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn bgl_tex_u32(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn bgl_storage_rw(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+pub(crate) fn bgl_tex_u32(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -1785,7 +2108,7 @@ fn bgl_tex_u32(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn bgl_tex_f32_unfilt(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn bgl_tex_f32_unfilt(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -1798,7 +2121,10 @@ fn bgl_tex_f32_unfilt(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn bgl_storage_tex(binding: u32, format: wgpu::TextureFormat) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn bgl_storage_tex(
+    binding: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -1877,6 +2203,7 @@ mod tests {
             Some(&g),
             &Rotation::default(),
             None,
+            None,
         );
         let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
         let mut max_diff = 0u8;
@@ -1929,6 +2256,7 @@ mod tests {
             None,
             &Rotation::default(),
             None,
+            None,
         );
         let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
         let mut max_diff = 0u8;
@@ -1974,6 +2302,7 @@ mod tests {
             None,
             &Rotation::default(),
             Some((&mask, 3, 2400)),
+            None,
         );
         let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
         for i in 0..(w * h) as usize {
@@ -1982,6 +2311,96 @@ mod tests {
                 let gpu8 = rgba[i * 4 + c];
                 assert_eq!(cpu8, gpu8, "mismatch at pixel {i} ch {c}");
             }
+        }
+    }
+
+    #[test]
+    fn gpu_softdust_analyze_and_repair_match_cpu() {
+        let Some(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let (w, h) = (160u32, 160u32);
+        let mut im = Image16::new(w, h, 3);
+        let mut s = 12345u32;
+        for v in im.data_mut().chunks_mut(3) {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let n = ((s >> 16) % 801) as i32 - 400;
+            v.fill((40_000 + n) as u16);
+        }
+        // Plant 3 dark dust specks well away from the 12-px edge margin.
+        for (sx, sy, sz) in [(45u32, 50u32, 3u32), (95, 70, 4), (60, 115, 2)] {
+            for dy in 0..sz {
+                for dx in 0..sz {
+                    let o = ((sx + dx) * 3) as usize;
+                    im.row_mut(sy + dy)[o..o + 3].fill(5_000);
+                }
+            }
+        }
+        let raw = Arc::new(im);
+        let set = imgproc::softdust::Settings {
+            polarity: imgproc::softdust::Polarity::Auto,
+            mode: imgproc::softdust::Mode::Correct,
+            dpi: 1600,
+            ..Default::default()
+        };
+
+        let cpu_cands = imgproc::softdust::analyze(&raw, true, false, set.polarity, set.dpi);
+        let mut gpu = GpuPreview::new(ctx);
+        let gpu_cands =
+            gpu.analyze_soft_dust(&raw, (0, 0, w, h), true, false, set.polarity, set.dpi);
+
+        assert_eq!(
+            gpu_cands.items().len(),
+            cpu_cands.items().len(),
+            "GPU candidate count {} != CPU {}",
+            gpu_cands.items().len(),
+            cpu_cands.items().len()
+        );
+        let (cpu_mask, cpu_def) = cpu_cands.mask(w as usize, h as usize, &set, None);
+        let (gpu_mask, gpu_def) = gpu_cands.mask(w as usize, h as usize, &set, None);
+        assert!(cpu_def > 0 && gpu_def > 0, "expected specks to be detected");
+        let overlap = cpu_mask
+            .iter()
+            .zip(&gpu_mask)
+            .filter(|&(&a, &b)| a == 2 && b == 2)
+            .count();
+        assert!(
+            overlap * 10 >= cpu_def * 9,
+            "GPU mask overlap {overlap}/{cpu_def} too low"
+        );
+
+        // Compare GPU repair vs CPU repair on the same candidates.
+        let cpu_cleaned = cpu_cands.apply(&raw, &set, None);
+        let prep = cpu_cands.prepare_repair(w as usize, h as usize, &set, None);
+        let base = Chain {
+            tone_input: ToneInput::None,
+            ..Default::default()
+        };
+        gpu.render_frame(
+            &raw,
+            false,
+            &base,
+            (0, 0, w, h),
+            &base,
+            None,
+            &Rotation::default(),
+            None,
+            Some((&prep, "test_repair")),
+        );
+        let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
+        // Verify all planted speck centers are repaired back near background (~40_000 >> 8 = 156).
+        for (sx, sy) in [(46u32, 51u32), (96, 71), (60, 115)] {
+            let idx = (sy * w + sx) as usize;
+            let gpu_r = rgba[idx * 4];
+            let cpu_r = (cpu_cleaned.image.data()[idx * 3] >> 8) as u8;
+            assert!(
+                gpu_r > 130,
+                "speck at ({sx},{sy}) was not repaired on GPU (val={gpu_r}, cpu={cpu_r})"
+            );
+            assert!(
+                gpu_r.abs_diff(cpu_r) <= 10,
+                "GPU repair ({gpu_r}) diverged from CPU ({cpu_r}) at ({sx},{sy})"
+            );
         }
     }
 
@@ -2036,6 +2455,7 @@ mod tests {
             None,
             &Rotation::default(),
             None,
+            None,
         );
         let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
         println!(
@@ -2055,11 +2475,50 @@ mod tests {
             None,
             &Rotation::default(),
             None,
+            None,
         );
         let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
         println!(
             "[GPU] Warm Shadows slider drag + USM (27.1 MP): {:.1?}",
             t1.elapsed()
+        );
+
+        // Phase 3a: GPU softdust analyze (27.1 MP)
+        let sd = imgproc::softdust::Settings {
+            dpi: 2400,
+            mode: imgproc::softdust::Mode::Correct,
+            ..Default::default()
+        };
+        let t2 = Instant::now();
+        let cands = gpu.analyze_soft_dust(&raw, (0, 0, w, h), true, false, sd.polarity, sd.dpi);
+        println!(
+            "[GPU] softdust::analyze (27.1 MP, {} candidates): {:.1?}",
+            cands.items().len(),
+            t2.elapsed()
+        );
+
+        // Phase 3b: GPU softdust repair (27.1 MP)
+        let t3 = Instant::now();
+        let prep = cands.prepare_repair(w as usize, h as usize, &sd, None);
+        let prep_ms = t3.elapsed();
+        let t4 = Instant::now();
+        gpu.render_frame(
+            &raw,
+            false,
+            &base,
+            (0, 0, w, h),
+            &frame_chain,
+            None,
+            &Rotation::default(),
+            None,
+            Some((&prep, "bench_repair_1")),
+        );
+        let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
+        println!(
+            "[GPU] softdust::repair (27.1 MP, {} pieces): prep {:.1?}, GPU render {:.1?}",
+            prep.pieces.len(),
+            prep_ms,
+            t4.elapsed()
         );
     }
 }

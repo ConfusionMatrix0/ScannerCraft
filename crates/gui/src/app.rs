@@ -1151,22 +1151,19 @@ impl App {
             })
             .collect();
 
-        // Phase 1b + 2 GPU fast path: run fused tone/color (Slide Film, Negative CMS,
-        // Highlights/Shadows), Sharpening, Grain Reduction, and Software Dust Mark overlay
-        // directly on the shared wgpu device with zero CPU->GPU display upload.
-        // When IR Dust or Software Dust (Correct) is active and cached in `gpu_post_dust`,
-        // reuse the cleaned 16-bit image so downstream edits stay real-time on GPU.
+        // Phase 1b + 2 + 3 GPU fast path: run fused tone/color (Slide Film, Negative CMS,
+        // Highlights/Shadows), Sharpening, Grain Reduction, and Software Dust (analyze,
+        // Mark overlay, and Correct patch-copy repair) directly on the shared wgpu device
+        // with zero CPU->GPU display upload.
+        // When IR Dust is active and cached in `gpu_post_dust`, reuse the cleaned 16-bit
+        // image so downstream edits stay real-time on GPU.
         if frames.len() == 1
             && let Some(gpu_ref) = self.gpu.as_ref()
             && raw_img.width() <= gpu_ref.max_texture_dim()
             && raw_img.height() <= gpu_ref.max_texture_dim()
         {
             let f0 = &frames[0];
-            let needs_post_dust = f0.chain.dust.is_some()
-                || f0
-                    .chain
-                    .soft_dust
-                    .is_some_and(|sd| sd.mode == imgproc::softdust::Mode::Correct);
+            let needs_post_dust = f0.chain.dust.is_some();
             let post_dust_img = if needs_post_dust {
                 let pd_key = worker::post_dust_key(
                     &raw_img,
@@ -1183,61 +1180,75 @@ impl App {
                 None
             };
             let has_post_dust = post_dust_img.is_some();
-            if (!needs_post_dust || has_post_dust) && gpu::supports_chain(&f0.chain, has_post_dust)
+            if (!needs_post_dust || has_post_dust)
+                && gpu::supports_chain(&f0.chain, has_post_dust)
+                && let (Some(gpu), Some(rs)) = (self.gpu.as_mut(), self.wgpu_render_state.as_ref())
             {
                 let (lx0, ly0, lw, lh) = f0.rect;
                 let is_full_rect = (lx0, ly0, lw, lh) == (0, 0, raw_img.width(), raw_img.height());
-                let mark_sd = f0
-                    .chain
-                    .soft_dust
-                    .filter(|sd| sd.mode == imgproc::softdust::Mode::Mark);
+                let sd_opt = if has_post_dust {
+                    None
+                } else {
+                    f0.chain.soft_dust
+                };
                 let raw_crop_owned;
-                let raw_frame_ref: &Image16 = if mark_sd.is_none() || is_full_rect {
+                let raw_frame_ref: &Image16 = if sd_opt.is_none() || is_full_rect {
                     &raw_img
                 } else {
                     raw_crop_owned = raw_img.crop(lx0, ly0, lw, lh);
                     &raw_crop_owned
                 };
-                let mark_ready = match &mark_sd {
-                    Some(sd) => {
-                        let neg = matches!(
-                            f0.chain.tone_input,
-                            pipeline::chain::ToneInput::Negative { .. }
-                        );
-                        imgproc::softdust::has_cached_candidates(
-                            raw_frame_ref,
-                            Some(raw_frame_ref),
+                if let Some(sd) = &sd_opt {
+                    let neg = matches!(
+                        f0.chain.tone_input,
+                        pipeline::chain::ToneInput::Negative { .. }
+                    );
+                    if !imgproc::softdust::has_cached_candidates(
+                        raw_frame_ref,
+                        Some(raw_frame_ref),
+                        neg,
+                        sd,
+                    ) {
+                        let cands = gpu.analyze_soft_dust(
+                            &raw_img,
+                            f0.rect,
+                            true,
                             neg,
-                            sd,
-                        )
+                            sd.polarity,
+                            sd.dpi,
+                        );
+                        imgproc::softdust::cache_candidates(
+                            raw_frame_ref,
+                            true,
+                            neg,
+                            sd.polarity,
+                            sd.dpi,
+                            cands,
+                        );
                     }
-                    None => true,
-                };
-                if mark_ready
-                    && let (Some(gpu), Some(rs)) =
-                        (self.gpu.as_mut(), self.wgpu_render_state.as_ref())
-                {
-                    let auto_grad = f0.chain.auto_tone.as_ref().map(|opts| {
-                        let mut g = f0.chain.gradation.clone().unwrap_or_default();
-                        let f = &self.frames[self.active];
-                        let (px, py, pw, ph) =
-                            f.pixels(src.ui_proxy.width(), src.ui_proxy.height());
-                        let crop = src.ui_proxy.crop(px, py, pw, ph);
-                        let pre = pipeline::chain::Chain {
-                            film_color: f0.chain.film_color,
-                            tone_input: f0.chain.tone_input.clone(),
-                            cms_in: f0.chain.cms_in.clone(),
-                            ..Default::default()
-                        }
-                        .run(&crop, None)
-                        .map(|(im, _)| im)
-                        .unwrap_or(crop);
-                        if let Some(a) = imgproc::tone::auto::analyse(&pre, opts) {
-                            a.apply_to(&mut g);
-                        }
-                        g
-                    });
-                    let mark_owned = mark_sd.as_ref().map(|sd| {
+                }
+                let auto_grad = f0.chain.auto_tone.as_ref().map(|opts| {
+                    let mut g = f0.chain.gradation.clone().unwrap_or_default();
+                    let f = &self.frames[self.active];
+                    let (px, py, pw, ph) = f.pixels(src.ui_proxy.width(), src.ui_proxy.height());
+                    let crop = src.ui_proxy.crop(px, py, pw, ph);
+                    let pre = pipeline::chain::Chain {
+                        film_color: f0.chain.film_color,
+                        tone_input: f0.chain.tone_input.clone(),
+                        cms_in: f0.chain.cms_in.clone(),
+                        ..Default::default()
+                    }
+                    .run(&crop, None)
+                    .map(|(im, _)| im)
+                    .unwrap_or(crop);
+                    if let Some(a) = imgproc::tone::auto::analyse(&pre, opts) {
+                        a.apply_to(&mut g);
+                    }
+                    g
+                });
+                let mark_owned = sd_opt
+                    .filter(|sd| sd.mode == imgproc::softdust::Mode::Mark)
+                    .map(|sd| {
                         let neg = matches!(
                             f0.chain.tone_input,
                             pipeline::chain::ToneInput::Negative { .. }
@@ -1246,75 +1257,93 @@ impl App {
                             raw_frame_ref,
                             Some(raw_frame_ref),
                             neg,
-                            sd,
+                            &sd,
                             f0.chain.soft_dust_brush.as_ref(),
                         );
                         (mask, sd.extension, sd.dpi)
                     });
-                    let mark_arg = mark_owned
-                        .as_ref()
-                        .map(|(m, ext, dpi)| (m.as_slice(), *ext, *dpi));
-                    let gpu_input = post_dust_img.as_ref().unwrap_or(&raw_img);
-                    let rot = build::rotation(self.orientation);
-                    let (recreated, dst_w, dst_h) = gpu.render_frame(
-                        gpu_input,
-                        has_post_dust,
-                        &base,
-                        f0.rect,
-                        &f0.chain,
-                        auto_grad.as_ref(),
-                        &rot,
-                        mark_arg,
-                    );
-                    let sz = Vec2::new(dst_w as f32, dst_h as f32);
-                    if recreated || self.gpu_display_tex.is_none() {
-                        let mut renderer = rs.renderer.write();
-                        if let Some(view) = gpu.display_view() {
-                            let id = match self.gpu_display_tex {
-                                Some((id, _)) => {
-                                    renderer.update_egui_texture_from_wgpu_texture(
-                                        &rs.device,
-                                        view,
-                                        eframe::wgpu::FilterMode::Linear,
-                                        id,
-                                    );
-                                    id
-                                }
-                                None => renderer.register_native_texture(
+                let repair_owned = sd_opt
+                    .filter(|sd| sd.mode == imgproc::softdust::Mode::Correct)
+                    .and_then(|sd| {
+                        let neg = matches!(
+                            f0.chain.tone_input,
+                            pipeline::chain::ToneInput::Negative { .. }
+                        );
+                        let prep = imgproc::softdust::prepare_repair_cached(
+                            raw_frame_ref,
+                            Some(raw_frame_ref),
+                            neg,
+                            &sd,
+                            f0.chain.soft_dust_brush.as_ref(),
+                        )?;
+                        let key = format!("{sd:?}|{:?}", f0.chain.soft_dust_brush);
+                        Some((prep, key))
+                    });
+                let mark_arg = mark_owned
+                    .as_ref()
+                    .map(|(m, ext, dpi)| (m.as_slice(), *ext, *dpi));
+                let repair_arg = repair_owned.as_ref().map(|(p, k)| (p, k.as_str()));
+                let gpu_input = post_dust_img.as_ref().unwrap_or(&raw_img);
+                let rot = build::rotation(self.orientation);
+                let (recreated, dst_w, dst_h) = gpu.render_frame(
+                    gpu_input,
+                    has_post_dust,
+                    &base,
+                    f0.rect,
+                    &f0.chain,
+                    auto_grad.as_ref(),
+                    &rot,
+                    mark_arg,
+                    repair_arg,
+                );
+                let sz = Vec2::new(dst_w as f32, dst_h as f32);
+                if recreated || self.gpu_display_tex.is_none() {
+                    let mut renderer = rs.renderer.write();
+                    if let Some(view) = gpu.display_view() {
+                        let id = match self.gpu_display_tex {
+                            Some((id, _)) => {
+                                renderer.update_egui_texture_from_wgpu_texture(
                                     &rs.device,
                                     view,
                                     eframe::wgpu::FilterMode::Linear,
-                                ),
-                            };
-                            self.gpu_display_tex = Some((id, sz));
-                        }
-                        if let Some(bview) = gpu.before_view() {
-                            let id = match self.gpu_before_tex {
-                                Some((id, _)) => {
-                                    renderer.update_egui_texture_from_wgpu_texture(
-                                        &rs.device,
-                                        bview,
-                                        eframe::wgpu::FilterMode::Linear,
-                                        id,
-                                    );
-                                    id
-                                }
-                                None => renderer.register_native_texture(
+                                    id,
+                                );
+                                id
+                            }
+                            None => renderer.register_native_texture(
+                                &rs.device,
+                                view,
+                                eframe::wgpu::FilterMode::Linear,
+                            ),
+                        };
+                        self.gpu_display_tex = Some((id, sz));
+                    }
+                    if let Some(bview) = gpu.before_view() {
+                        let id = match self.gpu_before_tex {
+                            Some((id, _)) => {
+                                renderer.update_egui_texture_from_wgpu_texture(
                                     &rs.device,
                                     bview,
                                     eframe::wgpu::FilterMode::Linear,
-                                ),
-                            };
-                            self.gpu_before_tex = Some((id, sz));
-                        }
+                                    id,
+                                );
+                                id
+                            }
+                            None => renderer.register_native_texture(
+                                &rs.device,
+                                bview,
+                                eframe::wgpu::FilterMode::Linear,
+                            ),
+                        };
+                        self.gpu_before_tex = Some((id, sz));
                     }
-                    self.gpu_active = true;
-                    self.shown_generation = self.generation;
-                    self.texture_area = area;
-                    self.before_texture_area = area;
-                    self.dirty = false;
-                    return;
                 }
+                self.gpu_active = true;
+                self.shown_generation = self.generation;
+                self.texture_area = area;
+                self.before_texture_area = area;
+                self.dirty = false;
+                return;
             }
         }
 

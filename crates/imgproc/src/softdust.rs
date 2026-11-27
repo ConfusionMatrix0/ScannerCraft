@@ -239,6 +239,177 @@ impl Candidates {
             defects,
         }
     }
+
+    /// Build the packed GPU repair plan for `Mode::Correct` without running CPU patch search.
+    pub fn prepare_repair(
+        &self,
+        w: usize,
+        h: usize,
+        set: &Settings,
+        brush: Option<&BrushMask>,
+    ) -> PreparedRepair {
+        if w == 0 || h == 0 || w != self.width || h != self.height {
+            return PreparedRepair {
+                defect_mask: vec![0u8; w * h],
+                defects: 0,
+                pieces: Vec::new(),
+                ring_pts: Vec::new(),
+                fill_pts: Vec::new(),
+                both_pts: Vec::new(),
+            };
+        }
+        let sc = Scale::new(self.dpi);
+        let (defect, kept_indices, focus_comps) = self.select_defects(w, h, set, brush);
+        let defects = defect.iter().filter(|&&d| d).count();
+        let defect_mask: Vec<u8> = defect.iter().map(|&d| if d { 2 } else { 0 }).collect();
+        if defects == 0 {
+            return PreparedRepair {
+                defect_mask,
+                defects: 0,
+                pieces: Vec::new(),
+                ring_pts: Vec::new(),
+                fill_pts: Vec::new(),
+                both_pts: Vec::new(),
+            };
+        }
+
+        let mut kept: Vec<&Vec<usize>> = kept_indices
+            .iter()
+            .map(|&i| &self.items[i].pixels)
+            .filter(|pts| pts.iter().any(|&p| defect[p]))
+            .collect();
+        kept.extend(focus_comps.iter());
+
+        let grow = (f32::from(set.extension.min(10)) * sc.s).round() as usize;
+        let ring_r = sc.len(3.0);
+        let split = 24.0 * sc.s;
+        let piece = sc.len(20.0);
+        let step = sc.len(2.0);
+        let pad = grow + ring_r + 1;
+        let r_min = sc.len(12.0);
+
+        let mut all_pieces: Vec<Vec<usize>> = Vec::new();
+        for comp in &kept {
+            let comp: Vec<usize> = comp.iter().copied().filter(|&p| defect[p]).collect();
+            if comp.is_empty() {
+                continue;
+            }
+            let (x0, y0, x1, y1) = bbox(&comp, w, h, 0);
+            let vertical = y1 - y0 >= x1 - x0;
+            let span = (y1 - y0).max(x1 - x0) as f32;
+            if span <= split {
+                all_pieces.push(comp);
+            } else {
+                let start = if vertical { y0 } else { x0 };
+                let end = if vertical { y1 } else { x1 };
+                for s in (start..end).step_by(piece) {
+                    let pc: Vec<usize> = comp
+                        .iter()
+                        .copied()
+                        .filter(|&p| {
+                            let k = if vertical { p / w } else { p % w };
+                            k >= s && k < s + piece
+                        })
+                        .collect();
+                    if !pc.is_empty() {
+                        all_pieces.push(pc);
+                    }
+                }
+            }
+        }
+
+        struct LocalPiece {
+            x0: u32,
+            y0: u32,
+            bw: u32,
+            bh: u32,
+            search_r: u32,
+            ring: Vec<u32>,
+            fill: Vec<u32>,
+            both: Vec<u32>,
+        }
+
+        let built: Vec<Option<LocalPiece>> = all_pieces
+            .par_iter()
+            .map(|pc| {
+                let (x0, y0, x1, y1) = bbox(pc, w, h, pad);
+                let (bw, bh) = (x1 - x0, y1 - y0);
+                let mut m = vec![false; bw * bh];
+                for &p in pc {
+                    m[(p / w - y0) * bw + (p % w - x0)] = true;
+                }
+                let sub = if grow > 0 {
+                    morph(&m, bw, bh, grow, true)
+                } else {
+                    m
+                };
+                let around = morph(&sub, bw, bh, ring_r, true);
+                let pack = |i: usize| ((i % bw) as u32) | (((i / bw) as u32) << 16);
+                let ring: Vec<u32> = (0..bw * bh)
+                    .filter(|&i| around[i] && !sub[i])
+                    .map(pack)
+                    .collect();
+                let fill: Vec<u32> = (0..bw * bh).filter(|&i| sub[i]).map(pack).collect();
+                if ring.is_empty() || fill.is_empty() {
+                    return None;
+                }
+                let both: Vec<u32> = (0..bw * bh).filter(|&i| around[i]).map(pack).collect();
+                let search_r = (r_min as f32).max(1.5 * bw.max(bh) as f32).round() as u32;
+                Some(LocalPiece {
+                    x0: x0 as u32,
+                    y0: y0 as u32,
+                    bw: bw as u32,
+                    bh: bh as u32,
+                    search_r,
+                    ring,
+                    fill,
+                    both,
+                })
+            })
+            .collect();
+
+        let mut pieces = Vec::new();
+        let mut ring_pts = Vec::new();
+        let mut fill_pts = Vec::new();
+        let mut both_pts = Vec::new();
+        for lp in built.into_iter().flatten() {
+            let ring_off = ring_pts.len() as u32;
+            let ring_len = lp.ring.len() as u32;
+            ring_pts.extend_from_slice(&lp.ring);
+
+            let fill_off = fill_pts.len() as u32;
+            let fill_len = lp.fill.len() as u32;
+            fill_pts.extend_from_slice(&lp.fill);
+
+            let both_off = both_pts.len() as u32;
+            let both_len = lp.both.len() as u32;
+            both_pts.extend_from_slice(&lp.both);
+
+            pieces.push(GpuRepairPiece {
+                x0: lp.x0,
+                y0: lp.y0,
+                bw: lp.bw,
+                bh: lp.bh,
+                ring_off,
+                ring_len,
+                fill_off,
+                fill_len,
+                both_off,
+                both_len,
+                search_r: lp.search_r,
+                step: step as u32,
+            });
+        }
+
+        PreparedRepair {
+            defect_mask,
+            defects,
+            pieces,
+            ring_pts,
+            fill_pts,
+            both_pts,
+        }
+    }
 }
 
 /// Paint Mark-mode defect overlays onto `img`: bright red/magenta (`[65535, 0, 16384]`)
@@ -391,6 +562,401 @@ pub fn has_cached_candidates(
         .ok()
         .and_then(|g| g.as_ref().map(|(k, _)| *k == key))
         .unwrap_or(false)
+}
+
+/// Insert precomputed candidates (e.g. from GPU `analyze`) into the shared candidate cache
+/// so subsequent `mask_with`, `remove_with`, and `prepare_repair_pieces` calls reuse them.
+pub fn cache_candidates(
+    src: &Image16,
+    is_raw: bool,
+    negative: bool,
+    polarity: Polarity,
+    dpi: u32,
+    cands: Candidates,
+) -> Arc<Candidates> {
+    let key = CacheKey {
+        width: src.width(),
+        height: src.height(),
+        channels: src.channels(),
+        is_raw,
+        negative,
+        polarity,
+        dpi,
+        content_hash: fast_image_hash(src),
+    };
+    let cands = Arc::new(cands);
+    let cell = CANDIDATE_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((key, Arc::clone(&cands)));
+    }
+    cands
+}
+
+/// Detection-domain polarity flags `(dark, bright)` for `(polarity, is_raw, negative)`.
+pub fn detection_polarity(polarity: Polarity, is_raw: bool, negative: bool) -> (bool, bool) {
+    match (polarity, is_raw, negative) {
+        (Polarity::Both, _, _) => (true, true),
+        (Polarity::Auto, true, _) => (true, false),
+        (Polarity::Auto, false, neg) => (!neg, neg),
+        (Polarity::Bright, true, neg) => (neg, !neg),
+        (Polarity::Dark, true, neg) => (!neg, neg),
+        (Polarity::Bright, false, _) => (false, true),
+        (Polarity::Dark, false, _) => (true, false),
+    }
+}
+
+/// Intermediate component geometry + sample coordinate lists produced after reading back `z`
+/// from the GPU analyze front-end, so only the ~1% of pixels touched by scoring need to be
+/// gathered from the remaining GPU maps (`z25`, `th7`, `th15`, `th25`, `grad_z`, `ls`).
+pub struct GpuScorePlan {
+    width: usize,
+    height: usize,
+    dpi: u32,
+    comps: Vec<Vec<usize>>,
+    peaks: Vec<f32>,
+    crowds: Vec<usize>,
+    lengths: Vec<f32>,
+    thicknesses: Vec<f32>,
+    comp_ranges: Vec<(usize, usize)>,
+    ring_ranges: Vec<(usize, usize)>,
+    ring_z_vals: Vec<f32>,
+    side_ranges: Vec<(usize, usize)>,
+    /// Linear pixel indices (`y * width + x`) for component cores (gather `z25, th7, th15, th25`).
+    pub comp_indices: Vec<u32>,
+    /// Linear pixel indices for component rings (gather `grad_z`).
+    pub ring_indices: Vec<u32>,
+    /// Linear pixel indices for side-step pairs `[plus_0, minus_0, plus_1, minus_1, ...]` (gather `ls`).
+    pub side_indices: Vec<u32>,
+}
+
+/// Run CPU hysteresis segmentation and prepare sparse gather lists for GPU-computed `z`.
+pub fn plan_gpu_scoring(z: &[f32], w: usize, h: usize, dpi: u32) -> GpuScorePlan {
+    let sc = Scale::new(dpi);
+    let edge = sc.len(12.0).min(w / 4).min(h / 4);
+    let max_area = sc.area(4000.0).round() as usize;
+    let max_extent = sc.len(500.0);
+    let min_area = (sc.area(4.0).round() as usize).max(3);
+    let comps = extract_components(
+        z, w, h, edge, SEED_Z, GROW_Z, min_area, max_area, max_extent,
+    );
+
+    let centres: Vec<(f32, f32)> = comps.iter().map(|c| centre(c, w)).collect();
+    let peaks: Vec<f32> = comps
+        .iter()
+        .map(|c| c.iter().map(|&p| z[p]).fold(0.0f32, f32::max))
+        .collect();
+    let strong_centres: Vec<(f32, f32)> = centres
+        .iter()
+        .zip(&peaks)
+        .filter(|&(_, &pk)| pk >= 5.5)
+        .map(|(&pt, _)| pt)
+        .collect();
+    let crowd_r2 = (120.0 * sc.s).powi(2);
+
+    let near = sc.len(4.0);
+    let far = sc.len(16.0);
+    let off = sc.len(6.0) as f32;
+
+    // Compute per-component PCA, rings, and side-step coords in parallel.
+    struct CompGeom {
+        crowd: usize,
+        length: f32,
+        thickness: f32,
+        comp_idx: Vec<u32>,
+        ring_idx: Vec<u32>,
+        ring_z: Vec<f32>,
+        side_idx: Vec<u32>,
+    }
+
+    let geoms: Vec<CompGeom> = comps
+        .par_iter()
+        .enumerate()
+        .map(|(i, comp)| {
+            let (cx, cy) = centres[i];
+            let peak_z = peaks[i];
+            let crowd = strong_centres
+                .iter()
+                .filter(|&&(x, y)| (x - cx).powi(2) + (y - cy).powi(2) < crowd_r2)
+                .count()
+                .saturating_sub(usize::from(peak_z >= 5.5));
+
+            let area = comp.len();
+            let (mut sxx, mut syy, mut sxy) = (0f32, 0f32, 0f32);
+            for &p in comp {
+                let (dx, dy) = ((p % w) as f32 - cx, (p / w) as f32 - cy);
+                sxx += dx * dx;
+                syy += dy * dy;
+                sxy += dx * dy;
+            }
+            let n = (area.max(2) - 1) as f32;
+            let (a, b, c) = (sxx / n, syy / n, sxy / n);
+            let disc = (((a - b) * 0.5).powi(2) + c * c).sqrt();
+            let l1 = ((a + b) * 0.5 + disc).max(0.0);
+            let l2 = ((a + b) * 0.5 - disc).max(0.0);
+            let length = 4.0 * l1.sqrt();
+            let thickness = (area as f32 / length.max(1.0)) / sc.s;
+
+            let (mut nx, mut ny) = if c.abs() > 1e-9 {
+                (l2 - b, c)
+            } else if a <= b {
+                (1.0, 0.0)
+            } else {
+                (0.0, 1.0)
+            };
+            let nl = (nx * nx + ny * ny).sqrt().max(1e-9);
+            nx /= nl;
+            ny /= nl;
+
+            let (x0, y0, x1, y1) = bbox(comp, w, h, far + 1);
+            let (bw, bh) = (x1 - x0, y1 - y0);
+            let mut m = vec![false; bw * bh];
+            for &p in comp {
+                m[(p / w - y0) * bw + (p % w - x0)] = true;
+            }
+            let g_near = morph(&m, bw, bh, near, true);
+            let g_far = morph(&m, bw, bh, far, true);
+            let mut ring_idx = Vec::new();
+            let mut ring_z = Vec::new();
+            for yy in 0..bh {
+                for xx in 0..bw {
+                    let ii = yy * bw + xx;
+                    if g_far[ii] && !g_near[ii] {
+                        let gi = (y0 + yy) * w + x0 + xx;
+                        ring_idx.push(gi as u32);
+                        ring_z.push(z[gi]);
+                    }
+                }
+            }
+
+            let clamp_idx = |x: f32, y: f32| -> u32 {
+                let xi = (x.round() as isize).clamp(0, w as isize - 1) as usize;
+                let yi = (y.round() as isize).clamp(0, h as isize - 1) as usize;
+                (yi * w + xi) as u32
+            };
+            let mut side_idx = Vec::with_capacity(area * 2);
+            for &p in comp {
+                let (x, y) = ((p % w) as f32, (p / w) as f32);
+                side_idx.push(clamp_idx(x + off * nx, y + off * ny));
+                side_idx.push(clamp_idx(x - off * nx, y - off * ny));
+            }
+            let comp_idx: Vec<u32> = comp.iter().map(|&p| p as u32).collect();
+
+            CompGeom {
+                crowd,
+                length,
+                thickness,
+                comp_idx,
+                ring_idx,
+                ring_z,
+                side_idx,
+            }
+        })
+        .collect();
+
+    let mut crowds = Vec::with_capacity(geoms.len());
+    let mut lengths = Vec::with_capacity(geoms.len());
+    let mut thicknesses = Vec::with_capacity(geoms.len());
+    let mut comp_ranges = Vec::with_capacity(geoms.len());
+    let mut ring_ranges = Vec::with_capacity(geoms.len());
+    let mut side_ranges = Vec::with_capacity(geoms.len());
+    let mut comp_indices = Vec::new();
+    let mut ring_indices = Vec::new();
+    let mut ring_z_vals = Vec::new();
+    let mut side_indices = Vec::new();
+
+    for g in geoms {
+        crowds.push(g.crowd);
+        lengths.push(g.length);
+        thicknesses.push(g.thickness);
+
+        let c0 = comp_indices.len();
+        comp_indices.extend_from_slice(&g.comp_idx);
+        comp_ranges.push((c0, comp_indices.len()));
+
+        let r0 = ring_indices.len();
+        ring_indices.extend_from_slice(&g.ring_idx);
+        ring_z_vals.extend_from_slice(&g.ring_z);
+        ring_ranges.push((r0, ring_indices.len()));
+
+        let s0 = side_indices.len();
+        side_indices.extend_from_slice(&g.side_idx);
+        side_ranges.push((s0, side_indices.len()));
+    }
+
+    GpuScorePlan {
+        width: w,
+        height: h,
+        dpi,
+        comps,
+        peaks,
+        crowds,
+        lengths,
+        thicknesses,
+        comp_ranges,
+        ring_ranges,
+        ring_z_vals,
+        side_ranges,
+        comp_indices,
+        ring_indices,
+        side_indices,
+    }
+}
+
+/// Complete candidate scoring using the sparsely gathered GPU values:
+/// - `comp_vals`: `[z25, th7, th15, th25]` per entry in `plan.comp_indices`
+/// - `ring_grad`: `grad_z` per entry in `plan.ring_indices`
+/// - `side_ls`: `ls` per entry in `plan.side_indices`
+pub fn finish_gpu_scoring(
+    plan: GpuScorePlan,
+    z: Vec<f32>,
+    comp_vals: &[[f32; 4]],
+    ring_grad: &[f32],
+    side_ls: &[f32],
+) -> Candidates {
+    let sc = Scale::new(plan.dpi);
+    let items: Vec<Candidate> = plan
+        .comps
+        .into_par_iter()
+        .enumerate()
+        .map(|(i, comp)| {
+            let peak_z = plan.peaks[i];
+            let crowd = plan.crowds[i];
+            let length = plan.lengths[i];
+            let thickness = plan.thicknesses[i];
+            let (c0, c1) = plan.comp_ranges[i];
+            let (r0, r1) = plan.ring_ranges[i];
+            let (s0, s1) = plan.side_ranges[i];
+
+            let mut zv: Vec<f32> = comp.iter().map(|&p| z[p]).collect();
+            let p75_z = quantile(&mut zv, 0.75);
+            let cv = &comp_vals[c0..c1];
+            let peak_z25 = cv.iter().map(|v| v[0]).fold(0.0f32, f32::max);
+            let peak_th = cv.iter().map(|v| v[3]).fold(0.0f32, f32::max);
+
+            let mut s7_vals: Vec<f32> = Vec::new();
+            let mut s15_vals: Vec<f32> = Vec::new();
+            for (&p, v) in comp.iter().zip(cv) {
+                if z[p] >= p75_z {
+                    let denom = v[3].max(1e-4);
+                    s7_vals.push(v[1] / denom);
+                    s15_vals.push(v[2] / denom);
+                }
+            }
+            let sharp7 = median(s7_vals);
+            let sharp15 = median(s15_vals);
+            let coarse_ratio = (peak_z25 / peak_z.max(1e-4)).min(1.0);
+
+            let (busy3, ring99, ring_grad90) = if r0 == r1 {
+                (0.0, 0.0, 0.0)
+            } else {
+                let mut rz = plan.ring_z_vals[r0..r1].to_vec();
+                let mut rg = ring_grad[r0..r1].to_vec();
+                let b3 = rz.iter().filter(|&&v| v >= 3.0).count() as f32 / rz.len() as f32;
+                let r99 = quantile(&mut rz, 0.99);
+                let rg90 = quantile(&mut rg, 0.90);
+                (b3, r99, rg90)
+            };
+
+            let sl = &side_ls[s0..s1];
+            let steps: Vec<f32> = sl.as_chunks::<2>().0.iter().map(|p| p[0] - p[1]).collect();
+            let side_step = median(steps).abs();
+            let side_ratio = side_step / peak_th.max(0.05);
+
+            let s_strength = 0.65 * peak_z25.ln_1p() + 0.55 * p75_z.ln_1p();
+            let eff_sharp = if thickness <= 5.0 {
+                sharp7
+            } else {
+                sharp7.max(0.85 * sharp15)
+            };
+            let s_sharp = 2.2 * (eff_sharp - 0.65);
+            let s_iso = 1.6 * (coarse_ratio - 0.75);
+            let ring_ratio = peak_z / (ring99 + 1.0);
+            let s_ring =
+                0.35 * ring_ratio.min(4.0) - 4.5 * busy3 - 0.25 * (ring_grad90 - 2.5).max(0.0);
+            let s_edge = -1.4 * side_ratio.min(2.0) - 1.5 * side_step;
+            let s_crowd = -0.35 * ((crowd.saturating_sub(2)) as f32).ln_1p();
+            let elong = (length / sc.s) / thickness.max(1.0);
+            let s_filament = if side_ratio < 0.35 && coarse_ratio > 0.75 {
+                1.2 * (eff_sharp - 0.65).max(0.0) * (elong - 2.0).max(0.0).ln_1p()
+            } else {
+                0.0
+            };
+
+            let score = s_strength + s_sharp + s_iso + s_ring + s_edge + s_crowd + s_filament;
+            Candidate {
+                pixels: comp,
+                score,
+                thickness,
+            }
+        })
+        .collect();
+
+    Candidates {
+        width: plan.width,
+        height: plan.height,
+        dpi: plan.dpi,
+        items,
+        z,
+    }
+}
+
+/// GPU-ready packed description of one repair piece.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GpuRepairPiece {
+    pub x0: u32,
+    pub y0: u32,
+    pub bw: u32,
+    pub bh: u32,
+    pub ring_off: u32,
+    pub ring_len: u32,
+    pub fill_off: u32,
+    pub fill_len: u32,
+    pub both_off: u32,
+    pub both_len: u32,
+    pub search_r: u32,
+    pub step: u32,
+}
+
+/// Packed repair workload ready to upload to GPU `softdust_repair.wgsl`.
+pub struct PreparedRepair {
+    pub defect_mask: Vec<u8>,
+    pub defects: usize,
+    pub pieces: Vec<GpuRepairPiece>,
+    /// Packed `x | (y << 16)` local offsets within each piece's bbox.
+    pub ring_pts: Vec<u32>,
+    pub fill_pts: Vec<u32>,
+    pub both_pts: Vec<u32>,
+}
+
+/// Build the packed GPU repair plan from cached candidates (fast: ~5 ms on 27 MP).
+/// Returns `None` if candidates are not yet cached.
+pub fn prepare_repair_cached(
+    img: &Image16,
+    raw: Option<&Image16>,
+    negative: bool,
+    set: &Settings,
+    brush: Option<&BrushMask>,
+) -> Option<PreparedRepair> {
+    let raw = raw.filter(|r| r.width() == img.width() && r.height() == img.height());
+    let src = raw.unwrap_or(img);
+    let key = CacheKey {
+        width: src.width(),
+        height: src.height(),
+        channels: src.channels(),
+        is_raw: raw.is_some(),
+        negative,
+        polarity: set.polarity,
+        dpi: set.dpi,
+        content_hash: fast_image_hash(src),
+    };
+    let cell = CANDIDATE_CACHE.get_or_init(|| Mutex::new(None));
+    let cands = cell.lock().ok().and_then(|g| {
+        g.as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, c)| Arc::clone(c))
+    })?;
+    Some(cands.prepare_repair(img.width() as usize, img.height() as usize, set, brush))
 }
 
 /// Compute the defect mask and pixel count using the cached candidate set, without
