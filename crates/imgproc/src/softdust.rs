@@ -120,17 +120,31 @@ impl Candidates {
         &self.items
     }
 
-    /// Filter candidates by `set.detection`, `set.defect_size`, and `brush`, then mark or repair `img`.
-    pub fn apply(&self, img: &Image16, set: &Settings, brush: Option<&BrushMask>) -> Cleaned {
-        let (w, h) = (img.width() as usize, img.height() as usize);
+    /// Compute the defect mask (`2` = defect, `0` = clean) and defect pixel count without
+    /// cloning or modifying `img`. Used by deferred Mark-mode rendering in `pipeline::chain`.
+    pub fn mask(
+        &self,
+        w: usize,
+        h: usize,
+        set: &Settings,
+        brush: Option<&BrushMask>,
+    ) -> (Vec<u8>, usize) {
         if w == 0 || h == 0 || w != self.width || h != self.height {
-            return Cleaned {
-                image: img.clone(),
-                mask: vec![0u8; w * h],
-                defects: 0,
-            };
+            return (vec![0u8; w * h], 0);
         }
+        let (defect, _, _) = self.select_defects(w, h, set, brush);
+        let defects = defect.iter().filter(|&&d| d).count();
+        let mask: Vec<u8> = defect.iter().map(|&d| if d { 2 } else { 0 }).collect();
+        (mask, defects)
+    }
 
+    fn select_defects(
+        &self,
+        w: usize,
+        h: usize,
+        set: &Settings,
+        brush: Option<&BrushMask>,
+    ) -> (Vec<bool>, Vec<usize>, Vec<Vec<usize>>) {
         let sc = Scale::new(self.dpi);
         let thr = detection_threshold(set.detection);
         let max_thick = max_thickness(set.defect_size);
@@ -182,7 +196,22 @@ impl Candidates {
                 }
             }
         }
+        (defect, kept_indices, focus_comps)
+    }
 
+    /// Filter candidates by `set.detection`, `set.defect_size`, and `brush`, then mark or repair `img`.
+    pub fn apply(&self, img: &Image16, set: &Settings, brush: Option<&BrushMask>) -> Cleaned {
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        if w == 0 || h == 0 || w != self.width || h != self.height {
+            return Cleaned {
+                image: img.clone(),
+                mask: vec![0u8; w * h],
+                defects: 0,
+            };
+        }
+
+        let sc = Scale::new(self.dpi);
+        let (defect, kept_indices, focus_comps) = self.select_defects(w, h, set, brush);
         let defects = defect.iter().filter(|&&d| d).count();
         let mask: Vec<u8> = defect.iter().map(|&d| if d { 2 } else { 0 }).collect();
 
@@ -221,34 +250,97 @@ pub fn paint_marks(img: &mut Image16, mask: &[u8], extension: u8, dpi: u32) {
     if w == 0 || h == 0 || mask.len() != w * h {
         return;
     }
-    let defect: Vec<bool> = mask.iter().map(|&m| m == 2).collect();
-    if !defect.iter().any(|&d| d) {
-        return;
-    }
     let sc = Scale::new(dpi);
     let grow = (f32::from(extension.min(10)) * sc.s).round() as usize;
-    let extended = if grow > 0 {
-        Some(morph(&defect, w, h, grow, true))
-    } else {
-        None
-    };
-    let data = img.data_mut();
-    for i in 0..w * h {
-        let o = i * ch;
-        if defect[i] {
-            if ch == 1 {
-                data[o] = 65535;
-            } else {
-                data[o..o + 3].copy_from_slice(&[65535, 0, 16384]);
-            }
-        } else if extended.as_ref().is_some_and(|e| e[i]) {
-            if ch == 1 {
-                data[o] = 52000;
-            } else {
-                data[o..o + 3].copy_from_slice(&[65535, 42000, 0]);
-            }
-        }
+
+    if grow == 0 {
+        img.data_mut()
+            .par_chunks_mut(w * ch)
+            .zip(mask.par_chunks(w))
+            .for_each(|(row, mrow)| {
+                if !mrow.contains(&2) {
+                    return;
+                }
+                for (x, &m) in mrow.iter().enumerate() {
+                    if m == 2 {
+                        let o = x * ch;
+                        if ch == 1 {
+                            row[o] = 65535;
+                        } else {
+                            row[o..o + 3].copy_from_slice(&[65535, 0, 16384]);
+                        }
+                    }
+                }
+            });
+        return;
     }
+
+    // Separable sparse dilation: pass 1 dilates horizontally per row (skipping rows with no
+    // defects); pass 2 ORs only active horizontal rows within ±grow into an L1-sized row buffer.
+    let mut horiz = vec![0u8; w * h];
+    let mut row_active = vec![false; h];
+    horiz
+        .par_chunks_mut(w)
+        .zip(mask.par_chunks(w))
+        .zip(row_active.par_iter_mut())
+        .for_each(|((hrow, mrow), active)| {
+            if !mrow.contains(&2) {
+                return;
+            }
+            *active = true;
+            let mut end = 0usize;
+            for (x, &m) in mrow.iter().enumerate() {
+                if m == 2 {
+                    let lo = x.saturating_sub(grow).max(end);
+                    let hi = (x + grow + 1).min(w);
+                    if lo < hi {
+                        hrow[lo..hi].fill(1);
+                    }
+                    end = end.max(hi);
+                }
+            }
+        });
+
+    if !row_active.iter().any(|&a| a) {
+        return;
+    }
+
+    img.data_mut()
+        .par_chunks_mut(w * ch)
+        .zip(mask.par_chunks(w))
+        .enumerate()
+        .for_each(|(y, (row, mrow))| {
+            let y0 = y.saturating_sub(grow);
+            let y1 = (y + grow + 1).min(h);
+            if !row_active[y0..y1].iter().any(|&a| a) {
+                return;
+            }
+            let mut ext = vec![0u8; w];
+            for (yy, &act) in row_active[y0..y1].iter().enumerate() {
+                if act {
+                    let src = &horiz[(y0 + yy) * w..(y0 + yy + 1) * w];
+                    for (d, &s) in ext.iter_mut().zip(src) {
+                        *d |= s;
+                    }
+                }
+            }
+            for x in 0..w {
+                let o = x * ch;
+                if mrow[x] == 2 {
+                    if ch == 1 {
+                        row[o] = 65535;
+                    } else {
+                        row[o..o + 3].copy_from_slice(&[65535, 0, 16384]);
+                    }
+                } else if ext[x] != 0 {
+                    if ch == 1 {
+                        row[o] = 52000;
+                    } else {
+                        row[o..o + 3].copy_from_slice(&[65535, 42000, 0]);
+                    }
+                }
+            }
+        });
 }
 
 /// Strictly decreasing score threshold for `detection` in `1..=20` (default 10 → ~3.04).
@@ -272,6 +364,21 @@ pub fn remove(img: &Image16, set: &Settings) -> Cleaned {
 /// Run on the image alone, keeping detections only where the dust brush allows them.
 pub fn remove_with_brush(img: &Image16, set: &Settings, brush: Option<&BrushMask>) -> Cleaned {
     remove_with(img, None, false, set, brush)
+}
+
+/// Compute the defect mask and pixel count using the cached candidate set, without
+/// cloning or painting `img` (for deferred Mark-mode overlays in `pipeline::chain`).
+pub fn mask_with(
+    img: &Image16,
+    raw: Option<&Image16>,
+    negative: bool,
+    set: &Settings,
+    brush: Option<&BrushMask>,
+) -> (Vec<u8>, usize) {
+    let raw = raw.filter(|r| r.width() == img.width() && r.height() == img.height());
+    let src = raw.unwrap_or(img);
+    let cands = analyze_cached(src, raw.is_some(), negative, set.polarity, set.dpi);
+    cands.mask(img.width() as usize, img.height() as usize, set, brush)
 }
 
 /// Run with the raw scan of the same frame for detection (soft-dust spec §4f).
@@ -668,63 +775,115 @@ fn box_rows(a: &[f32], w: usize, h: usize, k: usize) -> Vec<f32> {
     out
 }
 
+/// Cache-blocked 32×32 parallel transpose (`w × h` -> `h × w`).
 fn transpose(a: &[f32], w: usize, h: usize) -> Vec<f32> {
+    const B: usize = 32;
     let mut out = vec![0f32; w * h];
-    out.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
-        for (y, v) in col.iter_mut().enumerate() {
-            *v = a[y * w + x];
+    out.par_chunks_mut(B * h).enumerate().for_each(|(bx, dst)| {
+        let x0 = bx * B;
+        let x1 = (x0 + B).min(w);
+        let mut by = 0;
+        while by < h {
+            let y1 = (by + B).min(h);
+            for y in by..y1 {
+                let srow = &a[y * w..];
+                for x in x0..x1 {
+                    dst[(x - x0) * h + y] = srow[x];
+                }
+            }
+            by += B;
         }
     });
     out
 }
 
+/// Thread-local scratch buffers for [`minmax_line`], avoiding per-row heap allocations.
+#[derive(Default)]
+struct MinMaxScratch {
+    padded: Vec<f32>,
+    g: Vec<f32>,
+    hh: Vec<f32>,
+}
+
 /// Running maximum or minimum over `k` samples, edges replicated (van Herk / Gil–Werman).
-fn minmax_line(line: &[f32], k: usize, max: bool, out: &mut [f32]) {
+fn minmax_line(line: &[f32], k: usize, max: bool, out: &mut [f32], sc: &mut MinMaxScratch) {
     let n = line.len();
     let p = k / 2;
-    let op = |a: f32, b: f32| if max { a.max(b) } else { a.min(b) };
-    let padded: Vec<f32> = (0..n + 2 * p)
-        .map(|i| line[(i as isize - p as isize).clamp(0, n as isize - 1) as usize])
-        .collect();
-    let m = padded.len();
-    let mut g = padded.clone();
-    let mut hh = padded.clone();
-    for i in 1..m {
-        if i % k != 0 {
-            g[i] = op(g[i - 1], padded[i]);
+    let m = n + 2 * p;
+    sc.padded.clear();
+    sc.padded.reserve(m);
+    let first = line[0];
+    let last = line[n - 1];
+    sc.padded.resize(p, first);
+    sc.padded.extend_from_slice(line);
+    sc.padded.resize(m, last);
+
+    sc.g.clear();
+    sc.g.extend_from_slice(&sc.padded);
+    sc.hh.clear();
+    sc.hh.extend_from_slice(&sc.padded);
+
+    if max {
+        for i in 1..m {
+            if i % k != 0 {
+                sc.g[i] = sc.g[i - 1].max(sc.padded[i]);
+            }
         }
-    }
-    for i in (0..m - 1).rev() {
-        if (i + 1) % k != 0 {
-            hh[i] = op(hh[i + 1], padded[i]);
+        for i in (0..m - 1).rev() {
+            if (i + 1) % k != 0 {
+                sc.hh[i] = sc.hh[i + 1].max(sc.padded[i]);
+            }
         }
-    }
-    for (i, o) in out.iter_mut().enumerate().take(n) {
-        *o = op(hh[i], g[i + k - 1]);
+        for (i, o) in out.iter_mut().enumerate().take(n) {
+            *o = sc.hh[i].max(sc.g[i + k - 1]);
+        }
+    } else {
+        for i in 1..m {
+            if i % k != 0 {
+                sc.g[i] = sc.g[i - 1].min(sc.padded[i]);
+            }
+        }
+        for i in (0..m - 1).rev() {
+            if (i + 1) % k != 0 {
+                sc.hh[i] = sc.hh[i + 1].min(sc.padded[i]);
+            }
+        }
+        for (i, o) in out.iter_mut().enumerate().take(n) {
+            *o = sc.hh[i].min(sc.g[i + k - 1]);
+        }
     }
 }
 
-/// Square maximum (`max`) or minimum filter of side `k`.
-fn square_filter(a: &[f32], w: usize, h: usize, k: usize, max: bool) -> Vec<f32> {
-    let pass = |src: &[f32], w: usize| {
-        let mut out = vec![0f32; src.len()];
-        out.par_chunks_mut(w)
-            .zip(src.par_chunks(w))
-            .for_each(|(o, row)| minmax_line(row, k, max, o));
-        out
-    };
-    let rows = pass(a, w);
-    let t = transpose(&rows, w, h);
-    let cols = pass(&t, h);
-    transpose(&cols, h, w)
+fn minmax_rows(src: &[f32], w: usize, k: usize, max: bool) -> Vec<f32> {
+    let mut out = vec![0f32; src.len()];
+    out.par_chunks_mut(w).zip(src.par_chunks(w)).for_each_init(
+        MinMaxScratch::default,
+        |sc, (o, row)| {
+            minmax_line(row, k, max, o, sc);
+        },
+    );
+    out
 }
 
+/// Square closing (`erosion(dilation(a))`) using 2 transposes instead of 4, since
+/// `min_x(min_y(max_y(max_x(a)))) == min_y(min_x(max_y(max_x(a))))`.
 fn closing(a: &[f32], w: usize, h: usize, k: usize) -> Vec<f32> {
-    square_filter(&square_filter(a, w, h, k, true), w, h, k, false)
+    let h_max = minmax_rows(a, w, k, true);
+    let t = transpose(&h_max, w, h);
+    let v_max = minmax_rows(&t, h, k, true);
+    let v_min = minmax_rows(&v_max, h, k, false);
+    let u = transpose(&v_min, h, w);
+    minmax_rows(&u, w, k, false)
 }
 
+/// Square opening (`dilation(erosion(a))`) using 2 transposes instead of 4.
 fn opening(a: &[f32], w: usize, h: usize, k: usize) -> Vec<f32> {
-    square_filter(&square_filter(a, w, h, k, false), w, h, k, true)
+    let h_min = minmax_rows(a, w, k, false);
+    let t = transpose(&h_min, w, h);
+    let v_min = minmax_rows(&t, h, k, false);
+    let v_max = minmax_rows(&v_min, h, k, true);
+    let u = transpose(&v_max, h, w);
+    minmax_rows(&u, w, k, true)
 }
 
 fn top_hat(ls: &[f32], w: usize, h: usize, k: usize, dark: bool, bright: bool) -> Vec<f32> {
@@ -769,22 +928,36 @@ fn tile_med_and_p84(a: &[f32], w: usize, h: usize, tile: usize) -> (Vec<f32>, Ve
     let gh = h.div_ceil(step) + 1;
     let stats: Vec<(f32, f32)> = (0..gw * gh)
         .into_par_iter()
-        .map(|g| {
-            let (gx, gy) = (g % gw, g / gw);
-            let cx = (gx * step) as isize;
-            let cy = (gy * step) as isize;
-            let y0 = (cy - half).max(0) as usize;
-            let y1 = ((cy + half) as usize).min(h);
-            let x0 = (cx - half).max(0) as usize;
-            let x1 = ((cx + half) as usize).min(w);
-            let mut vals = Vec::with_capacity((y1 - y0) * (x1 - x0));
-            for y in y0..y1 {
-                vals.extend_from_slice(&a[y * w + x0..y * w + x1]);
-            }
-            let med = quantile(&mut vals, 0.5);
-            let p84 = quantile(&mut vals, 0.84);
-            (med, p84)
-        })
+        .map_init(
+            || Vec::with_capacity(tile * tile),
+            |vals, g| {
+                let (gx, gy) = (g % gw, g / gw);
+                let cx = (gx * step) as isize;
+                let cy = (gy * step) as isize;
+                let y0 = (cy - half).max(0) as usize;
+                let y1 = ((cy + half) as usize).min(h);
+                let x0 = (cx - half).max(0) as usize;
+                let x1 = ((cx + half) as usize).min(w);
+                vals.clear();
+                for y in y0..y1 {
+                    vals.extend_from_slice(&a[y * w + x0..y * w + x1]);
+                }
+                if vals.is_empty() {
+                    return (0.0, 0.0);
+                }
+                let k50 = ((vals.len() - 1) as f32 * 0.5).round() as usize;
+                let k84 = ((vals.len() - 1) as f32 * 0.84).round() as usize;
+                let med = *vals.select_nth_unstable_by(k50, f32::total_cmp).1;
+                let p84 = if k84 > k50 {
+                    *vals[k50 + 1..]
+                        .select_nth_unstable_by(k84 - k50 - 1, f32::total_cmp)
+                        .1
+                } else {
+                    med
+                };
+                (med, p84)
+            },
+        )
         .collect();
     let mut med = vec![0f32; w * h];
     let mut p84 = vec![0f32; w * h];
@@ -841,20 +1014,23 @@ fn grain_sigma(ls: &[f32], w: usize, h: usize, hp_k: usize, tile: usize) -> Vec<
     let gh = h.div_ceil(step) + 1;
     let grid: Vec<f32> = (0..gw * gh)
         .into_par_iter()
-        .map(|g| {
-            let (gx, gy) = (g % gw, g / gw);
-            let cx = (gx * step) as isize;
-            let cy = (gy * step) as isize;
-            let y0 = (cy - half).max(0) as usize;
-            let y1 = ((cy + half) as usize).min(h);
-            let x0 = (cx - half).max(0) as usize;
-            let x1 = ((cx + half) as usize).min(w);
-            let mut vals = Vec::with_capacity((y1 - y0) * (x1 - x0));
-            for y in y0..y1 {
-                vals.extend_from_slice(&hp[y * w + x0..y * w + x1]);
-            }
-            (1.4826 * quantile(&mut vals, 0.5)).max(1e-4)
-        })
+        .map_init(
+            || Vec::with_capacity(tile * tile),
+            |vals, g| {
+                let (gx, gy) = (g % gw, g / gw);
+                let cx = (gx * step) as isize;
+                let cy = (gy * step) as isize;
+                let y0 = (cy - half).max(0) as usize;
+                let y1 = ((cy + half) as usize).min(h);
+                let x0 = (cx - half).max(0) as usize;
+                let x1 = ((cx + half) as usize).min(w);
+                vals.clear();
+                for y in y0..y1 {
+                    vals.extend_from_slice(&hp[y * w + x0..y * w + x1]);
+                }
+                (1.4826 * quantile(vals, 0.5)).max(1e-4)
+            },
+        )
         .collect();
     let mut out = vec![0f32; w * h];
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
@@ -1165,14 +1341,26 @@ fn score_component(
 // --------------------------------------------------------------------------- repair
 
 /// Patch-copy fill of the kept components, piece by piece (soft-dust spec §4d step 9).
+///
+/// Finds the best donor patch for every piece in parallel (using an integral image for
+/// O(1) defect-overlap checks and early-exit pruning on ring error), then applies the
+/// patch copies in deterministic order.
 fn repair(out: &mut Image16, defect: &[bool], comps: &[&Vec<usize>], extension: u8, sc: &Scale) {
     let (w, h) = (out.width() as usize, out.height() as usize);
     let ch = out.channels() as usize;
-    let mut lum: Vec<f32> = out
+    let lum: Vec<f32> = out
         .data()
-        .chunks(ch)
-        .map(|p| p.iter().map(|&v| f32::from(v)).sum::<f32>() / ch as f32)
+        .par_chunks(ch)
+        .map(|p| {
+            if ch == 3 {
+                (f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])) * (1.0 / 3.0)
+            } else {
+                p.iter().map(|&v| f32::from(v)).sum::<f32>() / ch as f32
+            }
+        })
         .collect();
+    let defect_sat = build_defect_sat(defect, w, h);
+
     let grow = (f32::from(extension.min(10)) * sc.s).round() as usize;
     let ring_r = sc.len(3.0);
     let split = 24.0 * sc.s;
@@ -1181,6 +1369,7 @@ fn repair(out: &mut Image16, defect: &[bool], comps: &[&Vec<usize>], extension: 
     let pad = grow + ring_r + 1;
     let r_min = sc.len(12.0);
 
+    let mut all_pieces: Vec<Vec<usize>> = Vec::new();
     for comp in comps {
         let comp: Vec<usize> = comp.iter().copied().filter(|&p| defect[p]).collect();
         if comp.is_empty() {
@@ -1189,48 +1378,129 @@ fn repair(out: &mut Image16, defect: &[bool], comps: &[&Vec<usize>], extension: 
         let (x0, y0, x1, y1) = bbox(&comp, w, h, 0);
         let vertical = y1 - y0 >= x1 - x0;
         let span = (y1 - y0).max(x1 - x0) as f32;
-        let pieces: Vec<Vec<usize>> = if span <= split {
-            vec![comp]
+        if span <= split {
+            all_pieces.push(comp);
         } else {
             let start = if vertical { y0 } else { x0 };
             let end = if vertical { y1 } else { x1 };
-            (start..end)
-                .step_by(piece)
-                .map(|s| {
-                    comp.iter()
-                        .copied()
-                        .filter(|&p| {
-                            let k = if vertical { p / w } else { p % w };
-                            k >= s && k < s + piece
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .filter(|v| !v.is_empty())
-                .collect()
-        };
-        for pc in pieces {
-            fill_piece(
-                out, &mut lum, defect, &pc, w, h, ch, grow, ring_r, pad, step, r_min,
-            );
+            for s in (start..end).step_by(piece) {
+                let pc: Vec<usize> = comp
+                    .iter()
+                    .copied()
+                    .filter(|&p| {
+                        let k = if vertical { p / w } else { p % w };
+                        k >= s && k < s + piece
+                    })
+                    .collect();
+                if !pc.is_empty() {
+                    all_pieces.push(pc);
+                }
+            }
+        }
+    }
+
+    let plans: Vec<Option<PiecePlan>> = all_pieces
+        .par_iter()
+        .map(|pc| {
+            plan_piece(
+                &lum,
+                defect,
+                &defect_sat,
+                pc,
+                w,
+                h,
+                grow,
+                ring_r,
+                pad,
+                step,
+                r_min,
+            )
+        })
+        .collect();
+
+    let data = out.data_mut();
+    let mut shift = vec![0f32; ch];
+    for plan in plans.into_iter().flatten() {
+        let (x0, y0, sx, sy) = (plan.x0, plan.y0, plan.sx, plan.sy);
+        let inv_ring = 1.0 / plan.ring.len() as f32;
+        for (c, s) in shift.iter_mut().enumerate() {
+            let (mut t_sum, mut s_sum) = (0f32, 0f32);
+            for &(x, y) in &plan.ring {
+                t_sum += f32::from(data[((y0 + y) * w + x0 + x) * ch + c]);
+                s_sum += f32::from(data[((sy + y) * w + sx + x) * ch + c]);
+            }
+            *s = (t_sum - s_sum) * inv_ring;
+        }
+        for &(x, y) in &plan.fill {
+            let t = (y0 + y) * w + x0 + x;
+            let s = (sy + y) * w + sx + x;
+            for (c, &sh) in shift.iter().enumerate() {
+                let v = (f32::from(data[s * ch + c]) + sh)
+                    .round()
+                    .clamp(0.0, 65535.0);
+                data[t * ch + c] = v as u16;
+            }
         }
     }
 }
 
+/// 2D summed-area table (integral image) of `defect` with stride `w + 1`.
+fn build_defect_sat(defect: &[bool], w: usize, h: usize) -> Vec<u32> {
+    let sw = w + 1;
+    let mut sat = vec![0u32; sw * (h + 1)];
+    // Row prefix sums in parallel.
+    sat[sw..]
+        .par_chunks_mut(sw)
+        .zip(defect.par_chunks(w))
+        .for_each(|(srow, drow)| {
+            let mut acc = 0u32;
+            for (x, &d) in drow.iter().enumerate() {
+                acc += u32::from(d);
+                srow[x + 1] = acc;
+            }
+        });
+    // Vertical accumulation (sequential over rows, contiguous SIMD-friendly additions).
+    for y in 1..=h {
+        let (prev, curr) = sat.split_at_mut(y * sw);
+        let p = &prev[(y - 1) * sw..y * sw];
+        let c = &mut curr[..sw];
+        for (dst, &above) in c.iter_mut().zip(p) {
+            *dst += above;
+        }
+    }
+    sat
+}
+
+#[inline]
+fn sat_rect_sum(sat: &[u32], sw: usize, x0: usize, y0: usize, bw: usize, bh: usize) -> u32 {
+    let x1 = x0 + bw;
+    let y1 = y0 + bh;
+    sat[y1 * sw + x1] + sat[y0 * sw + x0] - sat[y0 * sw + x1] - sat[y1 * sw + x0]
+}
+
+struct PiecePlan {
+    x0: usize,
+    y0: usize,
+    sx: usize,
+    sy: usize,
+    ring: Vec<(usize, usize)>,
+    fill: Vec<(usize, usize)>,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn fill_piece(
-    out: &mut Image16,
-    lum: &mut [f32],
+fn plan_piece(
+    lum: &[f32],
     defect: &[bool],
+    defect_sat: &[u32],
     pc: &[usize],
     w: usize,
     h: usize,
-    ch: usize,
     grow: usize,
     ring_r: usize,
     pad: usize,
     step: usize,
     r_min: usize,
-) {
+) -> Option<PiecePlan> {
     let (x0, y0, x1, y1) = bbox(pc, w, h, pad);
     let (bw, bh) = (x1 - x0, y1 - y0);
     let mut m = vec![false; bw * bh];
@@ -1252,78 +1522,80 @@ fn fill_piece(
         .map(|i| (i % bw, i / bw))
         .collect();
     if ring.is_empty() || fill.is_empty() {
-        return;
+        return None;
     }
     let both: Vec<(usize, usize)> = (0..bw * bh)
         .filter(|&i| around[i])
         .map(|i| (i % bw, i / bw))
         .collect();
-    let tgt: Vec<f32> = ring
-        .iter()
-        .map(|&(x, y)| lum[(y0 + y) * w + x0 + x])
-        .collect();
-    let tmean = tgt.iter().sum::<f32>() / tgt.len() as f32;
+    let inv_ring = 1.0 / ring.len() as f32;
+    let mut tmean = 0f32;
+    let mut tgt_c: Vec<f32> = Vec::with_capacity(ring.len());
+    for &(x, y) in &ring {
+        let v = lum[(y0 + y) * w + x0 + x];
+        tmean += v;
+        tgt_c.push(v);
+    }
+    tmean *= inv_ring;
+    for v in &mut tgt_c {
+        *v -= tmean;
+    }
 
+    let sw = w + 1;
     let r = (r_min as f32).max(1.5 * bw.max(bh) as f32).round() as isize;
-    let mut best: Option<(f32, isize, isize)> = None;
+    let mut best_err = f32::INFINITY;
+    let mut best_pos: Option<(usize, usize)> = None;
     let mut dy = -r;
     while dy <= r {
-        let mut dx = -r;
-        while dx <= r {
-            let skip = dy.unsigned_abs() < bh / 2 && dx.unsigned_abs() < bw / 2;
-            let (sx, sy) = (x0 as isize + dx, y0 as isize + dy);
-            let inside = sx >= 0 && sy >= 0 && sx as usize + bw <= w && sy as usize + bh <= h;
-            if !skip && inside {
-                let (sx, sy) = (sx as usize, sy as usize);
-                let clean = both.iter().all(|&(x, y)| !defect[(sy + y) * w + sx + x]);
-                if clean {
-                    let mut s_sum = 0f32;
-                    for &(x, y) in &ring {
-                        s_sum += lum[(sy + y) * w + sx + x];
-                    }
-                    let smean = s_sum / ring.len() as f32;
-                    let mut err = 0f32;
-                    for (&(x, y), &t) in ring.iter().zip(&tgt) {
-                        let d = (lum[(sy + y) * w + sx + x] - smean) - (t - tmean);
-                        err += d * d;
-                    }
-                    let cost = err / ring.len() as f32;
-                    if best.is_none_or(|b| cost < b.0) {
-                        best = Some((cost, dx, dy));
+        let sy_i = y0 as isize + dy;
+        if sy_i >= 0 && sy_i as usize + bh <= h {
+            let sy = sy_i as usize;
+            let dy_small = dy.unsigned_abs() < bh / 2;
+            let mut dx = -r;
+            while dx <= r {
+                if !(dy_small && dx.unsigned_abs() < bw / 2) {
+                    let sx_i = x0 as isize + dx;
+                    if sx_i >= 0 && sx_i as usize + bw <= w {
+                        let sx = sx_i as usize;
+                        // O(1) integral-image fast path: if the whole bbox has no defects,
+                        // `both` is guaranteed clean without per-pixel scanning.
+                        let clean = sat_rect_sum(defect_sat, sw, sx, sy, bw, bh) == 0
+                            || both.iter().all(|&(x, y)| !defect[(sy + y) * w + sx + x]);
+                        if clean {
+                            let mut s_sum = 0f32;
+                            for &(x, y) in &ring {
+                                s_sum += lum[(sy + y) * w + sx + x];
+                            }
+                            let smean = s_sum * inv_ring;
+                            let mut err = 0f32;
+                            for (&(x, y), &tc) in ring.iter().zip(&tgt_c) {
+                                let d = (lum[(sy + y) * w + sx + x] - smean) - tc;
+                                err += d * d;
+                                if err >= best_err {
+                                    break;
+                                }
+                            }
+                            if err < best_err {
+                                best_err = err;
+                                best_pos = Some((sx, sy));
+                            }
+                        }
                     }
                 }
+                dx += step as isize;
             }
-            dx += step as isize;
         }
         dy += step as isize;
     }
-    let Some((_, dx, dy)) = best else {
-        return;
-    };
-    let (sx, sy) = ((x0 as isize + dx) as usize, (y0 as isize + dy) as usize);
-    let data = out.data_mut();
-    let mut shift = vec![0f32; ch];
-    for (c, s) in shift.iter_mut().enumerate() {
-        let (mut t_sum, mut s_sum) = (0f32, 0f32);
-        for &(x, y) in &ring {
-            t_sum += f32::from(data[((y0 + y) * w + x0 + x) * ch + c]);
-            s_sum += f32::from(data[((sy + y) * w + sx + x) * ch + c]);
-        }
-        *s = (t_sum - s_sum) / ring.len() as f32;
-    }
-    for &(x, y) in &fill {
-        let t = (y0 + y) * w + x0 + x;
-        let s = (sy + y) * w + sx + x;
-        let mut l = 0f32;
-        for c in 0..ch {
-            let v = (f32::from(data[s * ch + c]) + shift[c])
-                .round()
-                .clamp(0.0, 65535.0);
-            data[t * ch + c] = v as u16;
-            l += v;
-        }
-        lum[t] = l / ch as f32;
-    }
+    let (sx, sy) = best_pos?;
+    Some(PiecePlan {
+        x0,
+        y0,
+        sx,
+        sy,
+        ring,
+        fill,
+    })
 }
 
 #[cfg(test)]
@@ -1672,9 +1944,10 @@ mod tests {
     #[test]
     fn running_minmax_matches_brute_force() {
         let line: Vec<f32> = (0..23).map(|i| ((i * 7919) % 31) as f32).collect();
+        let mut sc = MinMaxScratch::default();
         for k in [3usize, 5, 7] {
             let mut out = vec![0f32; line.len()];
-            minmax_line(&line, k, true, &mut out);
+            minmax_line(&line, k, true, &mut out, &mut sc);
             for (i, &v) in out.iter().enumerate() {
                 let p = (k / 2) as isize;
                 let want = (-p..=p)

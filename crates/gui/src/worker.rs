@@ -18,6 +18,7 @@ use eframe::egui;
 use imgproc::Image16;
 use imgproc::geometry::Rotation;
 use pipeline::chain::Chain;
+use rayon::prelude::*;
 
 use crate::build::{self, Target};
 use crate::scanner;
@@ -164,18 +165,23 @@ pub struct Workers {
 
 pub fn display_image(img: &Image16) -> egui::ColorImage {
     let (w, h) = (img.width() as usize, img.height() as usize);
-    let bytes: Vec<u8> = if img.channels() == 3 {
-        img.data().iter().map(|&v| (v >> 8) as u8).collect()
+    let pixels: Vec<egui::Color32> = if img.channels() == 3 {
+        img.data()
+            .par_chunks_exact(3)
+            .map(|p| {
+                egui::Color32::from_rgb((p[0] >> 8) as u8, (p[1] >> 8) as u8, (p[2] >> 8) as u8)
+            })
+            .collect()
     } else {
         img.data()
-            .iter()
-            .flat_map(|&v| {
+            .par_iter()
+            .map(|&v| {
                 let b = (v >> 8) as u8;
-                [b, b, b]
+                egui::Color32::from_rgb(b, b, b)
             })
             .collect()
     };
-    egui::ColorImage::from_rgb([w, h], &bytes)
+    egui::ColorImage::new([w, h], pixels)
 }
 
 /// Downsample an **already processed** 16-bit sRGB (or grayscale) image to fit inside `side`
@@ -498,37 +504,170 @@ fn paste(dst: &mut Image16, src: &Image16, x: u32, y: u32) {
     }
 }
 
-/// Compose a preview (frames/prescan spec §2.5), returning `(after, before)` and reusing
-/// unchanged frames from `cache`.
+/// Persistent preview-thread cache across consecutive preview jobs.
+#[derive(Default)]
+struct PreviewCache {
+    /// Cached `(raw_ptr | base_chain | rotation)` -> `(base_img, rotated_before_display)`.
+    base: Option<(String, Arc<Image16>, egui::ColorImage)>,
+    /// Cached processed frame parts, keyed by `(rect | chain)`.
+    frames: HashMap<String, Arc<Image16>>,
+    /// Cached unmarked processed frame parts for Software Dust Mark mode, keyed by
+    /// `(raw_ptr | rect | chain_without_soft_dust)`, so dragging Detection / Defect size /
+    /// Extension / brush skips inversion, CMS, automatics, and gradation completely.
+    mark_bases: HashMap<String, Arc<Image16>>,
+}
+
+/// Compose a preview (frames/prescan spec §2.5), returning `(after_img, after_display, before_display)`
+/// and reusing unchanged base and frame images from `cache`.
 fn compose(
     job: &PreviewJob,
-    cache: &mut HashMap<String, Arc<Image16>>,
-) -> Result<(Image16, Image16), String> {
-    let base_img = job.base.run(&job.raw, None).map_err(|e| e.to_string())?.0;
-    let mut img = base_img.clone();
+    cache: &mut PreviewCache,
+) -> Result<(Arc<Image16>, egui::ColorImage, egui::ColorImage), String> {
+    let raw_ptr = Arc::as_ptr(&job.raw);
+    let base_key = format!("{raw_ptr:p}|{:?}|{:?}", job.base, job.rotation);
+    let (base_img, before_disp) = match &cache.base {
+        Some((k, b, disp)) if *k == base_key => (b.clone(), disp.clone()),
+        _ => {
+            let b = Arc::new(job.base.run(&job.raw, None).map_err(|e| e.to_string())?.0);
+            let disp = if job.rotation == Rotation::default() {
+                display_image(&b)
+            } else {
+                display_image(&job.rotation.apply(&b))
+            };
+            cache.base = Some((base_key, b.clone(), disp.clone()));
+            (b, disp)
+        }
+    };
     let mut used = HashMap::new();
+    let mut used_mark_bases = HashMap::new();
+    let full_cover =
+        job.frames.len() == 1 && job.frames[0].rect == (0, 0, job.raw.width(), job.raw.height());
+    let mut single_part: Option<Arc<Image16>> = None;
+    let mut img = if full_cover {
+        None
+    } else {
+        Some((*base_img).clone())
+    };
     for f in &job.frames {
         let (x, y, w, h) = f.rect;
-        let key = format!("{:?}|{:?}", f.rect, f.chain);
-        let part = match cache.get(&key) {
+        let key = format!("{raw_ptr:p}|{:?}|{:?}", f.rect, f.chain);
+        let is_full_rect = (x, y, w, h) == (0, 0, job.raw.width(), job.raw.height());
+        let part = match cache.frames.get(&key) {
             Some(p) => p.clone(),
             None => {
-                let crop = |i: &Image16| i.crop(x, y, w, h);
-                let raw = crop(&job.raw);
-                let ir = job.ir.as_deref().map(crop);
-                let long = job.long.as_deref().map(crop);
-                let (p, _) = f
-                    .chain
-                    .run_with_long(&raw, ir.as_ref(), long.as_ref())
-                    .map_err(|e| e.to_string())?;
-                Arc::new(p)
+                // Fast path for Software Dust Mark mode: cache the processed frame without
+                // `soft_dust`, then paint only the updated Mark overlay on top.
+                let mark_sd = f.chain.soft_dust.filter(|sd| {
+                    sd.mode == imgproc::softdust::Mode::Mark
+                        && f.chain.scale_to.is_none()
+                        && f.chain.final_size.is_none()
+                        && f.chain.rotation.is_none()
+                });
+                if let Some(sd) = mark_sd {
+                    let mut unmarked_chain = f.chain.clone();
+                    unmarked_chain.soft_dust = None;
+                    unmarked_chain.soft_dust_brush = None;
+                    let mb_key = format!("{raw_ptr:p}|{:?}|{unmarked_chain:?}", f.rect);
+                    let raw_owned;
+                    let raw_ref: &Image16 = if is_full_rect {
+                        &job.raw
+                    } else {
+                        raw_owned = job.raw.crop(x, y, w, h);
+                        &raw_owned
+                    };
+                    let base_part = match cache.mark_bases.get(&mb_key) {
+                        Some(p) => p.clone(),
+                        None => {
+                            let ir = job.ir.as_deref().map(|i| {
+                                if is_full_rect {
+                                    i.clone()
+                                } else {
+                                    i.crop(x, y, w, h)
+                                }
+                            });
+                            let long = job.long.as_deref().map(|i| {
+                                if is_full_rect {
+                                    i.clone()
+                                } else {
+                                    i.crop(x, y, w, h)
+                                }
+                            });
+                            let (p, _) = unmarked_chain
+                                .run_with_long(raw_ref, ir.as_ref(), long.as_ref())
+                                .map_err(|e| e.to_string())?;
+                            Arc::new(p)
+                        }
+                    };
+                    used_mark_bases.insert(mb_key, base_part.clone());
+                    let negative = matches!(
+                        f.chain.tone_input,
+                        pipeline::chain::ToneInput::Negative { .. }
+                    );
+                    let (mask, defects) = imgproc::softdust::mask_with(
+                        &base_part,
+                        Some(raw_ref),
+                        negative,
+                        &sd,
+                        f.chain.soft_dust_brush.as_ref(),
+                    );
+                    if defects == 0 {
+                        base_part
+                    } else {
+                        let mut marked = (*base_part).clone();
+                        imgproc::softdust::paint_marks(&mut marked, &mask, sd.extension, sd.dpi);
+                        Arc::new(marked)
+                    }
+                } else {
+                    let raw_owned;
+                    let raw_ref: &Image16 = if is_full_rect {
+                        &job.raw
+                    } else {
+                        raw_owned = job.raw.crop(x, y, w, h);
+                        &raw_owned
+                    };
+                    let ir = job.ir.as_deref().map(|i| {
+                        if is_full_rect {
+                            i.clone()
+                        } else {
+                            i.crop(x, y, w, h)
+                        }
+                    });
+                    let long = job.long.as_deref().map(|i| {
+                        if is_full_rect {
+                            i.clone()
+                        } else {
+                            i.crop(x, y, w, h)
+                        }
+                    });
+                    let (p, _) = f
+                        .chain
+                        .run_with_long(raw_ref, ir.as_ref(), long.as_ref())
+                        .map_err(|e| e.to_string())?;
+                    Arc::new(p)
+                }
             }
         };
-        paste(&mut img, &part, x, y);
+        if full_cover {
+            single_part = Some(part.clone());
+        } else if let Some(dst) = img.as_mut() {
+            paste(dst, &part, x, y);
+        }
         used.insert(key, part);
     }
-    *cache = used;
-    Ok((job.rotation.apply(&img), job.rotation.apply(&base_img)))
+    cache.frames = used;
+    cache.mark_bases = used_mark_bases;
+    let composed: Arc<Image16> = if let Some(p) = single_part {
+        p
+    } else {
+        Arc::new(img.unwrap_or_else(|| (*base_img).clone()))
+    };
+    let after: Arc<Image16> = if job.rotation == Rotation::default() {
+        composed
+    } else {
+        Arc::new(job.rotation.apply(&composed))
+    };
+    let after_disp = display_image(&after);
+    Ok((after, after_disp, before_disp))
 }
 
 pub fn start(ctx: egui::Context) -> Workers {
@@ -540,18 +679,18 @@ pub fn start(ctx: egui::Context) -> Workers {
     let tx = msg_tx.clone();
     let c = ctx.clone();
     std::thread::spawn(move || {
-        let mut cache = HashMap::new();
+        let mut cache = PreviewCache::default();
         while let Ok(mut job) = preview_rx.recv() {
             while let Ok(newer) = preview_rx.try_recv() {
                 job = newer;
             }
             let m = match compose(&job, &mut cache) {
-                Ok((img, before)) => Msg::Preview {
+                Ok((processed, image, before)) => Msg::Preview {
                     generation: job.generation,
                     area: job.area,
-                    image: display_image(&img),
-                    before: display_image(&before),
-                    processed: Arc::new(img),
+                    image,
+                    before,
+                    processed,
                 },
                 Err(e) => Msg::Error(format!("preview: {e}")),
             };
@@ -1985,5 +2124,131 @@ mod tests {
         assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
         assert!(fileout::load_tiff16(&dir.join("both.tif")).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Release benchmark for Software Dust & preview compose on a 2400 ppi file:
+    /// `SCANNERCRAFT_BENCH_RAW="testdata/slide_raw-2026-11-26/Test Image 1 RAW.tif" cargo test --release -p gui bench_soft_dust_2400 -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_soft_dust_2400() {
+        let path = std::env::var("SCANNERCRAFT_BENCH_RAW")
+            .unwrap_or_else(|_| "../../testdata/slide_raw-2026-11-26/Test Image 1 RAW.tif".into());
+        let path = std::path::Path::new(&path);
+        let t0 = Instant::now();
+        let raw = fileout::load_tiff16(path).expect("load bench raw");
+        let dpi = tiff_dpi(path).unwrap_or(2400);
+        println!(
+            "Loaded {} ({}x{}, {} ch, {} ppi) in {:.1?}",
+            path.display(),
+            raw.width(),
+            raw.height(),
+            raw.channels(),
+            dpi,
+            t0.elapsed()
+        );
+        let raw = Arc::new(raw);
+        let db = imgproc::negative::db::FilmProfileDb::new();
+
+        // 1. Cold analyze() (Tier 3 target)
+        let t_analyze = Instant::now();
+        let cands =
+            imgproc::softdust::analyze(&raw, true, false, imgproc::softdust::Polarity::Auto, dpi);
+        println!(
+            "[Tier 3] cold softdust::analyze(): {:.1?} ({} candidates)",
+            t_analyze.elapsed(),
+            cands.items().len()
+        );
+
+        // 2. Warm Mark mode: cands.apply + paint_marks (Tier 1 target)
+        let mut s = FrameSettings {
+            image_type: ImageType::Positive,
+            auto: true,
+            soft_dust_mode: crate::state::SoftDustMode::Mark,
+            soft_dust_detection: 10,
+            soft_dust_size: 3,
+            soft_dust_extension: 3,
+            ..Default::default()
+        };
+        s.open(Tool::SoftDust);
+        let target = Target {
+            dpi,
+            scale: 1.0,
+            has_ir: false,
+            has_long: false,
+            detail_tools: true,
+        };
+        let base = pipeline::chain::Chain {
+            tone_input: build::tone_input(&s, &db),
+            ..Default::default()
+        };
+        let (w, h) = (raw.width(), raw.height());
+
+        // Prime compose + analyze_cached with Detection=10
+        let mut cache = PreviewCache::default();
+        let job_mark_10 = PreviewJob {
+            generation: 1,
+            area: [0.0, 0.0, 1.0, 1.0],
+            raw: raw.clone(),
+            ir: None,
+            long: None,
+            base: base.clone(),
+            frames: vec![FrameJob {
+                rect: (0, 0, w, h),
+                chain: build::chain(&s, target, None, &db),
+            }],
+            rotation: Rotation::default(),
+        };
+        let t_prime = Instant::now();
+        let _ = compose(&job_mark_10, &mut cache).unwrap();
+        println!(
+            "[Cold] compose() Mark det=10 (first run): {:.1?}",
+            t_prime.elapsed()
+        );
+
+        // Warm slider drag in Mark mode: Detection 10 -> 14, Extension 3 -> 6
+        s.soft_dust_detection = 14;
+        s.soft_dust_extension = 6;
+        let chain_mark_14 = build::chain(&s, target, None, &db);
+        let t_chain_mark = Instant::now();
+        let (proc_mark, rep_mark) = chain_mark_14.run(&raw, None).unwrap();
+        println!(
+            "[Tier 1/2] warm Chain::run() Mark det=14 ext=6: {:.1?} (defects={:?}, stages={:?})",
+            t_chain_mark.elapsed(),
+            rep_mark.soft_dust,
+            rep_mark.stages
+        );
+
+        let job_mark_14 = PreviewJob {
+            generation: 2,
+            area: [0.0, 0.0, 1.0, 1.0],
+            raw: raw.clone(),
+            ir: None,
+            long: None,
+            base: base.clone(),
+            frames: vec![FrameJob {
+                rect: (0, 0, w, h),
+                chain: chain_mark_14,
+            }],
+            rotation: Rotation::default(),
+        };
+        let t_compose_mark = Instant::now();
+        let _ = compose(&job_mark_14, &mut cache).unwrap();
+        println!(
+            "[Tier 1/2] warm compose() Mark det=14 ext=6 (incl. display_image): {:.1?}",
+            t_compose_mark.elapsed()
+        );
+        drop(proc_mark);
+
+        // Warm slider drag in Correct mode: Detection 14, Extension 6
+        s.soft_dust_mode = crate::state::SoftDustMode::Correct;
+        let chain_corr = build::chain(&s, target, None, &db);
+        let t_chain_corr = Instant::now();
+        let (_, rep_corr) = chain_corr.run(&raw, None).unwrap();
+        println!(
+            "[Tier 1] warm Chain::run() Correct det=14 ext=6: {:.1?} (defects={:?}, stages={:?})",
+            t_chain_corr.elapsed(),
+            rep_corr.soft_dust,
+            rep_corr.stages
+        );
     }
 }

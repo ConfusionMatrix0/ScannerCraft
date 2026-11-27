@@ -404,21 +404,33 @@ impl Chain {
         // step 5: software dust removal without IR (software dust removal, order spec §1)
         let mut soft_mark: Option<(Vec<u8>, u8, u32)> = None;
         if let Some(set) = &self.soft_dust {
-            let c = timed(&mut rep, "software dust removal", || {
-                // detection on the raw scan, where dust blocks light (soft-dust spec §4f)
-                let negative = matches!(self.tone_input, ToneInput::Negative { .. });
-                softdust::remove_with(
-                    &img,
-                    Some(raw),
-                    negative,
-                    set,
-                    self.soft_dust_brush.as_ref(),
-                )
-            });
-            rep.soft_dust = Some(c.defects);
+            let negative = matches!(self.tone_input, ToneInput::Negative { .. });
             if set.mode == softdust::Mode::Mark {
-                soft_mark = Some((c.mask, set.extension, set.dpi));
+                // Deferred Mark mode: compute only the mask (no 48-bit image clone and no
+                // duplicate paint_marks pass); the overlay is painted after desaturation.
+                let (mask, defects) = timed(&mut rep, "software dust removal", || {
+                    softdust::mask_with(
+                        &img,
+                        Some(raw),
+                        negative,
+                        set,
+                        self.soft_dust_brush.as_ref(),
+                    )
+                });
+                rep.soft_dust = Some(defects);
+                soft_mark = Some((mask, set.extension, set.dpi));
             } else {
+                let c = timed(&mut rep, "software dust removal", || {
+                    // detection on the raw scan, where dust blocks light (soft-dust spec §4f)
+                    softdust::remove_with(
+                        &img,
+                        Some(raw),
+                        negative,
+                        set,
+                        self.soft_dust_brush.as_ref(),
+                    )
+                });
+                rep.soft_dust = Some(c.defects);
                 img = c.image;
             }
         }
@@ -514,7 +526,9 @@ impl Chain {
             }
         }
         if let Some((mask, ext, dpi)) = soft_mark {
-            softdust::paint_marks(&mut img, &mask, ext, dpi);
+            timed(&mut rep, "software dust mark", || {
+                softdust::paint_marks(&mut img, &mask, ext, dpi);
+            });
         }
 
         // final scaling and rotation, last
