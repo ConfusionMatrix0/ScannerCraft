@@ -132,7 +132,8 @@ pub enum Msg {
         generation: u64,
         area: [f32; 4],
         image: egui::ColorImage,
-        before: egui::ColorImage,
+        /// `Some` only when the base (`before`) image changed since the previous preview.
+        before: Option<egui::ColorImage>,
         processed: Arc<Image16>,
     },
     Loaded(Box<Source>),
@@ -507,8 +508,8 @@ fn paste(dst: &mut Image16, src: &Image16, x: u32, y: u32) {
 /// Persistent preview-thread cache across consecutive preview jobs.
 #[derive(Default)]
 struct PreviewCache {
-    /// Cached `(raw_ptr | base_chain | rotation)` -> `(base_img, rotated_before_display)`.
-    base: Option<(String, Arc<Image16>, egui::ColorImage)>,
+    /// Cached `(raw_ptr | base_chain | rotation)` -> `base_img`.
+    base: Option<(String, Arc<Image16>)>,
     /// Cached processed frame parts, keyed by `(rect | chain)`.
     frames: HashMap<String, Arc<Image16>>,
     /// Cached unmarked processed frame parts for Software Dust Mark mode, keyed by
@@ -517,16 +518,17 @@ struct PreviewCache {
     mark_bases: HashMap<String, Arc<Image16>>,
 }
 
-/// Compose a preview (frames/prescan spec §2.5), returning `(after_img, after_display, before_display)`
-/// and reusing unchanged base and frame images from `cache`.
+/// Compose a preview (frames/prescan spec §2.5), returning
+/// `(after_img, after_display, optional_new_before_display)` and reusing unchanged base
+/// and frame images from `cache`.
 fn compose(
     job: &PreviewJob,
     cache: &mut PreviewCache,
-) -> Result<(Arc<Image16>, egui::ColorImage, egui::ColorImage), String> {
+) -> Result<(Arc<Image16>, egui::ColorImage, Option<egui::ColorImage>), String> {
     let raw_ptr = Arc::as_ptr(&job.raw);
     let base_key = format!("{raw_ptr:p}|{:?}|{:?}", job.base, job.rotation);
     let (base_img, before_disp) = match &cache.base {
-        Some((k, b, disp)) if *k == base_key => (b.clone(), disp.clone()),
+        Some((k, b)) if *k == base_key => (b.clone(), None),
         _ => {
             let b = Arc::new(job.base.run(&job.raw, None).map_err(|e| e.to_string())?.0);
             let disp = if job.rotation == Rotation::default() {
@@ -534,8 +536,8 @@ fn compose(
             } else {
                 display_image(&job.rotation.apply(&b))
             };
-            cache.base = Some((base_key, b.clone(), disp.clone()));
-            (b, disp)
+            cache.base = Some((base_key, b.clone()));
+            (b, Some(disp))
         }
     };
     let mut used = HashMap::new();

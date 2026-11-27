@@ -1220,11 +1220,17 @@ pub struct Source {
     pub path: Option<PathBuf>,
     /// True when `full` is a scanner prescan; scans then go back to the scanner.
     pub from_scanner: bool,
-    /// Preview copies (long side ≤ `PREVIEW_SIDE`) and their scale to `full`.
+    /// Preview copies (long side ≤ `PREVIEW_SIDE` for scanner prescans; full 1:1 for
+    /// loaded files) and their scale to `full`.
     pub preview: Arc<Image16>,
     pub preview_ir: Option<Arc<Image16>>,
     pub preview_long: Option<Arc<Image16>>,
     pub preview_scale: f32,
+    /// Lightweight downscaled proxy (long side ≤ `PREVIEW_SIDE`) always available for
+    /// fast UI-thread analysis (Input Histogram, negative auto-levels, film base).
+    /// Shares `preview` on scanner prescans.
+    pub ui_proxy: Arc<Image16>,
+    pub ui_proxy_scale: f32,
 }
 
 pub const PREVIEW_SIDE: u32 = 1400;
@@ -1258,6 +1264,19 @@ impl Source {
         let preview = Arc::new(down(&full));
         let preview_ir = ir.as_ref().map(|i| Arc::new(down(i)));
         let preview_long = long.as_ref().map(|i| Arc::new(down(i)));
+        let ui_proxy_scale = (PREVIEW_SIDE as f32 / side as f32).min(1.0);
+        let ui_proxy = if (ui_proxy_scale - s).abs() < 1e-6 {
+            preview.clone()
+        } else {
+            let uw = ((full.width() as f32 * ui_proxy_scale).round() as u32).max(1);
+            let uh = ((full.height() as f32 * ui_proxy_scale).round() as u32).max(1);
+            Arc::new(imgproc::geometry::scale(
+                &full,
+                uw,
+                uh,
+                imgproc::geometry::Kernel::Triangle,
+            ))
+        };
         Self {
             full: Arc::new(full),
             ir: ir.map(Arc::new),
@@ -1269,6 +1288,8 @@ impl Source {
             preview_ir,
             preview_long,
             preview_scale: s,
+            ui_proxy,
+            ui_proxy_scale,
         }
     }
 

@@ -828,9 +828,9 @@ impl App {
         if f.settings.image_type != ImageType::Negative {
             return;
         }
-        let (pw, ph) = (src.preview.width(), src.preview.height());
+        let (pw, ph) = (src.ui_proxy.width(), src.ui_proxy.height());
         let (x, y, w, h) = f.pixels(pw, ph);
-        let crop = src.preview.crop(x, y, w, h);
+        let crop = src.ui_proxy.crop(x, y, w, h);
         // in-frame levels first: their clear end is the density test's reference
         let inframe = build::negative_levels(&crop, &f.settings, &self.film_db, None);
         let mut base = f.settings.neg_base.clone();
@@ -849,9 +849,9 @@ impl App {
                 .filter(|&(j, _)| j != i)
                 .map(|(_, fr)| rect(fr))
                 .collect();
-            let px_per_mm = f64::from(src.dpi) * f64::from(src.preview_scale) / 25.4;
+            let px_per_mm = f64::from(src.dpi) * f64::from(src.ui_proxy_scale) / 25.4;
             let r = imgproc::negative::base::find(
-                &src.preview,
+                &src.ui_proxy,
                 &rect(f),
                 &others,
                 px_per_mm,
@@ -907,13 +907,13 @@ impl App {
     /// The open light `O_c` of the prescan, cached (negative spec §5.4b step 4).
     fn prescan_open_light(&mut self) -> Option<[f64; 3]> {
         let src = self.source.as_ref()?;
-        let key = Arc::as_ptr(&src.preview) as usize;
+        let key = Arc::as_ptr(&src.ui_proxy) as usize;
         if let Some((k, o)) = self.open_light
             && k == key
         {
             return Some(o);
         }
-        let o = imgproc::negative::base::open_light(&src.preview);
+        let o = imgproc::negative::base::open_light(&src.ui_proxy);
         self.open_light = Some((key, o));
         Some(o)
     }
@@ -928,11 +928,11 @@ impl App {
     ) -> Option<imgproc::negative::base::PickArea> {
         let open = self.prescan_open_light()?;
         let src = self.source.as_ref()?;
-        let (pw, ph) = (src.preview.width(), src.preview.height());
-        let px_per_mm = f64::from(src.dpi) * f64::from(src.preview_scale) / 25.4;
+        let (pw, ph) = (src.ui_proxy.width(), src.ui_proxy.height());
+        let px_per_mm = f64::from(src.dpi) * f64::from(src.ui_proxy_scale) / 25.4;
         let clear = self.settings().neg_base.frame_clear;
         imgproc::negative::base::pick_area(
-            &src.preview,
+            &src.ui_proxy,
             f64::from(u) * f64::from(pw),
             f64::from(v) * f64::from(ph),
             px_per_mm,
@@ -1119,21 +1119,25 @@ impl App {
                 } => {
                     if !self.live_main_scan && generation >= self.shown_generation {
                         self.shown_generation = generation;
-                        if area == [0.0, 0.0, 1.0, 1.0] {
+                        if area == [0.0, 0.0, 1.0, 1.0]
+                            && self.source.as_ref().is_some_and(|s| s.from_scanner)
+                        {
                             self.overview_image = Some(image.clone());
                         }
                         let tex = ctx.load_texture("preview", image, egui::TextureOptions::LINEAR);
-                        let btex = ctx.load_texture(
-                            "preview_before",
-                            before,
-                            egui::TextureOptions::LINEAR,
-                        );
+                        if let Some(before) = before {
+                            let btex = ctx.load_texture(
+                                "preview_before",
+                                before,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            self.before_texture = Some(btex);
+                            self.before_texture_area = area;
+                        }
                         if area == [0.0, 0.0, 1.0, 1.0] {
                             self.overview_texture = Some(tex.clone());
                         }
                         self.texture = Some(tex);
-                        self.before_texture = Some(btex);
-                        self.before_texture_area = area;
                         self.texture_area = area;
                         self.processed = Some(processed);
                     }
@@ -2007,8 +2011,8 @@ impl App {
     pub(super) fn sync_auto_levels_to_histogram(&mut self) {
         let Some(src) = &self.source else { return };
         let f = &self.frames[self.active];
-        let (x, y, w, h) = f.pixels(src.preview.width(), src.preview.height());
-        let crop = src.preview.crop(x, y, w, h);
+        let (x, y, w, h) = f.pixels(src.ui_proxy.width(), src.ui_proxy.height());
+        let crop = src.ui_proxy.crop(x, y, w, h);
         if let Some((sh, hi)) = build::compute_auto_levels(&crop, &f.settings, &self.film_db) {
             let s = &mut self.frames[self.active].settings;
             s.shadow = sh;

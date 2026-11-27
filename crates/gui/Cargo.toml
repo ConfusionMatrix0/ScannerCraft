@@ -17,7 +17,7 @@ fileout.workspace = true
 colormgmt.workspace = true
 scan-proto.workspace = true
 scan-usb.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "wgpu", "persistence", "wayland", "x11"] }
 rfd = "0.18"
 log.workspace = true
 env_logger.workspace = true

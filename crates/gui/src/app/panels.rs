@@ -1902,16 +1902,21 @@ impl App {
     }
 
     /// Pre-Gradation input histogram of the active frame, per channel (0..256 bins).
-    /// Computed from `src.preview` (always full-bed) + tone input, cached per frame/input
-    /// settings so it works identically whether zoomed in or at overview and never shifts
-    /// when Shadow/Midtone/Highlight are adjusted (TC-03).
+    /// Computed from `src.ui_proxy` (≤ `PREVIEW_SIDE`) + tone input, cached per frame/input
+    /// settings so it stays fast on 2400 ppi files and never shifts when Shadow/Midtone/
+    /// Highlight are adjusted (TC-03).
     fn frame_histogram(&mut self) -> Option<[[u32; 256]; 3]> {
+        if !matches!(self.drag, super::Drag::None)
+            && let Some((_, hist)) = &self.input_hist_cache
+        {
+            return Some(*hist);
+        }
         let src = self.source.as_ref()?;
         let f = &self.frames[self.active];
         let s = &f.settings;
         let key = format!(
             "{:p}|{:?}|{:?}|{}|{}|{}|{:?}|{:.3}",
-            Arc::as_ptr(&src.preview),
+            Arc::as_ptr(&src.ui_proxy),
             f.rect,
             s.image_type,
             s.neg_vendor,
@@ -1925,8 +1930,8 @@ impl App {
         {
             return Some(*hist);
         }
-        let (x, y, w, h) = f.pixels(src.preview.width(), src.preview.height());
-        let crop = src.preview.crop(x, y, w, h);
+        let (x, y, w, h) = f.pixels(src.ui_proxy.width(), src.ui_proxy.height());
+        let crop = src.ui_proxy.crop(x, y, w, h);
         let tone_chain = pipeline::chain::Chain {
             tone_input: build::tone_input(s, &self.film_db),
             ..Default::default()
