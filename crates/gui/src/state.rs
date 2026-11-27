@@ -1177,7 +1177,8 @@ pub struct ZoomSource {
     pub rect: [f32; 4],
     /// Resolution of `raw` in ppi.
     pub dpi: u32,
-    /// Scale relative to the full scan resolution (for filter radii).
+    /// Scale relative to the full scan resolution (`zoom dpi / output ppi` for scanner
+    /// zoom prescans, `1.0` for loaded files; used for preview filter scaling).
     pub scale: f32,
     pub raw: Arc<Image16>,
     pub ir: Option<Arc<Image16>>,
@@ -1485,6 +1486,13 @@ impl Default for Output {
 }
 
 impl Output {
+    /// Effective scan resolution in ppi (`ppi * zoom_pct / 100`, clamped to 50..=6400).
+    pub fn effective_ppi(&self) -> u32 {
+        ((self.ppi as f32) * (self.zoom_pct / 100.0))
+            .round()
+            .clamp(50.0, 6400.0) as u32
+    }
+
     /// Where a frame's second file goes: the subfolder (named after the format when no
     /// name is set) inside `folder`, or `folder` itself.
     pub fn second_folder(&self, folder: &std::path::Path, ft: FileType) -> PathBuf {

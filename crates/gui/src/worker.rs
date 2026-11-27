@@ -63,6 +63,8 @@ pub enum Task {
     ZoomPrescan {
         holder: Holder,
         dpi: u32,
+        /// Effective output resolution in ppi (for preview filter scaling).
+        output_ppi: u32,
         rect: [f32; 4],
         settings: Box<FrameSettings>,
         film_db: Arc<imgproc::negative::db::FilmProfileDb>,
@@ -377,6 +379,7 @@ fn live_view_filtered(
                 scale: 0.25,
                 has_ir: false,
                 has_long: false,
+                detail_tools: false,
             };
             let chain = build::chain(&s, t, None, db);
             if let Ok((proc_sub, _)) = chain.run(&sub, None) {
@@ -585,6 +588,7 @@ pub fn start(ctx: egui::Context) -> Workers {
                 Task::ZoomPrescan {
                     holder,
                     dpi,
+                    output_ppi,
                     rect,
                     settings,
                     film_db,
@@ -595,6 +599,7 @@ pub fn start(ctx: egui::Context) -> Workers {
                 } => zoom_prescan(
                     holder,
                     dpi,
+                    output_ppi,
                     rect,
                     &settings,
                     &film_db,
@@ -930,6 +935,7 @@ fn prescan(
 fn zoom_prescan(
     holder: Holder,
     dpi: u32,
+    output_ppi: u32,
     rect: [f32; 4],
     settings: &FrameSettings,
     film_db: &imgproc::negative::db::FilmProfileDb,
@@ -1020,7 +1026,7 @@ fn zoom_prescan(
     Ok(ZoomSource {
         rect: actual_rect,
         dpi,
-        scale: 1.0,
+        scale: (dpi as f32 / output_ppi.max(1) as f32).clamp(0.01, 1.0),
         raw: Arc::new(raw),
         ir,
         long,
@@ -1205,9 +1211,7 @@ fn export(
     // frames whose infrared plane could not be aligned (dust removal used no offset)
     let mut unaligned: Vec<usize> = Vec::new();
     let mut used_names = std::collections::HashSet::<String>::new();
-    let effective_ppi = ((e.output.ppi as f32) * (e.output.zoom_pct / 100.0))
-        .round()
-        .clamp(50.0, 6400.0) as u32;
+    let effective_ppi = e.output.effective_ppi();
     for (k, (index, frame)) in e.frames.iter().enumerate() {
         let base = k as f32 / n as f32;
         let span = 1.0 / n as f32;
@@ -1346,6 +1350,7 @@ fn export(
                 scale: 1.0,
                 has_ir: ir.is_some(),
                 has_long: long.is_some(),
+                detail_tools: true,
             };
             let mut c = build::chain(s, t, me, &e.film_db);
             c.rotation = Some(build::rotation(e.orientation));

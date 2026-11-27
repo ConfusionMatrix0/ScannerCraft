@@ -120,6 +120,10 @@ The log prints the same rectangle as `x0/y0 x1/y1; angle`. Storage order is **y 
 - **Resolution:** a whole number of ppi chosen to fill the preview pane (720 ppi in the
   example). The zoom percentage shown is relative to the frame's output pixels
   (UI spec §2.2).
+  - **ScannerCraft:** the zoom prescan stays screen-fit (it does not scan at the full output
+    ppi). Preview filter scaling (such as Unsharp Masking radius and power) uses
+    `scale = zoom dpi / effective output ppi` (clamped to `1.0`) so zoomed sharpening matches
+    the final scan.
 - **When it is refused:** if the frame already covers the maximum area, zooming in is
   refused ("frame has the maximum size").
 
@@ -139,6 +143,11 @@ The log prints the same rectangle as `x0/y0 x1/y1; angle`. Storage order is **y 
   the prescan without per-frame processing (in negative mode, inverted generically: the
   user's screenshot shows the holder white and the film gaps black) [I: the exact
   outside-frame rendering is not established].
+- **Detail tools on scanner overview (ScannerCraft rule):** on a zoomed-out scanner overview
+  prescan, detail-sensitive tools (**IR Dust**, **Software Dust**, **Sharpening**, **Grain
+  Reduction**, and **Exposure Merge**) do not run — the overview renders tone and color only.
+  They run once zoomed in (at screen-fit zoom resolution), immediately on loaded
+  full-resolution files (kept at `1.0` scale without downscaling), and on every final scan.
 - **Scanner Status during a scan [HW: user video]:** thumbnail filling in from the top;
   a title line "<ppi> PPI → <file path>"; a counter "k/n"; a busy indicator (moving
   marquee) above a progress bar with a percentage; status text "Calibrating", "Scanning

@@ -954,11 +954,17 @@ impl App {
         let Some(src) = &self.source else { return };
         self.generation += 1;
         let (area, raw_img, ir_img, long_img, t) = if let Some(zc) = &self.zoom_cache {
+            let scale = if src.from_scanner {
+                (zc.dpi as f32 / self.output.effective_ppi().max(1) as f32).clamp(0.01, 1.0)
+            } else {
+                zc.scale
+            };
             let t = Target {
                 dpi: zc.dpi,
-                scale: zc.scale,
+                scale,
                 has_ir: zc.ir.is_some(),
                 has_long: zc.long.is_some(),
+                detail_tools: true,
             };
             (zc.rect, zc.raw.clone(), zc.ir.clone(), zc.long.clone(), t)
         } else {
@@ -967,6 +973,7 @@ impl App {
                 scale: src.preview_scale,
                 has_ir: src.preview_ir.is_some(),
                 has_long: src.preview_long.is_some(),
+                detail_tools: !src.from_scanner,
             };
             (
                 [0.0, 0.0, 1.0, 1.0],
@@ -1857,6 +1864,7 @@ impl App {
         let Some(src) = &self.source else { return };
         if src.from_scanner {
             let dpi = override_dpi.unwrap_or_else(|| self.zoom_prescan_dpi(rect));
+            let output_ppi = self.output.effective_ppi();
             if (dpi > src.dpi || with_ir || with_long) && !self.busy {
                 let holder = self.holder;
                 let settings = Box::new(self.settings().clone());
@@ -1867,6 +1875,7 @@ impl App {
                     Task::ZoomPrescan {
                         holder,
                         dpi,
+                        output_ppi,
                         rect,
                         settings,
                         film_db,
@@ -1883,6 +1892,13 @@ impl App {
                         "Zoom prescanning…"
                     },
                 );
+            } else if !self.busy {
+                // Screen-fit zoom DPI does not exceed the prescan DPI: crop from `src.full`
+                // so the zoomed view uses full prescan resolution and enables detail tools.
+                let mut zc = src.crop_zoom(rect);
+                zc.scale = (src.dpi as f32 / output_ppi.max(1) as f32).clamp(0.01, 1.0);
+                self.zoom_cache = Some(zc);
+                self.dirty = true;
             }
         } else {
             // Loaded high-res file: crop directly from `full` so the zoomed view is crisp.
@@ -1964,6 +1980,13 @@ impl App {
             .zoom_rect(src.full.width(), src.full.height())
             .unwrap_or(self.frames[self.active].rect);
         self.zoom_to_rect_opts(rect, None, false, true);
+    }
+
+    /// True when viewing a zoomed-out scanner overview, where detail tools (IR Dust,
+    /// Software Dust, Sharpening, Grain Reduction, Exposure Merge) are skipped in the
+    /// preview (frames/prescan spec §2.5).
+    pub(super) fn is_scanner_overview(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.from_scanner) && self.zoom_cache.is_none()
     }
 
     /// True if a long-exposure pass is available for the Exposure Merge preview.

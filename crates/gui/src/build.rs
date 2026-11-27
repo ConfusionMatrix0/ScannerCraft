@@ -31,6 +31,11 @@ pub struct Target {
     pub scale: f32,
     pub has_ir: bool,
     pub has_long: bool,
+    /// Whether detail tools (IR Dust, Software Dust, Sharpening, Grain Reduction,
+    /// Exposure Merge) run on this target. False on zoomed-out scanner overviews;
+    /// true on zoomed previews, loaded full-resolution files, and final scans
+    /// (frames/prescan spec §2.5).
+    pub detail_tools: bool,
 }
 
 /// Default scanner source name for the GT-X980 (aliased to `"EpsonV700"` in `FilmProfileDb`,
@@ -338,7 +343,10 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
     }
     let auto_tone = (s.auto && !hist_off).then(|| frame_automatics(s));
 
-    let dust = (s.active(Tool::IrDust) && t.has_ir).then(|| dust::Settings {
+    // Detail tools (IR Dust, Software Dust, Sharpening, Grain Reduction, Exposure Merge)
+    // do not run on zoomed-out scanner overviews; they run on zoomed previews, loaded
+    // full-resolution files, and final scans (frames/prescan spec §2.5).
+    let dust = (t.detail_tools && s.active(Tool::IrDust) && t.has_ir).then(|| dust::Settings {
         strength: s.dust_detection.clamp(1, 20),
         size: s.dust_size.clamp(1, 10),
         repair: match s.dust_mode {
@@ -358,10 +366,10 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
         ..Default::default()
     });
 
-    // Software dust removal (soft-dust spec §4f): skip on downscaled overview previews
-    // (scale < 0.85), where thin 1-px hairs are blurred by downscaling; run on 1:1 zoom
-    // preview and final scan.
-    let soft_dust = (s.active(Tool::SoftDust) && t.scale >= 0.85).then(|| softdust::Settings {
+    // Software dust removal (soft-dust spec §4f, frames/prescan spec §2.5): gated by
+    // `t.detail_tools` so it runs on screen-fit zoom previews, loaded files, and final
+    // scans, but never on downscaled scanner overviews.
+    let soft_dust = (t.detail_tools && s.active(Tool::SoftDust)).then(|| softdust::Settings {
         detection: s.soft_dust_detection.clamp(1, 20),
         defect_size: s.soft_dust_size.clamp(1, 10),
         extension: s.soft_dust_extension.min(10),
@@ -378,7 +386,7 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
         dpi: t.dpi,
     });
 
-    let sharpen = s.active(Tool::Usm).then(|| {
+    let sharpen = (t.detail_tools && s.active(Tool::Usm)).then(|| {
         Sharpen {
             power: s.usm_power / 100.0,
             radius: s.usm_radius,
@@ -388,11 +396,12 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
         .scaled_for_preview(t.scale.min(1.0))
     });
 
-    let multi_exposure = (s.active(Tool::MultiExposure) && t.has_long).then(|| MultiExposure {
-        factor: me.unwrap_or(4.0),
-        dpi: t.dpi,
-        ..Default::default()
-    });
+    let multi_exposure =
+        (t.detail_tools && s.active(Tool::MultiExposure) && t.has_long).then(|| MultiExposure {
+            factor: me.unwrap_or(4.0),
+            dpi: t.dpi,
+            ..Default::default()
+        });
 
     let color_to_gray = color_to_gray(s);
     let is_mono = is_mono(s, db);
@@ -440,7 +449,7 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
         saturation,
         color_to_gray,
         sharpen,
-        grain: s.active(Tool::Grain).then(|| GrainReduction {
+        grain: (t.detail_tools && s.active(Tool::Grain)).then(|| GrainReduction {
             power: s.grain_power / 100.0,
             ..Default::default()
         }),
@@ -649,6 +658,7 @@ mod tests {
             scale: 1.0,
             has_ir: false,
             has_long: false,
+            detail_tools: true,
         };
         for (name, vendor, brand, iso) in [
             ("Other", "Other", "Other", "<Standard>"),
@@ -728,6 +738,7 @@ mod tests {
             scale: 1.0,
             has_ir: false,
             has_long: false,
+            detail_tools: true,
         };
         // sky: mean, share clipped to white, grain (std of pixel − 9×9 box mean)
         let sky = |img: &Image16| {
@@ -847,6 +858,7 @@ mod tests {
             scale: 1.0,
             has_ir: true,
             has_long: false,
+            detail_tools: true,
         };
         let db = FilmProfileDb::new();
         // enabled but not in the stack: off
@@ -864,6 +876,7 @@ mod tests {
             scale: 1.0,
             has_ir: false,
             has_long: false,
+            detail_tools: true,
         };
         let db = FilmProfileDb::new();
         let mut s = FrameSettings {
@@ -898,6 +911,7 @@ mod tests {
             scale: 1.0,
             has_ir: false,
             has_long: false,
+            detail_tools: true,
         };
         let db = FilmProfileDb::new();
         let mut s = FrameSettings {
@@ -928,6 +942,7 @@ mod tests {
             scale: 1.0,
             has_ir: false,
             has_long: false,
+            detail_tools: true,
         };
         let mut s = FrameSettings {
             image_type: ImageType::Positive,
@@ -951,5 +966,95 @@ mod tests {
             (r - g).abs() <= 2 && (g - b).abs() <= 2,
             "expected neutralised RGB, got ({r}, {g}, {b})"
         );
+    }
+
+    #[test]
+    fn overview_gates_off_all_five_detail_tools_and_keeps_tone() {
+        let db = FilmProfileDb::new();
+        let mut s = FrameSettings {
+            image_type: ImageType::Positive,
+            auto: true,
+            basic_exposure: 0.5,
+            ..Default::default()
+        };
+        for tool in [
+            Tool::IrDust,
+            Tool::SoftDust,
+            Tool::Usm,
+            Tool::Grain,
+            Tool::MultiExposure,
+        ] {
+            s.open(tool);
+        }
+        let overview = Target {
+            dpi: 300,
+            scale: 0.5,
+            has_ir: true,
+            has_long: true,
+            detail_tools: false,
+        };
+        let c = chain(&s, overview, Some(4.0), &db);
+        assert!(c.dust.is_none(), "IR Dust skipped on scanner overview");
+        assert!(
+            c.soft_dust.is_none(),
+            "Software Dust skipped on scanner overview"
+        );
+        assert!(
+            c.sharpen.is_none(),
+            "Sharpening skipped on scanner overview"
+        );
+        assert!(
+            c.grain.is_none(),
+            "Grain Reduction skipped on scanner overview"
+        );
+        assert!(
+            c.multi_exposure.is_none(),
+            "Exposure Merge skipped on scanner overview"
+        );
+        // Tone and color stages still run on the overview.
+        assert!(c.gradation.is_some());
+        assert!(c.auto_tone.is_some());
+        assert_eq!(c.basic.unwrap().exposure, 0.5);
+    }
+
+    #[test]
+    fn zoomed_preview_runs_detail_tools_even_below_085_scale() {
+        let db = FilmProfileDb::new();
+        let mut s = FrameSettings {
+            image_type: ImageType::Positive,
+            ..Default::default()
+        };
+        for tool in [
+            Tool::IrDust,
+            Tool::SoftDust,
+            Tool::Usm,
+            Tool::Grain,
+            Tool::MultiExposure,
+        ] {
+            s.open(tool);
+        }
+        // Screen-fit zoom prescan at 720 ppi for a 2400 ppi output -> scale 0.3.
+        let zoom = Target {
+            dpi: 720,
+            scale: 0.3,
+            has_ir: true,
+            has_long: true,
+            detail_tools: true,
+        };
+        let c = chain(&s, zoom, Some(4.0), &db);
+        assert!(c.dust.is_some());
+        assert!(c.soft_dust.is_some());
+        assert!(c.grain.is_some());
+        assert!(c.multi_exposure.is_some());
+        let sh = c.sharpen.expect("Sharpening runs on zoom preview");
+        let full = Sharpen {
+            power: s.usm_power / 100.0,
+            radius: s.usm_radius,
+            threshold: s.usm_threshold / 100.0,
+            ..Default::default()
+        };
+        let expected = full.scaled_for_preview(0.3);
+        assert!((sh.radius - expected.radius).abs() < 1e-6);
+        assert!((sh.power - expected.power).abs() < 1e-6);
     }
 }

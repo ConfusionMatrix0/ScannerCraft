@@ -41,32 +41,15 @@ Delete or update it when the work below is done.
      past desaturation, 1-ch greyscale TIFF loading) and fast-forwarded to `main` as
      `8311a94`. Permanent spec and benchmarks live in `research/software-dust-removal.md`
      §4f. The user's note about tools on the overview preview is now item 7a.
-  7a. **Detail tools only when zoomed in** (decided by the user 2026-11-26; ready to start
-     on top of `main` `8311a94`):
-     - **Overview (scanner prescans):** IR Dust, Sharpening, Grain Reduction, Exposure
-       Merge and Software Dust must not process on the zoomed-out overview at all; they run
-       only when zoomed in (or on a loaded full-resolution file / final scan). The overview
-       shows tone and color only. Today scanner prescans (`from_scanner == true`) run every
-       tool on `Source::preview` (long side ≤ `PREVIEW_SIDE = 1400`, `state.rs`);
-       Sharpening and IR Dust scale their settings for it, Grain Reduction and Exposure
-       Merge don't. Software Dust v2 already skips when `Target.scale < 0.85` (`build.rs`);
-       apply the overview gate to all five in `build::chain`. In each panel, say that the
-       preview needs a zoom (our own wording). Scans are unaffected (`scale = 1`).
-     - **Loaded files (`!from_scanner`):** already decided and landed in `8311a94` — both
-       `Source::new` and `Source::crop_zoom` (`state.rs`) keep loaded files at full `1.0`
-       resolution (`dpi = self.dpi`) without downscaling to `PREVIEW_SIDE = 1400`, so
-       detail tools run at full loaded resolution immediately.
-     - **Scanner zoom prescan stays screen-fit** (`App::zoom_prescan_dpi`): don't scan at
-       the output ppi.
-     - **Bug:** `worker::zoom_prescan` returns `ZoomSource { scale: 1.0 }` although it scans
-       at the screen-fit dpi, below the output ppi. So `Sharpen::scaled_for_preview` and
-       the others treat the zoom preview as full size (Sharpening looks ~3× too strong
-       against a 2400 ppi scan). Set `scale = zoom dpi / output ppi`, and replace the
-       `scale < 0.85` check with an explicit overview-vs-zoomed/scan flag (e.g.
-       `zoom_cache.is_some() || !src.from_scanner`), because a screen-fit scanner zoom is
-       usually well below `0.85` of 2400 ppi.
-     - Record the rule in the frames/prescan spec (§2.4/§2.5) and `ui-layout.md`; build,
-       run the checks, and hand over for the user to test in the app.
+  7a. ~~**Detail tools only when zoomed in**~~: done on branch `detail-tools-zoom-only`
+     (2026-11-26, user-tested in the app; frames/prescan spec §2.4–§2.5, `ui-layout.md`
+     §4a). All five detail tools (IR Dust, Software Dust, Sharpening, Grain Reduction,
+     Exposure Merge) are gated off on zoomed-out scanner overviews via `Target::detail_tools`
+     and show a zoom-in notice in each panel; loaded full-resolution files (`!from_scanner`)
+     and final scans are unaffected. `ZoomSource::scale` now uses `zoom dpi / effective
+     output ppi` (and updates live when output resolution changes while zoomed), replacing
+     the `scale < 0.85` check so screen-fit zoom prescans run Software Dust and scale
+     Sharpening accurately.
   8. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
      quality mapping [I].
   9. Not started (README status): holder slot templates, reflective scanning, Linux and

@@ -401,9 +401,16 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let prev_eff_ppi = self.output.effective_ppi();
                 let ev = self.panel(ui, "Scan Dimensions", None, false, true, true, |a, ui| {
                     a.scan_dimensions(ui)
                 });
+                if self.output.effective_ppi() != prev_eff_ppi
+                    && self.zoom_cache.is_some()
+                    && self.source.as_ref().is_some_and(|s| s.from_scanner)
+                {
+                    self.dirty = true;
+                }
                 if ev.focused {
                     self.cancel_interactive_modes();
                 }
@@ -1617,6 +1624,12 @@ impl App {
                         None,
                     );
                 });
+                if self.is_scanner_overview() {
+                    overview_zoom_note(
+                        ui,
+                        "Zoom in to preview Sharpening (applies on the final scan).",
+                    );
+                }
                 // Sharpening reuses the Loupe: switched on, enlarged and magnified while
                 // this panel is expanded (ui spec §5a)
                 self.want_large_loupe();
@@ -1691,6 +1704,12 @@ impl App {
                 });
                 self.mask_edit = mask_edit;
                 self.dust_brush_ui(ui, Tool::IrDust);
+                if self.is_scanner_overview() {
+                    overview_zoom_note(
+                        ui,
+                        "Zoom in or click Scan IR Preview to preview IR Dust (applies on the final scan).",
+                    );
+                }
             }
             Tool::SoftDust => {
                 self.want_large_loupe();
@@ -1731,15 +1750,10 @@ impl App {
                     }
                 });
                 self.dust_brush_ui(ui, Tool::SoftDust);
-                let preview_scale = self
-                    .zoom_cache
-                    .as_ref()
-                    .map(|zc| zc.scale)
-                    .or_else(|| self.source.as_ref().map(|src| src.preview_scale));
-                if preview_scale.is_some_and(|sc| sc < 0.85) {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(230, 190, 90),
-                        "Zoom in to 1:1 to preview Software Dust (runs on the final scan).",
+                if self.is_scanner_overview() {
+                    overview_zoom_note(
+                        ui,
+                        "Zoom in to preview Software Dust (applies on the final scan).",
                     );
                 }
                 ui.weak(
@@ -1838,6 +1852,12 @@ impl App {
                 self.edit_settings(|s| {
                     slider_row_def(ui, "Power", &mut s.grain_power, 0.0..=100.0, 19.0, 0, None);
                 });
+                if self.is_scanner_overview() {
+                    overview_zoom_note(
+                        ui,
+                        "Zoom in to preview Grain Reduction (applies on the final scan).",
+                    );
+                }
                 ui.weak("About 19 pulls grain onto the blur; higher overshoots.");
             }
             Tool::MultiExposure => {
@@ -1863,6 +1883,12 @@ impl App {
                         ui.weak("No ME pass yet");
                     }
                 });
+                if self.is_scanner_overview() {
+                    overview_zoom_note(
+                        ui,
+                        "Zoom in or click Scan ME Preview to preview Exposure Merge (applies on the final scan).",
+                    );
+                }
                 match (has_long, self.me_factor) {
                     (true, Some(f)) => {
                         ui.label(format!("Measured exposure factor {f:.2}."));
@@ -3104,4 +3130,10 @@ impl eframe::App for App {
         );
         self.save_all_state();
     }
+}
+
+/// Amber notice shown in detail tool panels on a zoomed-out scanner overview
+/// (frames/prescan spec §2.5, ui-layout spec §4a).
+fn overview_zoom_note(ui: &mut egui::Ui, msg: &str) {
+    ui.colored_label(Color32::from_rgb(230, 190, 90), msg);
 }
