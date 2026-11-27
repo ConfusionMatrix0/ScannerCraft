@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 imgproc.workspace = true
 pipeline.workspace = true
+colormgmt.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true

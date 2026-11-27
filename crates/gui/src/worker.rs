@@ -135,6 +135,9 @@ pub enum Msg {
         /// `Some` only when the base (`before`) image changed since the previous preview.
         before: Option<egui::ColorImage>,
         processed: Arc<Image16>,
+        /// Optional cached post-dust 16-bit full-area image `(key, img)` so subsequent
+        /// Picture Settings / Histogram / Sharpening / Grain adjustments run on GPU.
+        post_dust: Option<(String, Arc<Image16>)>,
     },
     Loaded(Box<Source>),
     ZoomLoaded(Box<ZoomSource>),
@@ -505,6 +508,33 @@ fn paste(dst: &mut Image16, src: &Image16, x: u32, y: u32) {
     }
 }
 
+/// Cache key for the pre-CMS / post-dust stage (everything up to and including IR Dust
+/// and Software Dust Correct). Downstream tone/color/sharpening/grain edits keep this key.
+pub fn post_dust_key(
+    raw: &Arc<Image16>,
+    ir: Option<&Arc<Image16>>,
+    long: Option<&Arc<Image16>>,
+    rect: (u32, u32, u32, u32),
+    chain: &Chain,
+) -> String {
+    let sd_corr = chain
+        .soft_dust
+        .filter(|sd| sd.mode == imgproc::softdust::Mode::Correct);
+    format!(
+        "{:p}|{:x}|{:x}|{rect:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{sd_corr:?}|{:?}",
+        Arc::as_ptr(raw),
+        ir.map_or(0, |a| Arc::as_ptr(a) as usize),
+        long.map_or(0, |a| Arc::as_ptr(a) as usize),
+        chain.multi_exposure,
+        chain.film_color,
+        chain.tone_input,
+        chain.dust,
+        chain.dust_region,
+        chain.dust_brush,
+        chain.soft_dust_brush,
+    )
+}
+
 /// Persistent preview-thread cache across consecutive preview jobs.
 #[derive(Default)]
 struct PreviewCache {
@@ -516,15 +546,22 @@ struct PreviewCache {
     /// `(raw_ptr | rect | chain_without_soft_dust)`, so dragging Detection / Defect size /
     /// Extension / brush skips inversion, CMS, automatics, and gradation completely.
     mark_bases: HashMap<String, Arc<Image16>>,
+    /// Cached post-dust 16-bit full-area image for GPU handoff when IR Dust or Software
+    /// Dust (Correct) is active.
+    post_dust: Option<(String, Arc<Image16>)>,
 }
 
+type ComposeOut = (
+    Arc<Image16>,
+    egui::ColorImage,
+    Option<egui::ColorImage>,
+    Option<(String, Arc<Image16>)>,
+);
+
 /// Compose a preview (frames/prescan spec §2.5), returning
-/// `(after_img, after_display, optional_new_before_display)` and reusing unchanged base
-/// and frame images from `cache`.
-fn compose(
-    job: &PreviewJob,
-    cache: &mut PreviewCache,
-) -> Result<(Arc<Image16>, egui::ColorImage, Option<egui::ColorImage>), String> {
+/// `(after_img, after_display, optional_new_before_display, optional_post_dust)` and
+/// reusing unchanged base and frame images from `cache`.
+fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, String> {
     let raw_ptr = Arc::as_ptr(&job.raw);
     let base_key = format!("{raw_ptr:p}|{:?}|{:?}", job.base, job.rotation);
     let (base_img, before_disp) = match &cache.base {
@@ -542,6 +579,7 @@ fn compose(
     };
     let mut used = HashMap::new();
     let mut used_mark_bases = HashMap::new();
+    let mut out_post_dust: Option<(String, Arc<Image16>)> = None;
     let full_cover =
         job.frames.len() == 1 && job.frames[0].rect == (0, 0, job.raw.width(), job.raw.height());
     let mut single_part: Option<Arc<Image16>> = None;
@@ -554,6 +592,14 @@ fn compose(
         let (x, y, w, h) = f.rect;
         let key = format!("{raw_ptr:p}|{:?}|{:?}", f.rect, f.chain);
         let is_full_rect = (x, y, w, h) == (0, 0, job.raw.width(), job.raw.height());
+        let needs_post_dust = job.frames.len() == 1
+            && (f.chain.dust.is_some()
+                || f.chain
+                    .soft_dust
+                    .is_some_and(|sd| sd.mode == imgproc::softdust::Mode::Correct))
+            && f.chain.scale_to.is_none()
+            && f.chain.final_size.is_none()
+            && f.chain.rotation.is_none();
         let part = match cache.frames.get(&key) {
             Some(p) => p.clone(),
             None => {
@@ -619,6 +665,99 @@ fn compose(
                         imgproc::softdust::paint_marks(&mut marked, &mask, sd.extension, sd.dpi);
                         Arc::new(marked)
                     }
+                } else if needs_post_dust {
+                    // Split into pre-CMS/post-dust + post-dust stages so we can hand off
+                    // the cleaned 16-bit image to the GPU for real-time tone/sharpen edits.
+                    let pd_key = post_dust_key(
+                        &job.raw,
+                        job.ir.as_ref(),
+                        job.long.as_ref(),
+                        f.rect,
+                        &f.chain,
+                    );
+                    let cleaned_part: Arc<Image16> = match &cache.post_dust {
+                        Some((k, full_pd)) if *k == pd_key => {
+                            out_post_dust = Some((pd_key, full_pd.clone()));
+                            if is_full_rect {
+                                full_pd.clone()
+                            } else {
+                                Arc::new(full_pd.crop(x, y, w, h))
+                            }
+                        }
+                        _ => {
+                            let raw_owned;
+                            let raw_ref: &Image16 = if is_full_rect {
+                                &job.raw
+                            } else {
+                                raw_owned = job.raw.crop(x, y, w, h);
+                                &raw_owned
+                            };
+                            let ir = job.ir.as_deref().map(|i| {
+                                if is_full_rect {
+                                    i.clone()
+                                } else {
+                                    i.crop(x, y, w, h)
+                                }
+                            });
+                            let long = job.long.as_deref().map(|i| {
+                                if is_full_rect {
+                                    i.clone()
+                                } else {
+                                    i.crop(x, y, w, h)
+                                }
+                            });
+                            let pre_chain = Chain {
+                                multi_exposure: f.chain.multi_exposure.clone(),
+                                film_color: f.chain.film_color,
+                                tone_input: f.chain.tone_input.clone(),
+                                dust: f.chain.dust.clone(),
+                                dust_region: f.chain.dust_region,
+                                dust_brush: f.chain.dust_brush.clone(),
+                                soft_dust: f
+                                    .chain
+                                    .soft_dust
+                                    .filter(|sd| sd.mode == imgproc::softdust::Mode::Correct),
+                                soft_dust_brush: f.chain.soft_dust_brush.clone(),
+                                ..Default::default()
+                            };
+                            let (c_part, _) = pre_chain
+                                .run_with_long(raw_ref, ir.as_ref(), long.as_ref())
+                                .map_err(|e| e.to_string())?;
+                            let c_part = Arc::new(c_part);
+                            let full_pd = if is_full_rect {
+                                c_part.clone()
+                            } else {
+                                let mut full = (*base_img).clone();
+                                paste(&mut full, &c_part, x, y);
+                                Arc::new(full)
+                            };
+                            cache.post_dust = Some((pd_key.clone(), full_pd.clone()));
+                            out_post_dust = Some((pd_key, full_pd));
+                            c_part
+                        }
+                    };
+                    let post_chain = Chain {
+                        tone_input: pipeline::chain::ToneInput::None,
+                        cms_in: f.chain.cms_in.clone(),
+                        color_to_gray: f.chain.color_to_gray.clone(),
+                        gradation: f.chain.gradation.clone(),
+                        auto_tone: f.chain.auto_tone.clone(),
+                        gamma_correction: f.chain.gamma_correction,
+                        basic: f.chain.basic,
+                        shadows: f.chain.shadows.clone(),
+                        saturation: f.chain.saturation.clone(),
+                        selective: f.chain.selective.clone(),
+                        selective_regions: f.chain.selective_regions.clone(),
+                        sharpen: f.chain.sharpen.clone(),
+                        grain: f.chain.grain.clone(),
+                        clone_stamps: f.chain.clone_stamps.clone(),
+                        cms_out: f.chain.cms_out.clone(),
+                        ..Default::default()
+                    };
+                    let (p, _) = post_chain
+                        .run(&cleaned_part, None)
+                        .map_err(|e| e.to_string())?;
+                    Arc::new(p)
                 } else {
                     let raw_owned;
                     let raw_ref: &Image16 = if is_full_rect {
@@ -669,7 +808,7 @@ fn compose(
         Arc::new(job.rotation.apply(&composed))
     };
     let after_disp = display_image(&after);
-    Ok((after, after_disp, before_disp))
+    Ok((after, after_disp, before_disp, out_post_dust))
 }
 
 pub fn start(ctx: egui::Context) -> Workers {
@@ -687,12 +826,13 @@ pub fn start(ctx: egui::Context) -> Workers {
                 job = newer;
             }
             let m = match compose(&job, &mut cache) {
-                Ok((processed, image, before)) => Msg::Preview {
+                Ok((processed, image, before, post_dust)) => Msg::Preview {
                     generation: job.generation,
                     area: job.area,
                     image,
                     before,
                     processed,
+                    post_dust,
                 },
                 Err(e) => Msg::Error(format!("preview: {e}")),
             };

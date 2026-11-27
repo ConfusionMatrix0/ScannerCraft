@@ -277,6 +277,11 @@ impl DyeLut {
         DyeLut { data }
     }
 
+    /// Raw 33³ linear-sRGB table entries (red slowest, blue fastest) for GPU upload.
+    pub fn data(&self) -> &[[f32; 3]] {
+        &self.data
+    }
+
     /// The shared table for `film` and channel width (built on first use).
     pub fn cached(film: SlideFilm, fwhm_nm: f64) -> Arc<DyeLut> {
         type Cache = Mutex<HashMap<(SlideFilm, u64), Arc<DyeLut>>>;
