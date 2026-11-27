@@ -57,12 +57,12 @@ Delete or update it when the work below is done.
 
 ## Where things stand
 
-- Everything is on `main` (synced with `origin/main` at `6d20a43`, plus this handoff update).
+- Everything is on `main` (synced with `origin/main` at `8f0cfcc`, plus this handoff update).
   Push only when the user says. **CI is manual-only**: builds run locally, and pushing does not
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **265** workspace tests pass (7 ignored
+- Format, clippy (0 warnings) and all **271** workspace tests pass (7 ignored
   diagnostics/benchmarks).
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),
@@ -136,8 +136,6 @@ Delete or update it when the work below is done.
     reviewed; dust brush; infrared lock-up fixed (`FS S` / `ESC #` re-arm).
   - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
     the scanner session test plan. Both sections below are kept for reference only.
-  - The other worktree, `sharpening-ui-adjustments`, is based on the history from before the
-    2026-11-22 squash; rebase it onto `main` before using its work.
 - The **Flatpak** workflow is manual-only too (not even for `v*` tags); run it once before a
   Linux release (it last passed before `openjp2` was added).
 
