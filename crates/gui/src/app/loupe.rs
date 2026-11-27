@@ -212,32 +212,59 @@ impl App {
     /// Loupe's Radius so a single noisy pixel does not win; ties go to the first point in
     /// reading order (ui spec §4.2a, our choice).
     pub(super) fn extreme_point(&self, lightest: bool) -> Option<Pos2> {
-        let proc = self.processed.as_ref()?;
-        let (w, h) = (proc.width() as usize, proc.height() as usize);
         let tex = self.display_rect_of(self.texture_area);
         let frame = self.display_rect_of(self.frames[self.active].rect);
         let area = frame.intersect(tex);
-        if w == 0 || h == 0 || !area.is_positive() {
+        if !area.is_positive() {
             return None;
         }
-        let to_px = |p: Pos2| {
+        let to_px = |p: Pos2, w: usize, h: usize| {
             (
                 (((p.x - tex.min.x) / tex.width()) * w as f32).clamp(0.0, w as f32) as usize,
                 (((p.y - tex.min.y) / tex.height()) * h as f32).clamp(0.0, h as f32) as usize,
             )
         };
-        let (x0, y0) = to_px(area.min);
-        let (x1, y1) = to_px(area.max);
-        let p = extreme_in(
-            proc,
-            (x0, y0, x1, y1),
-            self.densito_radius as usize,
-            lightest,
-        )?;
-        Some(Pos2::new(
-            tex.min.x + (p.0 as f32 + 0.5) / w as f32 * tex.width(),
-            tex.min.y + (p.1 as f32 + 0.5) / h as f32 * tex.height(),
-        ))
+        if let Some(proc) = self.processed.as_ref() {
+            let (w, h) = (proc.width() as usize, proc.height() as usize);
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let (x0, y0) = to_px(area.min, w, h);
+            let (x1, y1) = to_px(area.max, w, h);
+            let p = extreme_in(
+                proc,
+                (x0, y0, x1, y1),
+                self.densito_radius as usize,
+                lightest,
+            )?;
+            return Some(Pos2::new(
+                tex.min.x + (p.0 as f32 + 0.5) / w as f32 * tex.width(),
+                tex.min.y + (p.1 as f32 + 0.5) / h as f32 * tex.height(),
+            ));
+        }
+        if self.gpu_active
+            && let Some(gpu) = self.gpu.as_ref()
+            && let Some((gw, gh, rgba)) = gpu.readback_display_rgba8()
+        {
+            let (w, h) = (gw as usize, gh as usize);
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let (x0, y0) = to_px(area.min, w, h);
+            let (x1, y1) = to_px(area.max, w, h);
+            let p = extreme_in_rgba8(
+                &rgba,
+                w,
+                (x0, y0, x1, y1),
+                self.densito_radius as usize,
+                lightest,
+            )?;
+            return Some(Pos2::new(
+                tex.min.x + (p.0 as f32 + 0.5) / w as f32 * tex.width(),
+                tex.min.y + (p.1 as f32 + 0.5) / h as f32 * tex.height(),
+            ));
+        }
+        None
     }
 
     /// Called from an expanded Sharpening or dust panel: switch the Loupe on (if the user
@@ -839,6 +866,57 @@ impl App {
         self.loupe_brush_mask(ui, rect, to_view, pts_per_src);
         self.loupe_brush_outline(ui, rect, at, pts_per_src);
     }
+}
+
+/// Same as [`extreme_in`] for an RGBA8 GPU display readback buffer (`stride = width * 4`).
+fn extreme_in_rgba8(
+    rgba: &[u8],
+    stride_w: usize,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    r: usize,
+    lightest: bool,
+) -> Option<(usize, usize)> {
+    let (aw, ah) = (x1.checked_sub(x0)?, y1.checked_sub(y0)?);
+    if aw == 0 || ah == 0 {
+        return None;
+    }
+    let mut sat = vec![0f64; (aw + 1) * (ah + 1)];
+    for y in 0..ah {
+        let row_base = (y0 + y) * stride_w * 4;
+        let mut acc = 0f64;
+        for x in 0..aw {
+            let idx = row_base + (x0 + x) * 4;
+            let luma = 0.299 * f64::from(rgba[idx])
+                + 0.587 * f64::from(rgba[idx + 1])
+                + 0.114 * f64::from(rgba[idx + 2]);
+            acc += luma;
+            sat[(y + 1) * (aw + 1) + x + 1] = sat[y * (aw + 1) + x + 1] + acc;
+        }
+    }
+    let mut best: Option<((usize, usize), f64)> = None;
+    for y in 0..ah {
+        let (ya, yb) = (y.saturating_sub(r), (y + r + 1).min(ah));
+        for x in 0..aw {
+            let (xa, xb) = (x.saturating_sub(r), (x + r + 1).min(aw));
+            let s = sat[yb * (aw + 1) + xb] - sat[ya * (aw + 1) + xb] - sat[yb * (aw + 1) + xa]
+                + sat[ya * (aw + 1) + xa];
+            let mean = s / ((yb - ya) * (xb - xa)) as f64;
+            let better = match best {
+                None => true,
+                Some((_, b)) => {
+                    if lightest {
+                        mean > b
+                    } else {
+                        mean < b
+                    }
+                }
+            };
+            if better {
+                best = Some(((x0 + x, y0 + y), mean));
+            }
+        }
+    }
+    best.map(|(p, _)| p)
 }
 
 /// The darkest or lightest pixel position in `area` (`x0, y0, x1, y1`, end-exclusive) of

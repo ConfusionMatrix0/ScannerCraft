@@ -68,6 +68,7 @@ enum IconSize {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Action {
     Open,
+    LoadIr,
     Prescan,
     Cancel,
     Scan,
@@ -82,6 +83,7 @@ enum Action {
     AutoCcr,
     ResetAuto,
     OpenTool(Tool),
+    ToggleActiveTool,
     ZoomIn,
     ZoomOut,
     NewFrame,
@@ -226,6 +228,7 @@ const SHORTCUTS: &[(KeyboardShortcut, Action, &str)] = &[
         "Ctrl+Shift+H",
     ),
     (sc(CTRL, Key::U), Action::OpenTool(Tool::Usm), "Ctrl+U"),
+    (sc(CTRL, Key::T), Action::ToggleActiveTool, "Ctrl+T"),
     (sc(CTRL, Key::Plus), Action::ZoomIn, "Ctrl++"),
     (sc(CTRL, Key::Minus), Action::ZoomOut, "Ctrl+-"),
     (sc(CTRL, Key::D), Action::Duplicate, "Ctrl+D"),
@@ -533,6 +536,8 @@ pub struct App {
     frame_number_corners: crate::state::FrameNumberCorners,
     /// Tools ▸ Scanner ▸ Holder Focus Tuning, while open (focus tuning spec).
     focus_tune: Option<focus_tune::FocusTune>,
+    /// Currently focused tool panel (highlighted with an accent border and toggled by Ctrl+T).
+    active_tool: Option<Tool>,
     /// Modular file input decoder registry (built-in TIFF/Linear DNG + runtime plugins).
     decoders: Arc<filein::DecoderRegistry>,
 }
@@ -687,6 +692,7 @@ impl App {
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: crate::state::FrameNumberCorners::default(),
             focus_tune: None,
+            active_tool: None,
             decoders,
         };
         // Restore persistent preferences from `prefs.ron`.
@@ -779,6 +785,7 @@ impl App {
     /// Cancel active draw/retouch modes that do not belong to `t` (called when focus
     /// moves to another tool panel or tool button).
     pub(super) fn focus_tool(&mut self, t: Tool) {
+        self.active_tool = Some(t);
         if self.pipette != Pipette::None && self.pipette.owner_tool() != Some(t) {
             self.pipette = Pipette::None;
         }
@@ -1133,6 +1140,13 @@ impl App {
                 } else {
                     build::chain(&f.settings, t, self.me_factor, &self.film_db)
                 };
+                // While actively dragging/resizing/rotating a frame, skip heavy dust
+                // analysis/repair so dragging stays 60+ fps; `drag_stopped()` immediately
+                // re-runs the full dust pass on the settled frame.
+                if !matches!(self.drag, Drag::None | Drag::Zoom { .. }) {
+                    chain.soft_dust = None;
+                    chain.dust = None;
+                }
                 // When zoomed into a sub-region of the frame, remap frame-local region
                 // masks from full-frame [0..1] into the clipped preview sub-rect so mask
                 // overlays align with the rendered preview pixels.
@@ -1650,13 +1664,29 @@ impl App {
                     self.input_hist_cache = None;
                     self.densito_before_cache = None;
                     self.texture_area = [0.0, 0.0, 1.0, 1.0];
+                    let mut next_settings = FrameSettings {
+                        neg_levels: None,
+                        // a new prescan: the base is searched afresh (§5.4b)
+                        neg_base: crate::state::FilmBase::default(),
+                        ..prev
+                    };
+                    let rect = if !from_scanner {
+                        // Opening a file: full-frame crop, neutral look (Slide Film None,
+                        // Picture Settings 0, Input Histogram off), and disallow 48-bit RAW
+                        // / 48-bit RAW + IR output depths on an already-loaded file.
+                        next_settings.reset_slide_film();
+                        next_settings.reset_picture();
+                        next_settings.histogram_on = false;
+                        if matches!(next_settings.depth, Depth::Raw48 | Depth::Raw48Ir) {
+                            next_settings.set_depth(Depth::Bits48);
+                        }
+                        [0.0, 0.0, 1.0, 1.0]
+                    } else {
+                        Frame::default_for_area().rect
+                    };
                     self.frames = vec![Frame {
-                        settings: FrameSettings {
-                            neg_levels: None,
-                            // a new prescan: the base is searched afresh (§5.4b)
-                            neg_base: crate::state::FilmBase::default(),
-                            ..prev
-                        },
+                        rect,
+                        settings: next_settings,
                         ..Frame::default_for_area()
                     }];
                     self.active = 0;
@@ -1847,6 +1877,67 @@ impl App {
                     self.start_task(Task::Load(p), "Loading");
                 }
             }
+            Action::LoadIr => {
+                let Some(src) = self.source.as_mut() else {
+                    self.status = "Open an image file first before loading an IR channel.".into();
+                    return;
+                };
+                if src.from_scanner {
+                    self.status = "Use Scan IR Preview for scanner prescans.".into();
+                    return;
+                }
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_title("Load separate IR channel TIFF")
+                    .add_filter("TIFF", &["tif", "tiff"])
+                    .pick_file()
+                {
+                    match filein::tiff::load_tiff16(&p) {
+                        Ok(ir_raw) => {
+                            let ir = if ir_raw.channels() == 1 {
+                                ir_raw
+                            } else if ir_raw.channels() == 3 {
+                                let d = ir_raw.data();
+                                let mut g = Vec::with_capacity(d.len() / 3);
+                                for px in d.as_chunks::<3>().0 {
+                                    g.push(
+                                        ((u32::from(px[0]) + u32::from(px[1]) + u32::from(px[2]))
+                                            / 3) as u16,
+                                    );
+                                }
+                                imgproc::Image16::from_vec(ir_raw.width(), ir_raw.height(), 1, g)
+                                    .unwrap()
+                            } else {
+                                self.status = format!(
+                                    "IR file {} has unsupported channel count.",
+                                    p.display()
+                                );
+                                return;
+                            };
+                            if (ir.width(), ir.height()) != (src.full.width(), src.full.height()) {
+                                self.status = format!(
+                                    "IR file size ({}×{}) does not match image ({}×{}).",
+                                    ir.width(),
+                                    ir.height(),
+                                    src.full.width(),
+                                    src.full.height()
+                                );
+                                return;
+                            }
+                            let ir_arc = Arc::new(ir);
+                            src.ir = Some(Arc::clone(&ir_arc));
+                            src.preview_ir = Some(ir_arc);
+                            if let Some(rect) = self.zoom_rect {
+                                self.zoom_cache = Some(src.crop_zoom(rect));
+                            }
+                            self.dirty = true;
+                            self.status = format!("Loaded IR channel from {}.", p.display());
+                        }
+                        Err(e) => {
+                            self.status = format!("Failed to load IR file: {e}");
+                        }
+                    }
+                }
+            }
             Action::Prescan => {
                 if self.busy {
                     // the Prescan button is Cancel while the scanner works
@@ -1983,7 +2074,16 @@ impl App {
             }
             // tools belong to the active frame (frames/prescan spec §2.5)
             Action::OpenTool(t) if !self.tool_available(t) => {
-                self.status = format!("{} is not available for RAW scans.", t.title());
+                if t == Tool::IrDust
+                    && self
+                        .source
+                        .as_ref()
+                        .is_some_and(|s| !s.from_scanner && s.ir.is_none())
+                {
+                    self.status = "IR Dust Removal requires an infrared channel (use Image ▸ Load IR Channel… to attach one).".into();
+                } else {
+                    self.status = format!("{} is not available for RAW scans.", t.title());
+                }
             }
             Action::OpenTool(t) => {
                 self.focus_tool(t);
@@ -1991,6 +2091,21 @@ impl App {
                 // panels are appended to the stack (ui-layout spec, panel stack); make sure
                 // the new one is visible, not below the fold
                 self.reveal_tool = Some((t, 20));
+            }
+            Action::ToggleActiveTool => {
+                if let Some(t) = self.active_tool
+                    && self.tool_available(t)
+                    && self.settings().tools.contains(&t)
+                {
+                    let next = !self.settings().enabled(t);
+                    self.settings_mut().set_enabled(t, next);
+                    if !next {
+                        self.on_tool_deactivated_app(t);
+                    }
+                    self.sync_gray_output();
+                    self.dirty = true;
+                    self.status = format!("{}: {}.", t.title(), if next { "on" } else { "off" });
+                }
             }
             Action::ZoomIn | Action::ZoomOut if self.busy => {
                 self.status = "Wait for the prescan to finish before zooming.".into();
@@ -2377,6 +2492,12 @@ impl App {
         if !self.zoom_dirty
             && let Some(zc) = &self.zoom_cache
         {
+            if zc.long.is_some() {
+                // Already cached for this unchanged frame — no need to re-scan.
+                self.dirty = true;
+                self.status = "ME preview is already cached for this frame.".into();
+                return;
+            }
             let holder = self.holder;
             let dpi = zc.dpi;
             let rect = zc.rect;
@@ -2569,9 +2690,19 @@ impl App {
 
     /// Whether `t` can be used on the active frame. The Input Histogram is hidden and its
     /// toolbar button and menu entry are greyed out for RAW scans
-    /// (ui spec §5d).
+    /// (ui spec §5d). IR Dust is unavailable when a file is opened without an infrared plane.
     pub(super) fn tool_available(&self, t: Tool) -> bool {
-        !(t == Tool::Histogram && self.active_is_raw())
+        if t == Tool::Histogram && self.active_is_raw() {
+            return false;
+        }
+        if t == Tool::IrDust
+            && let Some(src) = &self.source
+            && !src.from_scanner
+            && src.ir.is_none()
+        {
+            return false;
+        }
+        true
     }
 
     fn menu_item(&mut self, ui: &mut egui::Ui, label: &str, a: Action) {
@@ -2586,6 +2717,10 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Image", |ui| {
                 self.menu_item(ui, "Open…", Action::Open);
+                let can_load_ir = self.source.as_ref().is_some_and(|s| !s.from_scanner);
+                ui.add_enabled_ui(can_load_ir, |ui| {
+                    self.menu_item(ui, "Load IR Channel…", Action::LoadIr);
+                });
                 ui.separator();
                 self.menu_item(ui, "Prescan", Action::Prescan);
                 self.menu_item(ui, "Scan", Action::Scan);
@@ -2862,14 +2997,16 @@ impl App {
 
     fn depth_menu(&mut self, ui: &mut egui::Ui) {
         let cur = self.settings().depth;
+        let loaded_file = self.source.as_ref().is_some_and(|s| !s.from_scanner);
         for (i, d) in Depth::ALL.into_iter().enumerate() {
             if i == 4 {
                 ui.separator();
             }
-            if ui
-                .add(egui::Button::new(d.label()).selected(cur == d))
-                .clicked()
-            {
+            let disabled = loaded_file && matches!(d, Depth::Raw48 | Depth::Raw48Ir);
+            let resp = ui
+                .add_enabled(!disabled, egui::Button::new(d.label()).selected(cur == d))
+                .on_disabled_hover_text("Not applicable to an already-loaded file");
+            if resp.clicked() {
                 self.settings_mut().set_depth(d);
                 self.dirty = true;
                 ui.close();
@@ -3031,6 +3168,9 @@ impl App {
     /// Turn a tool off and take its panel out of the stack (its ✕ button, or its strip /
     /// toolbar button clicked while the panel is open).
     pub(super) fn close_tool(&mut self, t: Tool) {
+        if self.active_tool == Some(t) {
+            self.active_tool = None;
+        }
         self.settings_mut().close(t);
         self.on_tool_deactivated_app(t);
         self.sync_gray_output();
@@ -3093,8 +3233,22 @@ impl App {
             ];
             for (g, l, t) in tools {
                 // a tool already in the panel stack: clicking again turns it off and closes it
-                let open = self.settings().tools.contains(&t);
-                if self.icon_button_active(ui, g, l, sw, open).clicked() {
+                let avail = self.tool_available(t);
+                let open = avail && self.settings().tools.contains(&t);
+                let tip = if t == Tool::IrDust && !avail {
+                    "No infrared channel loaded (use Image ▸ Load IR Channel… to attach one)"
+                } else {
+                    ""
+                };
+                let resp = ui
+                    .add_enabled_ui(avail, |ui| self.icon_button_active(ui, g, l, sw, open))
+                    .inner;
+                let resp = if !tip.is_empty() {
+                    resp.on_disabled_hover_text(tip)
+                } else {
+                    resp
+                };
+                if resp.clicked() {
                     if open {
                         self.close_tool(t);
                     } else {
@@ -3824,11 +3978,12 @@ impl App {
                 };
                 let clear = self.settings().neg_base.frame_clear;
                 // the strips (or the square) used, source-normalised, for Show
+                // (`film_base_pick` measures in `src.ui_proxy` pixel coordinates)
                 let used = match self.source.as_ref() {
                     Some(src) => {
                         let (pw, ph) = (
-                            f64::from(src.preview.width()),
-                            f64::from(src.preview.height()),
+                            f64::from(src.ui_proxy.width()),
+                            f64::from(src.ui_proxy.height()),
                         );
                         pick.used
                             .iter()
@@ -3877,10 +4032,13 @@ impl App {
                 for (c, &p) in pre.iter().enumerate().take(3) {
                     s.shadow[c] = (p * 255.0).round().clamp(0.0, s.highlight[c] - 2.0);
                 }
-                self.status = format!(
+                let msg = format!(
                     "Shadow point set to RGB ({:.0}, {:.0}, {:.0}).",
                     s.shadow[0], s.shadow[1], s.shadow[2]
                 );
+                self.active_tool = Some(Tool::Histogram);
+                self.reveal_tool = Some((Tool::Histogram, 20));
+                self.status = msg;
             }
             Pipette::Highlight => {
                 let pre = build::pre_gradation_rgb(raw, self.settings(), &self.film_db);
@@ -3891,10 +4049,13 @@ impl App {
                 for (c, &p) in pre.iter().enumerate().take(3) {
                     s.highlight[c] = (p * 255.0).round().clamp(s.shadow[c] + 2.0, 255.0);
                 }
-                self.status = format!(
+                let msg = format!(
                     "Highlight point set to RGB ({:.0}, {:.0}, {:.0}).",
                     s.highlight[0], s.highlight[1], s.highlight[2]
                 );
+                self.active_tool = Some(Tool::Histogram);
+                self.reveal_tool = Some((Tool::Histogram, 20));
+                self.status = msg;
             }
             Pipette::Neutral => {
                 let pre = build::pre_gradation_rgb(raw, self.settings(), &self.film_db);

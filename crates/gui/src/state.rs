@@ -637,6 +637,71 @@ impl MetadataFields {
     }
 }
 
+/// Per-frame aspect-ratio lock for Scan Dimensions and canvas resizing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum AspectLock {
+    #[default]
+    Free,
+    /// Native aspect ratio of the loaded image or prescan bed.
+    AsShot,
+    /// Frame's aspect ratio at the moment the lock was engaged.
+    Original(f32),
+    /// User-entered width : height ratio.
+    Custom(f32, f32),
+    R1x1,
+    R2x1,
+    R3x2,
+    R4x3,
+    R5x4,
+    R7x5,
+    R11x8_5,
+    R16x9,
+    R16x10,
+}
+
+impl AspectLock {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Free => "Free",
+            Self::AsShot => "As Shot",
+            Self::Original(_) => "Original",
+            Self::Custom(_, _) => "Custom",
+            Self::R1x1 => "1:1",
+            Self::R2x1 => "2:1",
+            Self::R3x2 => "3:2",
+            Self::R4x3 => "4:3",
+            Self::R5x4 => "5:4",
+            Self::R7x5 => "7:5",
+            Self::R11x8_5 => "11:8.5",
+            Self::R16x9 => "16:9",
+            Self::R16x10 => "16:10",
+        }
+    }
+
+    /// Target display width / height ratio, or `None` when unlocked (`Free`).
+    /// For fixed presets, flips orientation based on `portrait`.
+    pub fn ratio(self, source_aspect: f32, portrait: bool) -> Option<f32> {
+        let oriented = |long: f32, short: f32| {
+            if portrait { short / long } else { long / short }
+        };
+        match self {
+            Self::Free => None,
+            Self::AsShot => Some(source_aspect.max(1e-3)),
+            Self::Original(r) => Some(r.max(1e-3)),
+            Self::Custom(w, h) => Some((w.max(0.01) / h.max(0.01)).clamp(0.05, 20.0)),
+            Self::R1x1 => Some(1.0),
+            Self::R2x1 => Some(oriented(2.0, 1.0)),
+            Self::R3x2 => Some(oriented(3.0, 2.0)),
+            Self::R4x3 => Some(oriented(4.0, 3.0)),
+            Self::R5x4 => Some(oriented(5.0, 4.0)),
+            Self::R7x5 => Some(oriented(7.0, 5.0)),
+            Self::R11x8_5 => Some(oriented(11.0, 8.5)),
+            Self::R16x9 => Some(oriented(16.0, 9.0)),
+            Self::R16x10 => Some(oriented(16.0, 10.0)),
+        }
+    }
+}
+
 /// Everything that is set per frame (frames/prescan spec §3.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -741,6 +806,9 @@ pub struct FrameSettings {
     pub grain_on: bool,
     pub grain_power: f32,
     pub me_on: bool,
+    /// Per-frame aspect-ratio lock for Scan Dimensions and canvas resizing.
+    #[serde(default)]
+    pub aspect_lock: AspectLock,
 }
 
 /// The tool names older presets and frame sets may hold, including tools since removed.
@@ -852,6 +920,7 @@ impl Default for FrameSettings {
             grain_on: true,
             grain_power: 19.0,
             me_on: true,
+            aspect_lock: AspectLock::Free,
         }
     }
 }

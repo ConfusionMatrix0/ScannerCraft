@@ -594,6 +594,28 @@ impl App {
             }
         }
 
+        // Mouse-wheel brush resizing while hovering over the preview with a brush active.
+        if resp.hovered() {
+            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll_y.abs() > 0.0 {
+                // Scale proportionally to `scroll_y` so smooth-scroll interpolation across
+                // multiple frames still sums to ~15% per wheel notch (~50 pt).
+                let factor = 1.15_f32.powf(scroll_y / 50.0);
+                if let Some(tool) = self.pipette.brush_tool() {
+                    let b = self.settings_mut().dust_brush_of_mut(tool);
+                    b.size = (b.size * factor).clamp(0.1, 8.0);
+                    ui.ctx().request_repaint();
+                } else if matches!(
+                    self.pipette,
+                    super::Pipette::CloneSource | super::Pipette::CloneStamp
+                ) {
+                    let s = self.settings_mut();
+                    s.clone_radius = (s.clone_radius * factor).clamp(0.2, 10.0);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
         // Draggable Before/After split divider takes precedence when grabbed within ±10 px.
         if let Some(sx) = split_x {
             if resp.drag_started()
@@ -824,19 +846,28 @@ impl App {
                         })
                         .collect();
                     if !new.is_empty() {
-                        self.settings_mut()
+                        // Append stamps without re-running heavy Software/IR Dust GPU
+                        // repair on every pointer move while dragging; the canvas brush
+                        // overlay draws immediately at 60 fps, and `drag_stopped()` (or
+                        // a single click) triggers the final dust pass.
+                        self.frames[self.active]
+                            .settings
                             .dust_brush_of_mut(tool)
                             .stamps
                             .extend(new);
+                        if resp.clicked() {
+                            self.dirty = true;
+                        }
                     }
                     self.brush_last = Some(p);
                 }
                 if resp.drag_stopped() {
                     self.brush_last = None;
+                    self.dirty = true;
                 }
                 return;
             }
-            if resp.clicked()
+            if (resp.clicked() || resp.drag_started())
                 && let Some(p) = resp.interact_pointer_pos()
                 && img_rect.contains(p)
             {
@@ -925,7 +956,18 @@ impl App {
                     start,
                     p.clamp(img_rect.min, img_rect.max),
                 )),
-                Drag::Move { start, orig } => Some(orig.translate(p - start)),
+                Drag::Move { start, orig } => {
+                    // Clamp translation delta so dragging into an edge or corner never
+                    // shrinks or distorts the frame.
+                    let raw = p - start;
+                    let dx = raw
+                        .x
+                        .clamp(img_rect.min.x - orig.min.x, img_rect.max.x - orig.max.x);
+                    let dy = raw
+                        .y
+                        .clamp(img_rect.min.y - orig.min.y, img_rect.max.y - orig.max.y);
+                    Some(orig.translate(Vec2::new(dx, dy)))
+                }
                 Drag::Resize { edges, orig } => {
                     let s = OnScreen { r: orig, deg };
                     let l = s.to_local(p);
@@ -941,6 +983,88 @@ impl App {
                     }
                     if edges[3] {
                         r.max.y = l.y.max(r.min.y + 2.0);
+                    }
+                    // Enforce locked display aspect ratio (width / height) when active.
+                    let bed = self.source_inches();
+                    let (disp_bed_w, disp_bed_h) = if self.orientation.swaps() {
+                        (bed.1, bed.0)
+                    } else {
+                        (bed.0, bed.1)
+                    };
+                    let src_aspect = (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3);
+                    if let Some(target_ratio) = self
+                        .settings()
+                        .aspect_lock
+                        .ratio(src_aspect, self.dim_portrait)
+                    {
+                        let horiz = edges[0] || edges[2];
+                        let vert = edges[1] || edges[3];
+                        if horiz && !vert {
+                            // Dragging left/right edge: keep opposite X fixed, adjust Y symmetrically,
+                            // and clamp both dimensions inside `img_rect` preserving `target_ratio`.
+                            let max_w = if edges[0] {
+                                (orig.max.x - img_rect.min.x).max(2.0)
+                            } else {
+                                (img_rect.max.x - orig.min.x).max(2.0)
+                            };
+                            let cy = orig.center().y;
+                            let max_h =
+                                (2.0 * (cy - img_rect.min.y).min(img_rect.max.y - cy)).max(2.0);
+                            let nw = r.width().min(max_w).min(max_h * target_ratio).max(2.0);
+                            let nh = (nw / target_ratio).max(2.0);
+                            if edges[0] {
+                                r.min.x = orig.max.x - nw;
+                            } else {
+                                r.max.x = orig.min.x + nw;
+                            }
+                            r.min.y = cy - nh * 0.5;
+                            r.max.y = cy + nh * 0.5;
+                        } else if vert && !horiz {
+                            // Dragging top/bottom edge: keep opposite Y fixed, adjust X symmetrically,
+                            // and clamp both dimensions inside `img_rect` preserving `target_ratio`.
+                            let max_h = if edges[1] {
+                                (orig.max.y - img_rect.min.y).max(2.0)
+                            } else {
+                                (img_rect.max.y - orig.min.y).max(2.0)
+                            };
+                            let cx = orig.center().x;
+                            let max_w =
+                                (2.0 * (cx - img_rect.min.x).min(img_rect.max.x - cx)).max(2.0);
+                            let nh = r.height().min(max_h).min(max_w / target_ratio).max(2.0);
+                            let nw = (nh * target_ratio).max(2.0);
+                            if edges[1] {
+                                r.min.y = orig.max.y - nh;
+                            } else {
+                                r.max.y = orig.min.y + nh;
+                            }
+                            r.min.x = cx - nw * 0.5;
+                            r.max.x = cx + nw * 0.5;
+                        } else {
+                            // Corner drag: keep opposite corner fixed and clamp inside `img_rect`
+                            // while strictly preserving `target_ratio`.
+                            let max_w = if edges[0] {
+                                (orig.max.x - img_rect.min.x).max(2.0)
+                            } else {
+                                (img_rect.max.x - orig.min.x).max(2.0)
+                            };
+                            let max_h = if edges[1] {
+                                (orig.max.y - img_rect.min.y).max(2.0)
+                            } else {
+                                (img_rect.max.y - orig.min.y).max(2.0)
+                            };
+                            let nw = r.width().min(max_w).min(max_h * target_ratio).max(2.0);
+                            let nh = (nw / target_ratio).max(2.0);
+                            if edges[0] {
+                                r.min.x = orig.max.x - nw;
+                            } else {
+                                r.max.x = orig.min.x + nw;
+                            }
+                            if edges[1] {
+                                r.min.y = orig.max.y - nh;
+                            } else {
+                                r.max.y = orig.min.y + nh;
+                            }
+                        }
                     }
                     // the opposite edge stays put on screen: move the centre accordingly
                     let centre = s.to_screen(r.center());
@@ -960,6 +1084,7 @@ impl App {
                         a += 360.0;
                     }
                     self.frames[self.active].angle = a;
+                    self.dirty = true;
                     None
                 }
                 Drag::Zoom { .. } | Drag::None => None,
@@ -968,6 +1093,7 @@ impl App {
                 let a = to_norm(r.min);
                 let b = to_norm(r.max);
                 self.frames[self.active].rect = self.display_to_source([a.x, a.y, b.x, b.y]);
+                self.dirty = true;
             }
         }
         if resp.drag_stopped() {
@@ -994,14 +1120,17 @@ impl App {
                 self.draw_frame_mode = false;
             }
             if !matches!(self.drag, Drag::None) {
+                self.drag = Drag::None;
                 self.refresh_negative_levels();
+                self.dirty = true;
                 // Do not yank the zoomed view away when editing a frame; mark it dirty so
                 // the next Zoom click re-fits and re-prescans (UI spec §2.2).
                 if self.zoom_rect.is_some() {
                     self.zoom_dirty = true;
                 }
+            } else {
+                self.drag = Drag::None;
             }
-            self.drag = Drag::None;
         }
         if resp.clicked() {
             self.frame_ctx_menu = None;

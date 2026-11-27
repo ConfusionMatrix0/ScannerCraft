@@ -4,7 +4,20 @@ For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest milestone: Modular file input & camera RAW support (`file-expansion`, fast-forwarded to `main`)
+## Latest milestone: UI polish, aspect-ratio locks, and GPU pipette/brush fixes (`ui-polish`, fast-forwarded to `main`)
+
+- **Done (user-tested on 45 MP `.nef` and 2400 ppi `.tif` files):**
+  - Disabled **IR Dust** on the tool strip/menu when an opened file has no embedded or sibling IR channel, and added **Image ▸ Load IR Channel…** (plus a **Load IR…** button in the IR Dust panel) to attach a separate IR TIFF from any folder or filename.
+  - Added active tool focus highlight (blue accent border/title) and **`Ctrl+T`** shortcut to toggle the focused tool's enable pill switch.
+  - Disabled `48 Bit RAW` and `48 Bit RAW + IR` depth options when a file is already loaded (auto-switching to `48 Bit` on open).
+  - Opening a file via **Image ▸ Open** now initializes the active frame to the full image (`[0, 0, 1, 1]`), resets **Slide Film** to `None`, resets **Picture Settings** to `0`, and disables **Input Histogram**.
+  - Fixed frame edge/corner dragging (`Drag::Move` clamps delta so the frame never shrinks) and ensured `Drag::Move` / `Drag::Resize` / `Drag::Rotate` always mark `dirty = true` on Positive images.
+  - Preserved cached Exposure Merge (`ME`) passes when toggling the tool off/on or clicking **Scan ME Preview** on an unchanged frame.
+  - Added per-frame **Aspect** ratio locks in **Scan Dimensions** (`Free`, `As Shot`, `Original`, `Custom` with typed `W : H` boxes, `1:1`, `2:1`, `3:2`, `4:3`, `5:4`, `7:5`, `11:8.5`, `16:9`, `16:10`), enforced strictly even when resizing into edges/corners.
+  - Added proportional mouse-wheel brush resizing on the preview canvas (`1.15^(scroll_y / 50.0)`) for Dust Brushes and Spot Retouch, deferred heavy Software/IR Dust passes during active frame drags and brush strokes (60+ fps painting/dragging, full repair on mouse release).
+  - Fixed **Show Black/White Point** on the GPU fast path (`extreme_in_rgba8` readback), **Show Film Base** coordinate normalization (`src.ui_proxy`), and **Set Black/White Point** click responsiveness + auto-revealing Input Histogram.
+
+## Previous milestone: Modular file input & camera RAW support (`file-expansion`, fast-forwarded to `main`)
 
 - **Done (user-tested on 45 MP Nikon `.nef` files):**
   - Added spec `research/file-input.md` (and updated `research/README.md`).
@@ -87,7 +100,9 @@ Delete or update it when the work below is done.
   5. ~~Lamp warm-up status~~: checked 2026-11-26 on an idle scanner; the lamp never reports
      busy (LED source), calibration took 5.4 s (protocol spec §5).
   6. **Touchscreen Mode:** the dialogs not opened in the review (Info, Metadata, Custom
-     Negative Profile, Find Frames, Batch Export) and a real touchscreen.
+     Negative Profile, Find Frames, Batch Export), a real touchscreen, and verifying whether
+     the Loupe stays at the last touched position as the active tool is toggled on/off (`Ctrl+T`)
+     and the tool scrollbar is moved.
   7. **Software Dust for B&W:** redesigned on branch `soft-dust-v2` (soft-dust spec §4f:
      per-scale robust top-hat, fixed segmentation, monotonic `Detection`/`Defect size`,
      `Focus here` cyan brush, amber `Extension` halo in Mark mode, deferred Mark overlays

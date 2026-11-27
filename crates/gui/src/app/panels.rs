@@ -295,12 +295,24 @@ impl App {
         }
         let mut ev = HeaderEvents::default();
         let mut en = enabled;
-        let frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(4));
+        let is_focused = tool && self.active_tool.is_some_and(|at| at.title() == title);
+        let mut frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(4));
+        if is_focused {
+            frame = frame.stroke(Stroke::new(1.5, Color32::from_rgb(75, 155, 245)));
+        }
         let panel_resp = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             state
                 .show_header(ui, |ui| {
-                    ui.strong(title);
+                    if is_focused {
+                        ui.label(
+                            egui::RichText::new(title)
+                                .strong()
+                                .color(Color32::from_rgb(130, 195, 255)),
+                        );
+                    } else {
+                        ui.strong(title);
+                    }
                     if tool || has_reset {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if tool {
@@ -887,6 +899,80 @@ impl App {
                     } else if !is_square && in_h_in > in_w_in {
                         flip_orient = true;
                     }
+                }
+            });
+            ui.end_row();
+            // Per-frame aspect-ratio lock
+            ui.label("Aspect");
+            ui.horizontal(|ui| {
+                use crate::state::AspectLock;
+                let (in_w_in, in_h_in) = self.active_frame_inches();
+                let cur_aspect = (in_w_in / in_h_in.max(1e-6)).max(1e-3);
+                let bed = self.source_inches();
+                let swaps = self.orientation.swaps();
+                let (disp_bed_w, disp_bed_h) = if swaps { (bed.1, bed.0) } else { bed };
+                let src_aspect = (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3);
+                let cur_lock = self.settings().aspect_lock;
+                let mut picked: Option<AspectLock> = None;
+                let choices: [AspectLock; 13] = [
+                    AspectLock::Free,
+                    AspectLock::AsShot,
+                    AspectLock::Original(cur_aspect),
+                    AspectLock::Custom(
+                        match cur_lock {
+                            AspectLock::Custom(w, _) => w,
+                            _ => 3.0,
+                        },
+                        match cur_lock {
+                            AspectLock::Custom(_, h) => h,
+                            _ => 2.0,
+                        },
+                    ),
+                    AspectLock::R1x1,
+                    AspectLock::R2x1,
+                    AspectLock::R3x2,
+                    AspectLock::R4x3,
+                    AspectLock::R5x4,
+                    AspectLock::R7x5,
+                    AspectLock::R11x8_5,
+                    AspectLock::R16x9,
+                    AspectLock::R16x10,
+                ];
+                egui::ComboBox::from_id_salt("dim_aspect_lock")
+                    .selected_text(cur_lock.label())
+                    .width(96.0)
+                    .show_ui(ui, |ui| {
+                        for c in choices {
+                            let selected =
+                                std::mem::discriminant(&cur_lock) == std::mem::discriminant(&c);
+                            if ui.selectable_label(selected, c.label()).clicked() {
+                                picked = Some(c);
+                            }
+                        }
+                    });
+                if let AspectLock::Custom(mut cw, mut ch) = cur_lock {
+                    let mut changed = false;
+                    changed |= typed_f32(ui, "aspect_cw", &mut cw, 0.1..=100.0, 1, 34.0);
+                    ui.label(":");
+                    changed |= typed_f32(ui, "aspect_ch", &mut ch, 0.1..=100.0, 1, 34.0);
+                    if changed {
+                        picked = Some(AspectLock::Custom(cw, ch));
+                    }
+                }
+                if let Some(lock) = picked {
+                    self.settings_mut().aspect_lock = lock;
+                    if let Some(target_ratio) = lock.ratio(src_aspect, self.dim_portrait) {
+                        let (nw_in, nh_in) = if in_w_in / in_h_in.max(1e-6) > target_ratio {
+                            (in_h_in * target_ratio, in_h_in)
+                        } else {
+                            (in_w_in, in_w_in / target_ratio)
+                        };
+                        let r = self.frames[self.active].rect;
+                        self.frames[self.active].rect =
+                            set_frame_display_inches(r, nw_in, nh_in, bed, swaps);
+                        self.refresh_negative_levels();
+                    }
+                    self.dirty = true;
                 }
             });
             ui.end_row();
@@ -1646,17 +1732,27 @@ impl App {
                     return;
                 }
                 let has_ir = self.has_live_ir();
-                let can_scan_ir =
-                    self.source.is_some() && self.holder != Holder::Reflective && !self.busy;
+                let from_scanner = self.source.as_ref().is_some_and(|s| s.from_scanner);
+                let can_scan_ir = from_scanner && self.holder != Holder::Reflective && !self.busy;
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(can_scan_ir, egui::Button::new("Scan IR Preview"))
+                    if from_scanner {
+                        if ui
+                            .add_enabled(can_scan_ir, egui::Button::new("Scan IR Preview"))
+                            .on_hover_text(
+                                "Scan the active frame with infrared so IR Dust Removal and masks preview live",
+                            )
+                            .clicked()
+                        {
+                            self.scan_active_frame_ir_preview();
+                        }
+                    } else if ui
+                        .add_enabled(!self.busy, egui::Button::new("Load IR…"))
                         .on_hover_text(
-                            "Scan the active frame with infrared so IR Dust Removal and masks preview live",
+                            "Load a separate 16-bit infrared TIFF file matching this image",
                         )
                         .clicked()
                     {
-                        self.scan_active_frame_ir_preview();
+                        self.do_action(super::Action::LoadIr, ui.ctx());
                     }
                     if has_ir {
                         ui.colored_label(Color32::from_rgb(100, 215, 130), "IR ready");
