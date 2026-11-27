@@ -706,7 +706,7 @@ impl App {
         }
         if let Some(path) = std::env::args_os()
             .skip(1)
-            .find(|a| a != "--debug" && a != "-d")
+            .find(|a| !a.to_str().is_some_and(|s| s.starts_with('-')))
         {
             app.start_task(Task::Load(path.into()), "Loading");
         } else {

@@ -58,8 +58,27 @@ flatpak install --user ScannerCraft.flatpak
 flatpak run io.github.confusionmatrix0.ScannerCraft
 ```
 
-## macOS
+## macOS (Apple Silicon `.dmg`)
 
-Build natively with `cargo build --release --workspace`. If packaged into a `.app` bundle,
-place `profiles.filmdb` in `ScannerCraft.app/Contents/Resources/profiles.filmdb` — the app
-automatically searches `../Resources/profiles.filmdb` relative to the executable.
+### 1. Building via GitHub Actions (without a local Mac)
+
+The workflow `.github/workflows/macos-release.yml` is manual-only (**Actions ▸ macOS Release Build ▸ Run workflow**). It runs on `macos-latest`, runs `cargo test --workspace` (optional toggle), builds `ScannerCraft` for `aarch64-apple-darwin`, bundles `ScannerCraft.app` (with `Info.plist`, `profiles.filmdb`, `THIRD-PARTY-NOTICES.md`, and `ScannerCraft.icns`), ad-hoc signs it, and uploads `ScannerCraft-<version>-macos-arm64.dmg` as a workflow artifact.
+
+### 2. Building locally on macOS
+
+```bash
+cargo build --release --target aarch64-apple-darwin -p gui
+bash packaging/macos/package-dmg.sh target/aarch64-apple-darwin/release/ScannerCraft
+```
+
+The script writes `target/macos/ScannerCraft-<version>-macos-arm64.dmg`. `ScannerCraft` automatically searches `../Resources/profiles.filmdb` relative to the executable inside `ScannerCraft.app/Contents/MacOS/ScannerCraft`.
+
+### 3. First-run Gatekeeper note
+
+Test builds are ad-hoc signed (not Apple-notarized), so macOS quarantine will block a downloaded `.app` until cleared once:
+
+```bash
+xattr -cr /Applications/ScannerCraft.app
+```
+
+(Alternatively: open the app once, dismiss the warning, then click **Open Anyway** in **System Settings ▸ Privacy & Security**.)

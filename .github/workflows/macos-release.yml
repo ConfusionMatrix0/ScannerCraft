@@ -1,0 +1,47 @@
+name: macOS Release Build
+
+# Manual-only workflow (Actions ▸ macOS Release Build ▸ Run workflow).
+# Builds an Apple Silicon (aarch64-apple-darwin) ScannerCraft.app, ad-hoc signs it,
+# packages it into a .dmg disk image, and uploads it as a workflow artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run cargo test --workspace before packaging"
+        type: boolean
+        default: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install librsvg for app icon generation
+        run: brew install librsvg
+
+      - name: Run workspace tests
+        if: ${{ inputs.run_tests }}
+        run: cargo test --workspace
+
+      - name: Build ScannerCraft (Apple Silicon release)
+        run: cargo build --release --target aarch64-apple-darwin -p gui
+
+      - name: Package ScannerCraft.app into .dmg
+        run: bash packaging/macos/package-dmg.sh target/aarch64-apple-darwin/release/ScannerCraft
+
+      - name: Upload macOS .dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScannerCraft-macos-arm64-dmg
+          path: target/macos/ScannerCraft-*-macos-arm64.dmg
+          if-no-files-found: error
