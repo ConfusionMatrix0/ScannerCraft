@@ -49,6 +49,227 @@ pub struct FoundFrame {
     pub h: u32,
 }
 
+/// GT-X980 film holder identified from its top-centre optical ID holes
+/// (`research/frame-finding.md` §3d [HW 2026-11-27]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HolderKind {
+    Strip35mm,
+    Slide35mm,
+    MediumFormat120,
+    Sheet4x5,
+}
+
+impl HolderKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Strip35mm => "35 mm strip",
+            Self::Slide35mm => "35 mm mounted slide",
+            Self::MediumFormat120 => "Medium format (120)",
+            Self::Sheet4x5 => "4×5 sheet film",
+        }
+    }
+
+    /// Nominal left anchor hole position `(x, y)` in mm from the Film Area 1 origin.
+    pub fn nominal_anchor_mm(self) -> (f32, f32) {
+        match self {
+            Self::Strip35mm => (70.8, 4.9),
+            Self::Slide35mm => (70.3, 4.1),
+            Self::MediumFormat120 => (70.1, 4.4),
+            Self::Sheet4x5 => (70.8, 4.4),
+        }
+    }
+
+    /// Nominal slot rectangles `(x, y, w, h)` in mm from the Film Area 1 origin
+    /// (`research/frame-finding.md` §3d [HW 2026-11-27]).
+    pub fn nominal_slots_mm(self) -> &'static [(f32, f32, f32, f32)] {
+        match self {
+            Self::Strip35mm => &[
+                (2.4, 17.6, 24.8, 226.2),
+                (62.2, 17.6, 25.1, 226.2),
+                (122.1, 17.6, 24.8, 226.2),
+            ],
+            Self::Slide35mm => &[
+                (2.9, 32.9, 36.4, 36.0),
+                (2.9, 91.0, 36.4, 36.0),
+                (3.0, 151.0, 36.2, 36.0),
+                (3.0, 208.9, 36.4, 36.0),
+                (56.2, 32.7, 36.5, 36.0),
+                (56.4, 90.6, 36.4, 36.2),
+                (56.4, 150.8, 36.4, 36.0),
+                (56.5, 208.8, 36.2, 36.0),
+                (109.7, 32.5, 36.4, 35.9),
+                (109.9, 90.5, 36.2, 36.0),
+                (109.9, 150.7, 36.2, 35.9),
+                (109.9, 208.6, 36.4, 36.0),
+            ],
+            Self::MediumFormat120 => &[(45.6, 33.3, 57.3, 199.4)],
+            Self::Sheet4x5 => &[(27.9, 48.6, 94.0, 118.4)],
+        }
+    }
+}
+
+/// Detected GT-X980 film holder with fiducial-corrected slot rectangles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetectedHolder {
+    pub kind: HolderKind,
+    /// Measured position `(x, y)` of the left anchor hole in mm.
+    pub anchor_mm: (f32, f32),
+    /// Measured `(dx, dy)` shift in mm relative to the holder's nominal anchor (cancels
+    /// peg-hole mechanical play).
+    pub offset_mm: (f32, f32),
+    /// Nominal slot rectangles shifted by `offset_mm`, as `(x, y, w, h)` in mm.
+    pub slots_mm: Vec<(f32, f32, f32, f32)>,
+}
+
+/// Identify the GT-X980 film holder from its top-centre optical ID holes (`x = 65..84 mm`,
+/// `y = 1..10 mm`, `research/frame-finding.md` §3d [HW 2026-11-27]).
+///
+/// Returns `None` when the image is not a full-width holder prescan or does not match one
+/// of the four known GT-X980 holder patterns.
+pub fn identify_holder(img: &Image16, dpi: u32) -> Option<DetectedHolder> {
+    let dpi_f = dpi.max(1) as f32;
+    let mm_to_px = |mm: f32| (mm / 25.4 * dpi_f).round().max(0.0) as usize;
+    let px_to_mm = |px: f32| px / dpi_f * 25.4;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if px_to_mm(w as f32) < 130.0 || px_to_mm(h as f32) < 20.0 {
+        return None;
+    }
+
+    let x0 = mm_to_px(65.0).min(w);
+    let x1 = mm_to_px(84.0).min(w);
+    let y0 = mm_to_px(1.0).min(h);
+    let y1 = mm_to_px(10.0).min(h);
+    if x1 <= x0 + 4 || y1 <= y0 + 4 {
+        return None;
+    }
+
+    let ch = img.channels() as usize;
+    let lum_at = |x: usize, y: usize| -> f32 {
+        let row = img.row(y as u32);
+        let o = x * ch;
+        if ch >= 3 {
+            (f32::from(row[o]) + f32::from(row[o + 1]) + f32::from(row[o + 2])) / 3.0
+        } else {
+            f32::from(row[o])
+        }
+    };
+
+    // Estimate open-light level from the top 15 mm band (always contains the bright ID holes)
+    // so dense full-bed film cannot bias the threshold.
+    let top_h = mm_to_px(15.0).min(h);
+    let mut max_top = 0.0f32;
+    for y in 0..top_h {
+        for x in (0..w).step_by(2) {
+            let l = lum_at(x, y);
+            if l > max_top {
+                max_top = l;
+            }
+        }
+    }
+    if max_top < 8000.0 {
+        return None;
+    }
+    let thr = 0.35 * max_top;
+
+    let sw = x1 - x0;
+    let sh = y1 - y0;
+    let mut lit = vec![false; sw * sh];
+    for sy in 0..sh {
+        for sx in 0..sw {
+            lit[sy * sw + sx] = lum_at(x0 + sx, y0 + sy) > thr;
+        }
+    }
+
+    // Extract hole-sized 4-connected components.
+    let mut vis = vec![false; sw * sh];
+    let mut holes: Vec<(f32, f32)> = Vec::new();
+    let mut stack = Vec::new();
+    for sy in 0..sh {
+        for sx in 0..sw {
+            let idx = sy * sw + sx;
+            if !lit[idx] || vis[idx] {
+                continue;
+            }
+            vis[idx] = true;
+            stack.push((sx, sy));
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = (sx, sx, sy, sy);
+            let (mut sum_x, mut sum_y, mut cnt) = (0.0f32, 0.0f32, 0usize);
+            while let Some((cx, cy)) = stack.pop() {
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+                sum_x += cx as f32;
+                sum_y += cy as f32;
+                cnt += 1;
+                for (nx, ny) in [
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
+                ] {
+                    if nx < sw && ny < sh {
+                        let ni = ny * sw + nx;
+                        if lit[ni] && !vis[ni] {
+                            vis[ni] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            let w_mm = px_to_mm((max_x - min_x + 1) as f32);
+            let h_mm = px_to_mm((max_y - min_y + 1) as f32);
+            let area_mm2 = (cnt as f32) * px_to_mm(1.0) * px_to_mm(1.0);
+            if (0.4..=2.8).contains(&w_mm) && (0.4..=2.8).contains(&h_mm) && area_mm2 >= 0.3 {
+                let cx_mm = px_to_mm(x0 as f32 + sum_x / cnt as f32);
+                let cy_mm = px_to_mm(y0 as f32 + sum_y / cnt as f32);
+                holes.push((cx_mm, cy_mm));
+            }
+        }
+    }
+
+    // Locate the shared two-hole anchor pair: left hole near (70.5, 4.4) mm, right hole +4.0 mm.
+    let anchor = holes.iter().copied().find(|&(ax, ay)| {
+        (68.0..=73.0).contains(&ax)
+            && (2.5..=6.5).contains(&ay)
+            && holes
+                .iter()
+                .any(|&(bx, by)| ((bx - ax) - 4.0).abs() <= 0.8 && (by - ay).abs() <= 0.8)
+    })?;
+
+    let has_at = |dx: f32, dy: f32| -> bool {
+        holes.iter().any(|&(hx, hy)| {
+            let ex = hx - (anchor.0 + dx);
+            let ey = hy - (anchor.1 + dy);
+            (ex * ex + ey * ey).sqrt() <= 0.85
+        })
+    };
+    let bit_mf = has_at(2.0, 2.0);
+    let bit_sl = has_at(6.0, 2.0);
+    let bit_st = has_at(8.0, 0.0);
+
+    let kind = match (bit_mf, bit_sl, bit_st) {
+        (false, false, true) => HolderKind::Strip35mm,
+        (false, true, false) => HolderKind::Slide35mm,
+        (true, false, false) => HolderKind::MediumFormat120,
+        (false, true, true) => HolderKind::Sheet4x5,
+        _ => return None,
+    };
+    let (nx, ny) = kind.nominal_anchor_mm();
+    let offset_mm = (anchor.0 - nx, anchor.1 - ny);
+    let slots_mm = kind
+        .nominal_slots_mm()
+        .iter()
+        .map(|&(sx, sy, sw_m, sh_m)| (sx + offset_mm.0, sy + offset_mm.1, sw_m, sh_m))
+        .collect();
+    Some(DetectedHolder {
+        kind,
+        anchor_mm: anchor,
+        offset_mm,
+        slots_mm,
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct FindOptions {
     /// Resolution of the prescan.
@@ -2277,6 +2498,49 @@ mod tests {
                 let len = fr.h as f32 / 300.0 * 25.4;
                 assert!((len - 41.5).abs() < 2.5, "nominal={nominal:?}: {fr:?}");
             }
+        }
+    }
+
+    #[test]
+    fn identifies_all_four_gtx980_holders_from_optical_id_holes() {
+        let dpi = 160u32;
+        let mm_to_px = |mm: f32| (mm / 25.4 * dpi as f32).round() as i32;
+        let (w, h) = (mm_to_px(149.86) as u32, mm_to_px(246.38) as u32);
+        let cases: &[(HolderKind, &[(f32, f32)])] = &[
+            (HolderKind::Strip35mm, &[(8.0, 0.0)]),
+            (HolderKind::Slide35mm, &[(6.0, 2.0)]),
+            (HolderKind::MediumFormat120, &[(2.0, 2.0)]),
+            (HolderKind::Sheet4x5, &[(6.0, 2.0), (8.0, 0.0)]),
+        ];
+        for &(kind, id_dots) in cases {
+            let mut im = Image16::from_vec(w, h, 3, vec![0; (w * h * 3) as usize]).unwrap();
+            let (ax, ay) = kind.nominal_anchor_mm();
+            // Simulate +0.25 mm X, -0.40 mm Y peg-hole play
+            let (dx, dy) = (0.25f32, -0.40f32);
+            let mut dots = vec![(ax + dx, ay + dy), (ax + dx + 4.0, ay + dy)];
+            for &(ix, iy) in id_dots {
+                dots.push((ax + dx + ix, ay + dy + iy));
+            }
+            let r_px = (0.55 / 25.4 * dpi as f32).round() as i32;
+            for (cx_mm, cy_mm) in dots {
+                let cx = mm_to_px(cx_mm);
+                let cy = mm_to_px(cy_mm);
+                for oy in -r_px..=r_px {
+                    for ox in -r_px..=r_px {
+                        if ox * ox + oy * oy <= r_px * r_px {
+                            let px = (cx + ox) as u32;
+                            let py = (cy + oy) as u32;
+                            let o = (px * 3) as usize;
+                            im.row_mut(py)[o..o + 3].fill(60_000);
+                        }
+                    }
+                }
+            }
+            let det = identify_holder(&im, dpi).expect("holder detected");
+            assert_eq!(det.kind, kind);
+            assert!((det.offset_mm.0 - dx).abs() < 0.25, "{det:?}");
+            assert!((det.offset_mm.1 - dy).abs() < 0.25, "{det:?}");
+            assert_eq!(det.slots_mm.len(), kind.nominal_slots_mm().len());
         }
     }
 }

@@ -250,7 +250,19 @@ fn advice(r: &focus::SpotResult, n: usize) -> String {
 impl App {
     pub(super) fn open_focus_tune(&mut self) {
         if self.focus_tune.is_none() {
-            self.focus_tune = Some(FocusTune::default());
+            let mut ft = FocusTune::default();
+            if let Some(src) = &self.source
+                && src.from_scanner
+                && let Some(det) = imgproc::frames::identify_holder(&src.full, src.dpi)
+            {
+                ft.holder_kind = match det.kind {
+                    imgproc::frames::HolderKind::Strip35mm => 0,
+                    imgproc::frames::HolderKind::Slide35mm => 1,
+                    imgproc::frames::HolderKind::MediumFormat120 => 2,
+                    imgproc::frames::HolderKind::Sheet4x5 => 3,
+                };
+            }
+            self.focus_tune = Some(ft);
         }
     }
 

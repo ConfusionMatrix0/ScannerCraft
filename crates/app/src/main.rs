@@ -539,6 +539,18 @@ fn frames(a: FramesArgs) -> Result<()> {
         .with_context(|| format!("reading {}", a.input.display()))?;
     let img = loaded.image;
     let dpi = a.dpi.or(loaded.dpi).unwrap_or(300);
+    if let Some(h) = imgproc::frames::identify_holder(&img, dpi) {
+        println!(
+            "holder: {}  (anchor {:.1},{:.1} mm, offset {:+.2},{:+.2} mm, {} slot{})",
+            h.kind.label(),
+            h.anchor_mm.0,
+            h.anchor_mm.1,
+            h.offset_mm.0,
+            h.offset_mm.1,
+            h.slots_mm.len(),
+            if h.slots_mm.len() == 1 { "" } else { "s" }
+        );
+    }
     let o = FindOptions {
         dpi,
         polarity: if a.positive {

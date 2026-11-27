@@ -368,6 +368,19 @@ the empty 35 mm strip holder into all four corners (`testdata/hw-2026-11-27/hold
 - **Template tolerance:** use **±1.0 mm** (`±0.04 in`) around nominal slot rectangles (or
   snap to the prescan's actual lit edges).
 
+**Optical holder-ID holes [HW 2026-11-27]:** every GT-X980 holder has a cluster of
+`1.1 mm` round through-holes at top centre (`x ≈ 70–79 mm, y ≈ 4.1–6.4 mm`, `2.0 mm` grid),
+above all film slots (`testdata/hw-2026-11-27/holder_id_holes.png`). Every holder shares two
+top-row anchor holes at `Δ = (0, 0)` and `(+4.0, 0) mm` (which also serve as a fiducial to
+measure and cancel the peg-hole play), plus holder-specific ID holes:
+
+| Holder | Anchor holes `(x, y)` mm | ID holes relative to left anchor `(Δx, Δy)` mm |
+|---|---|---|
+| **35 mm strip** | `(70.8, 4.9)`, `(74.8, 4.9)` | `(+8.0, 0.0)` |
+| **35 mm mounted slide** | `(70.3, 4.1)`, `(74.3, 4.1)` | `(+6.0, +2.0)` |
+| **Medium format (120)** | `(70.1, 4.4)`, `(74.1, 4.3)` | `(+2.0, +2.0)` |
+| **4×5 sheet film** | `(70.8, 4.4)`, `(74.7, 4.4)` | `(+6.0, +2.0)`, `(+8.0, 0.0)` |
+
 ## 4. Open questions
 
 - **Q1.** The pitch fitting and split/merge rules (the helpers called after the gap

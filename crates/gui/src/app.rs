@@ -3511,32 +3511,47 @@ impl App {
             .map(|f| (f, Polarity::Positive))
             .collect()
         };
+        let detected_holder = if self.holder == Holder::Film {
+            imgproc::frames::identify_holder(p, dpi)
+        } else {
+            None
+        };
         let typed = match kind {
             // each strip is searched as negative or slide film by its own look (frames
             // spec §3a step 3a), so a holder with both kinds gets the right search per strip
             FindKind::Strip(nominal_mm, across_mm) => {
-                let strips = find_frames_typed(
-                    p,
-                    &FindOptions {
-                        dpi,
-                        polarity,
-                        nominal_mm,
-                        across_mm,
-                        aspect_tolerance: self.find_prefs.aspect_tolerance * 0.01,
-                    },
-                );
-                // "All frames" on a slide holder: the mounted-slide finder (frames §3c)
-                if nominal_mm.is_none() {
-                    let slides = slides_found(p);
-                    let s: Vec<_> = slides.iter().map(|(f, _)| *f).collect();
-                    let t: Vec<_> = strips.iter().map(|(f, _)| *f).collect();
-                    if imgproc::frames::prefer_slides(&s, &t, dpi) {
-                        slides
+                // If the optical holder-ID holes identify the 35 mm mounted slide holder,
+                // go straight to the mounted-slide finder (works even with 1–2 slides).
+                if nominal_mm.is_none()
+                    && detected_holder
+                        .as_ref()
+                        .is_some_and(|h| h.kind == imgproc::frames::HolderKind::Slide35mm)
+                {
+                    slides_found(p)
+                } else {
+                    let strips = find_frames_typed(
+                        p,
+                        &FindOptions {
+                            dpi,
+                            polarity,
+                            nominal_mm,
+                            across_mm,
+                            aspect_tolerance: self.find_prefs.aspect_tolerance * 0.01,
+                        },
+                    );
+                    // "All frames" on a slide holder: the mounted-slide finder (frames §3c)
+                    if nominal_mm.is_none() {
+                        let slides = slides_found(p);
+                        let s: Vec<_> = slides.iter().map(|(f, _)| *f).collect();
+                        let t: Vec<_> = strips.iter().map(|(f, _)| *f).collect();
+                        if imgproc::frames::prefer_slides(&s, &t, dpi) {
+                            slides
+                        } else {
+                            strips
+                        }
                     } else {
                         strips
                     }
-                } else {
-                    strips
                 }
             }
             FindKind::Slides => slides_found(p),
