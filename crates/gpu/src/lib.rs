@@ -12,6 +12,7 @@ use bytemuck::{Pod, Zeroable};
 use imgproc::Image16;
 use imgproc::geometry::Rotation;
 use pipeline::chain::{Chain, ToneInput};
+use rayon::prelude::*;
 
 mod softdust;
 
@@ -632,24 +633,23 @@ impl GpuPreview {
         let mut rgba = vec![0u16; (w * h * 4) as usize];
         let src = raw.data();
         if ch == 3 {
-            for (dst, px) in rgba
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(src.as_chunks::<3>().0)
-            {
-                dst[0] = px[0];
-                dst[1] = px[1];
-                dst[2] = px[2];
-                dst[3] = u16::MAX;
-            }
+            rgba.par_chunks_exact_mut(4)
+                .zip(src.par_chunks_exact(3))
+                .for_each(|(dst, px)| {
+                    dst[0] = px[0];
+                    dst[1] = px[1];
+                    dst[2] = px[2];
+                    dst[3] = u16::MAX;
+                });
         } else {
-            for (dst, &v) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(src.iter()) {
-                dst[0] = v;
-                dst[1] = v;
-                dst[2] = v;
-                dst[3] = u16::MAX;
-            }
+            rgba.par_chunks_exact_mut(4)
+                .zip(src.par_iter())
+                .for_each(|(dst, &v)| {
+                    dst[0] = v;
+                    dst[1] = v;
+                    dst[2] = v;
+                    dst[3] = u16::MAX;
+                });
         }
         let tex = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("raw_tex"),

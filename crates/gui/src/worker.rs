@@ -1075,92 +1075,64 @@ fn sibling(path: &std::path::Path, suffix: &str) -> PathBuf {
     path.with_file_name(format!("{stem}{suffix}{ext}"))
 }
 
-/// Read the DPI stored in a TIFF (XResolution, inches), if any.
-fn tiff_dpi(path: &std::path::Path) -> Option<u32> {
-    use tiff_dpi::read;
-    read(path)
-}
-
-mod tiff_dpi {
-    pub fn read(path: &std::path::Path) -> Option<u32> {
-        // XResolution is a RATIONAL; parse the first IFD by hand (little or big endian).
-        let d = std::fs::read(path).ok()?;
-        let le = d.get(..2)? == b"II";
-        let u16_at = |o: usize| -> Option<u16> {
-            let b = d.get(o..o + 2)?;
-            Some(if le {
-                u16::from_le_bytes([b[0], b[1]])
-            } else {
-                u16::from_be_bytes([b[0], b[1]])
-            })
-        };
-        let u32_at = |o: usize| -> Option<u32> {
-            let b: [u8; 4] = d.get(o..o + 4)?.try_into().ok()?;
-            Some(if le {
-                u32::from_le_bytes(b)
-            } else {
-                u32::from_be_bytes(b)
-            })
-        };
-        let ifd = u32_at(4)? as usize;
-        let n = u16_at(ifd)? as usize;
-        for i in 0..n {
-            let e = ifd + 2 + 12 * i;
-            if u16_at(e)? == 282 {
-                let off = u32_at(e + 8)? as usize;
-                let (num, den) = (u32_at(off)?, u32_at(off + 4)?.max(1));
-                return Some(((f64::from(num) / f64::from(den)).round() as u32).max(1));
-            }
-        }
-        None
-    }
-}
-
 /// Load a raw color or greyscale scan with its infrared (inside the file or "<name>-ir")
 /// and long exposure ("<name>-long"), if present. 1-channel greyscale scans are expanded
 /// to 3-channel RGB so the preview and filter pipeline can open B&W RAW TIFFs directly.
 fn load(path: &std::path::Path) -> Result<Source> {
-    let (full, mut ir) =
-        fileout::load_with_infrared(path).with_context(|| format!("reading {}", path.display()))?;
+    // Discover sibling _ir / -long files up front so they decode in parallel with `path`.
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ir_sibling = [
+        path.with_file_name(format!("{stem}_ir.tif")),
+        path.with_file_name(format!("{stem}_ir.tiff")),
+        sibling(path, "_ir"),
+        sibling(path, "-ir"),
+    ]
+    .into_iter()
+    .find(|p| p.exists());
+    let long_sibling = Some(sibling(path, "-long")).filter(|p| p.exists());
+
+    let (main_res, (sib_ir, long)) = rayon::join(
+        || fileout::load_with_infrared_and_dpi(path),
+        || {
+            rayon::join(
+                || {
+                    ir_sibling
+                        .as_deref()
+                        .and_then(|p| fileout::load_tiff16(p).ok())
+                },
+                || {
+                    long_sibling
+                        .as_deref()
+                        .and_then(|p| fileout::load_tiff16(p).ok())
+                },
+            )
+        },
+    );
+
+    let (full, embedded_ir, dpi) =
+        main_res.with_context(|| format!("reading {}", path.display()))?;
     let full = match full.channels() {
         3 => full,
         1 => {
-            let mut rgb = Vec::with_capacity(full.data().len() * 3);
-            for &v in full.data() {
-                rgb.extend_from_slice(&[v, v, v]);
-            }
+            let src = full.data();
+            let mut rgb = vec![0u16; src.len() * 3];
+            rgb.par_chunks_exact_mut(3)
+                .zip(src.par_iter())
+                .for_each(|(dst, &v)| {
+                    dst[0] = v;
+                    dst[1] = v;
+                    dst[2] = v;
+                });
             Image16::from_vec(full.width(), full.height(), 3, rgb)
                 .ok_or_else(|| anyhow::anyhow!("expanding greyscale {}", path.display()))?
         }
         _ => anyhow::bail!("{} is not an RGB or greyscale scan", path.display()),
     };
-    if ir.is_none() {
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let candidates = [
-            path.with_file_name(format!("{stem}_ir.tif")),
-            path.with_file_name(format!("{stem}_ir.tiff")),
-            sibling(path, "_ir"),
-            sibling(path, "-ir"),
-        ];
-        for p in candidates {
-            if p.exists() {
-                ir = fileout::load_tiff16(&p).ok();
-                if ir.is_some() {
-                    break;
-                }
-            }
-        }
-    }
-    let long_p = sibling(path, "-long");
-    let long = if long_p.exists() {
-        fileout::load_tiff16(&long_p).ok()
-    } else {
-        None
-    };
+    let ir = embedded_ir.or(sib_ir);
     let same = |i: &Image16| (i.width(), i.height()) == (full.width(), full.height());
     let ir = ir.filter(same);
     let long = long.filter(same);
-    let dpi = tiff_dpi(path).unwrap_or(2400);
+    let dpi = dpi.unwrap_or(2400);
     Ok(Source::new(
         full,
         ir,
@@ -2278,7 +2250,7 @@ mod tests {
         let path = std::path::Path::new(&path);
         let t0 = Instant::now();
         let raw = fileout::load_tiff16(path).expect("load bench raw");
-        let dpi = tiff_dpi(path).unwrap_or(2400);
+        let dpi = fileout::tiff_dpi(path).unwrap_or(2400);
         println!(
             "Loaded {} ({}x{}, {} ch, {} ppi) in {:.1?}",
             path.display(),

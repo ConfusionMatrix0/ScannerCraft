@@ -1254,16 +1254,24 @@ impl Source {
         };
         let pw = ((full.width() as f32 * s).round() as u32).max(1);
         let ph = ((full.height() as f32 * s).round() as u32).max(1);
-        let down = |i: &Image16| {
+        let full = Arc::new(full);
+        let ir = ir.map(Arc::new);
+        let long = long.map(Arc::new);
+        let down = |i: &Arc<Image16>| {
             if s < 1.0 {
-                imgproc::geometry::scale(i, pw, ph, imgproc::geometry::Kernel::Triangle)
+                Arc::new(imgproc::geometry::scale(
+                    i,
+                    pw,
+                    ph,
+                    imgproc::geometry::Kernel::Triangle,
+                ))
             } else {
-                i.clone()
+                Arc::clone(i)
             }
         };
-        let preview = Arc::new(down(&full));
-        let preview_ir = ir.as_ref().map(|i| Arc::new(down(i)));
-        let preview_long = long.as_ref().map(|i| Arc::new(down(i)));
+        let preview = down(&full);
+        let preview_ir = ir.as_ref().map(down);
+        let preview_long = long.as_ref().map(down);
         let ui_proxy_scale = (PREVIEW_SIDE as f32 / side as f32).min(1.0);
         let ui_proxy = if (ui_proxy_scale - s).abs() < 1e-6 {
             preview.clone()
@@ -1278,9 +1286,9 @@ impl Source {
             ))
         };
         Self {
-            full: Arc::new(full),
-            ir: ir.map(Arc::new),
-            long: long.map(Arc::new),
+            full,
+            ir,
+            long,
             dpi,
             path,
             from_scanner,

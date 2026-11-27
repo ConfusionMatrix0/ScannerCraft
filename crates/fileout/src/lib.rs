@@ -278,15 +278,15 @@ fn decode_current<R: std::io::Read + Seek>(
 
 /// Read a 16-bit grey or RGB TIFF; 8-bit files are widened by `× 0x101`.
 pub fn load_tiff16(path: &Path) -> Result<Image16, Error> {
-    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(File::open(path)?))?;
+    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::with_capacity(
+        1 << 20,
+        File::open(path)?,
+    ))?;
     decode_current(&mut dec)
 }
 
-/// The horizontal resolution of a TIFF in pixels per inch, if it records one.
-pub fn tiff_dpi(path: &Path) -> Option<u32> {
+fn read_dpi<R: std::io::Read + Seek>(dec: &mut tiff::decoder::Decoder<R>) -> Option<u32> {
     use tiff::decoder::ifd::Value;
-    let file = File::open(path).ok()?;
-    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(file)).ok()?;
     let per_unit = match dec.get_tag(Tag::XResolution).ok()? {
         Value::Rational(n, d) if d > 0 => f64::from(n) / f64::from(d),
         _ => return None,
@@ -301,9 +301,28 @@ pub fn tiff_dpi(path: &Path) -> Option<u32> {
     (dpi >= 1.0).then(|| dpi.round() as u32)
 }
 
+/// The horizontal resolution of a TIFF in pixels per inch, if it records one.
+pub fn tiff_dpi(path: &Path) -> Option<u32> {
+    let file = File::open(path).ok()?;
+    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(file)).ok()?;
+    read_dpi(&mut dec)
+}
+
 /// Read a TIFF and its infrared directory, if it has one (RAW with infrared, output spec §2.6).
 pub fn load_with_infrared(path: &Path) -> Result<(Image16, Option<Image16>), Error> {
-    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(File::open(path)?))?;
+    let (main, ir, _) = load_with_infrared_and_dpi(path)?;
+    Ok((main, ir))
+}
+
+/// Read a TIFF, its embedded infrared directory (if any), and its DPI tag in a single pass.
+pub fn load_with_infrared_and_dpi(
+    path: &Path,
+) -> Result<(Image16, Option<Image16>, Option<u32>), Error> {
+    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::with_capacity(
+        1 << 20,
+        File::open(path)?,
+    ))?;
+    let dpi = read_dpi(&mut dec);
     let main = decode_current(&mut dec)?;
     while dec.more_images() {
         dec.next_image()?;
@@ -313,11 +332,11 @@ pub fn load_with_infrared(path: &Path) -> Result<(Image16, Option<Image16>), Err
         if sub & NEW_SUBFILE_IR != 0 {
             let ir = decode_current(&mut dec)?;
             if ir.channels() == 1 {
-                return Ok((main, Some(ir)));
+                return Ok((main, Some(ir), dpi));
             }
         }
     }
-    Ok((main, None))
+    Ok((main, None, dpi))
 }
 
 #[cfg(test)]
