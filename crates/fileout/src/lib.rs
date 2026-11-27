@@ -276,12 +276,16 @@ fn decode_current<R: std::io::Read + Seek>(
     Image16::from_vec(w, h, channels, data).ok_or(Error::Unsupported("image size"))
 }
 
+fn open_tiff_decoder(
+    path: &Path,
+) -> Result<tiff::decoder::Decoder<std::io::BufReader<File>>, Error> {
+    let reader = std::io::BufReader::with_capacity(1 << 20, File::open(path)?);
+    Ok(tiff::decoder::Decoder::new(reader)?.with_limits(tiff::decoder::Limits::unlimited()))
+}
+
 /// Read a 16-bit grey or RGB TIFF; 8-bit files are widened by `× 0x101`.
 pub fn load_tiff16(path: &Path) -> Result<Image16, Error> {
-    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::with_capacity(
-        1 << 20,
-        File::open(path)?,
-    ))?;
+    let mut dec = open_tiff_decoder(path)?;
     decode_current(&mut dec)
 }
 
@@ -303,8 +307,7 @@ fn read_dpi<R: std::io::Read + Seek>(dec: &mut tiff::decoder::Decoder<R>) -> Opt
 
 /// The horizontal resolution of a TIFF in pixels per inch, if it records one.
 pub fn tiff_dpi(path: &Path) -> Option<u32> {
-    let file = File::open(path).ok()?;
-    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(file)).ok()?;
+    let mut dec = open_tiff_decoder(path).ok()?;
     read_dpi(&mut dec)
 }
 
@@ -318,10 +321,7 @@ pub fn load_with_infrared(path: &Path) -> Result<(Image16, Option<Image16>), Err
 pub fn load_with_infrared_and_dpi(
     path: &Path,
 ) -> Result<(Image16, Option<Image16>, Option<u32>), Error> {
-    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::with_capacity(
-        1 << 20,
-        File::open(path)?,
-    ))?;
+    let mut dec = open_tiff_decoder(path)?;
     let dpi = read_dpi(&mut dec);
     let main = decode_current(&mut dec)?;
     while dec.more_images() {
