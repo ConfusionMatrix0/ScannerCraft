@@ -366,6 +366,33 @@ pub fn remove_with_brush(img: &Image16, set: &Settings, brush: Option<&BrushMask
     remove_with(img, None, false, set, brush)
 }
 
+/// Returns true if the candidate set for `(src, is_raw, negative, polarity, dpi)` is
+/// already cached (so `mask_with` will return in milliseconds without running `analyze`).
+pub fn has_cached_candidates(
+    img: &Image16,
+    raw: Option<&Image16>,
+    negative: bool,
+    set: &Settings,
+) -> bool {
+    let raw = raw.filter(|r| r.width() == img.width() && r.height() == img.height());
+    let src = raw.unwrap_or(img);
+    let key = CacheKey {
+        width: src.width(),
+        height: src.height(),
+        channels: src.channels(),
+        is_raw: raw.is_some(),
+        negative,
+        polarity: set.polarity,
+        dpi: set.dpi,
+        content_hash: fast_image_hash(src),
+    };
+    let cell = CANDIDATE_CACHE.get_or_init(|| Mutex::new(None));
+    cell.lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|(k, _)| *k == key))
+        .unwrap_or(false)
+}
+
 /// Compute the defect mask and pixel count using the cached candidate set, without
 /// cloning or painting `img` (for deferred Mark-mode overlays in `pipeline::chain`).
 pub fn mask_with(
@@ -428,6 +455,8 @@ fn fast_image_hash(img: &Image16) -> u64 {
 
 type CacheEntry = (CacheKey, Arc<Candidates>);
 
+static CANDIDATE_CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
+
 fn analyze_cached(
     src: &Image16,
     is_raw: bool,
@@ -435,7 +464,6 @@ fn analyze_cached(
     polarity: Polarity,
     dpi: u32,
 ) -> Arc<Candidates> {
-    static CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
     let key = CacheKey {
         width: src.width(),
         height: src.height(),
@@ -446,7 +474,7 @@ fn analyze_cached(
         dpi,
         content_hash: fast_image_hash(src),
     };
-    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    let cell = CANDIDATE_CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = cell.lock()
         && let Some((k, c)) = guard.as_ref()
         && *k == key

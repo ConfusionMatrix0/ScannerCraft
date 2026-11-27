@@ -1172,18 +1172,17 @@ impl App {
     }
 
     fn navigator(&mut self, ui: &mut egui::Ui) {
-        let Some(tex) = self.overview_texture.as_ref().or(self.texture.as_ref()) else {
+        let Some((tex_id, s)) = self.overview_tex_id_size() else {
             ui.weak("No preview.");
             return;
         };
-        let s = tex.size_vec2();
         // As wide as the panel allows, up to 320 px tall, so a tall holder prescan still
         // gives frames big enough to click (ui spec §5c)
         let k = (ui.available_width() / s.x).min(320.0 / s.y);
         let size = s * k;
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         ui.painter().image(
-            tex.id(),
+            tex_id,
             rect,
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,

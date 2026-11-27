@@ -337,6 +337,13 @@ pub struct App {
     texture: Option<egui::TextureHandle>,
     /// Unfiltered (`tone_input`-only) texture for Before/After split comparison.
     before_texture: Option<egui::TextureHandle>,
+    /// Shared `eframe` wgpu render state and GPU preview compute pipeline (Phase 1).
+    wgpu_render_state: Option<eframe::egui_wgpu::RenderState>,
+    gpu: Option<gpu::GpuPreview>,
+    gpu_display_tex: Option<(egui::TextureId, Vec2)>,
+    gpu_before_tex: Option<(egui::TextureId, Vec2)>,
+    /// True when the active preview is rendered directly by `gpu` (zero-copy texture).
+    gpu_active: bool,
     /// Source-normalised area covered by `before_texture` (must match `texture_area` to draw split).
     before_texture_area: [f32; 4],
     compare_split: bool,
@@ -511,6 +518,16 @@ impl App {
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         add_symbol_fallback(&cc.egui_ctx);
         let workers = worker::start(cc.egui_ctx.clone());
+        let (wgpu_render_state, gpu) = match cc.wgpu_render_state.clone() {
+            Some(rs) => {
+                let ctx = gpu::GpuContext::from_shared(
+                    Arc::new(rs.device.clone()),
+                    Arc::new(rs.queue.clone()),
+                );
+                (Some(rs), Some(gpu::GpuPreview::new(ctx)))
+            }
+            None => (None, None),
+        };
         let show_debug_log = debug_log.is_some();
         let mut app = Self {
             workers,
@@ -525,6 +542,11 @@ impl App {
             output: Output::default(),
             texture: None,
             before_texture: None,
+            wgpu_render_state,
+            gpu,
+            gpu_display_tex: None,
+            gpu_before_tex: None,
+            gpu_active: false,
             before_texture_area: [0.0, 0.0, 1.0, 1.0],
             compare_split: false,
             compare_pos: 0.5,
@@ -941,6 +963,36 @@ impl App {
         )
     }
 
+    /// Texture ID and size of the active preview (zero-copy GPU texture when active).
+    pub(super) fn preview_tex_id_size(&self) -> Option<(egui::TextureId, Vec2)> {
+        if self.gpu_active && !self.live_main_scan {
+            self.gpu_display_tex
+        } else {
+            self.texture.as_ref().map(|t| (t.id(), t.size_vec2()))
+        }
+    }
+
+    /// Texture ID of the unfiltered `before` preview for Compare split view.
+    pub(super) fn before_tex_id(&self) -> Option<egui::TextureId> {
+        if self.gpu_active && !self.live_main_scan {
+            self.gpu_before_tex.map(|(id, _)| id)
+        } else {
+            self.before_texture.as_ref().map(|t| t.id())
+        }
+    }
+
+    /// Texture ID and size for the Navigator thumbnail.
+    pub(super) fn overview_tex_id_size(&self) -> Option<(egui::TextureId, Vec2)> {
+        if self.gpu_active && !self.live_main_scan && self.texture_area == [0.0, 0.0, 1.0, 1.0] {
+            self.gpu_display_tex
+        } else {
+            self.overview_texture
+                .as_ref()
+                .map(|t| (t.id(), t.size_vec2()))
+                .or_else(|| self.preview_tex_id_size())
+        }
+    }
+
     /// Ask for a new preview: the prescan with only the tone input outside frames and
     /// each frame's area processed with that frame's own settings (frames/prescan spec
     /// §2.5). When a high-res zoom source (`zoom_cache`) is present, renders only that
@@ -1004,7 +1056,7 @@ impl App {
             .filter(|&i| i != self.active)
             .collect();
         order.push(self.active);
-        let frames = order
+        let frames: Vec<_> = order
             .into_iter()
             .filter_map(|i| {
                 let f = &self.frames[i];
@@ -1094,6 +1146,138 @@ impl App {
                 })
             })
             .collect();
+
+        // Phase 1 GPU fast path: run fused tone/color and Software Dust Mark overlay
+        // directly on the shared wgpu device with zero CPU->GPU display upload.
+        if frames.len() == 1
+            && gpu::supports_chain(&frames[0].chain)
+            && let Some(gpu_ref) = self.gpu.as_ref()
+            && raw_img.width() <= gpu_ref.max_texture_dim()
+            && raw_img.height() <= gpu_ref.max_texture_dim()
+        {
+            let f0 = &frames[0];
+            let (lx0, ly0, lw, lh) = f0.rect;
+            let is_full_rect = (lx0, ly0, lw, lh) == (0, 0, raw_img.width(), raw_img.height());
+            let raw_crop_owned;
+            let raw_frame_ref: &Image16 = if is_full_rect {
+                &raw_img
+            } else {
+                raw_crop_owned = raw_img.crop(lx0, ly0, lw, lh);
+                &raw_crop_owned
+            };
+            let mark_ready = match &f0.chain.soft_dust {
+                Some(sd) => {
+                    let neg = matches!(
+                        f0.chain.tone_input,
+                        pipeline::chain::ToneInput::Negative { .. }
+                    );
+                    imgproc::softdust::has_cached_candidates(
+                        raw_frame_ref,
+                        Some(raw_frame_ref),
+                        neg,
+                        sd,
+                    )
+                }
+                None => true,
+            };
+            if mark_ready
+                && let (Some(gpu), Some(rs)) = (self.gpu.as_mut(), self.wgpu_render_state.as_ref())
+            {
+                let auto_grad = f0.chain.auto_tone.as_ref().map(|opts| {
+                    let mut g = f0.chain.gradation.clone().unwrap_or_default();
+                    let f = &self.frames[self.active];
+                    let (px, py, pw, ph) = f.pixels(src.ui_proxy.width(), src.ui_proxy.height());
+                    let crop = src.ui_proxy.crop(px, py, pw, ph);
+                    let pre = pipeline::chain::Chain {
+                        tone_input: f0.chain.tone_input.clone(),
+                        ..Default::default()
+                    }
+                    .run(&crop, None)
+                    .map(|(im, _)| im)
+                    .unwrap_or(crop);
+                    if let Some(a) = imgproc::tone::auto::analyse(&pre, opts) {
+                        a.apply_to(&mut g);
+                    }
+                    g
+                });
+                let mark_owned = f0.chain.soft_dust.as_ref().map(|sd| {
+                    let neg = matches!(
+                        f0.chain.tone_input,
+                        pipeline::chain::ToneInput::Negative { .. }
+                    );
+                    let (mask, _defects) = imgproc::softdust::mask_with(
+                        raw_frame_ref,
+                        Some(raw_frame_ref),
+                        neg,
+                        sd,
+                        f0.chain.soft_dust_brush.as_ref(),
+                    );
+                    (mask, sd.extension, sd.dpi)
+                });
+                let mark_arg = mark_owned
+                    .as_ref()
+                    .map(|(m, ext, dpi)| (m.as_slice(), *ext, *dpi));
+                let rot = build::rotation(self.orientation);
+                let (recreated, dst_w, dst_h) = gpu.render_frame(
+                    &raw_img,
+                    &base,
+                    f0.rect,
+                    &f0.chain,
+                    auto_grad.as_ref(),
+                    &rot,
+                    mark_arg,
+                );
+                let sz = Vec2::new(dst_w as f32, dst_h as f32);
+                if recreated || self.gpu_display_tex.is_none() {
+                    let mut renderer = rs.renderer.write();
+                    if let Some(view) = gpu.display_view() {
+                        let id = match self.gpu_display_tex {
+                            Some((id, _)) => {
+                                renderer.update_egui_texture_from_wgpu_texture(
+                                    &rs.device,
+                                    view,
+                                    eframe::wgpu::FilterMode::Linear,
+                                    id,
+                                );
+                                id
+                            }
+                            None => renderer.register_native_texture(
+                                &rs.device,
+                                view,
+                                eframe::wgpu::FilterMode::Linear,
+                            ),
+                        };
+                        self.gpu_display_tex = Some((id, sz));
+                    }
+                    if let Some(bview) = gpu.before_view() {
+                        let id = match self.gpu_before_tex {
+                            Some((id, _)) => {
+                                renderer.update_egui_texture_from_wgpu_texture(
+                                    &rs.device,
+                                    bview,
+                                    eframe::wgpu::FilterMode::Linear,
+                                    id,
+                                );
+                                id
+                            }
+                            None => renderer.register_native_texture(
+                                &rs.device,
+                                bview,
+                                eframe::wgpu::FilterMode::Linear,
+                            ),
+                        };
+                        self.gpu_before_tex = Some((id, sz));
+                    }
+                }
+                self.gpu_active = true;
+                self.shown_generation = self.generation;
+                self.texture_area = area;
+                self.before_texture_area = area;
+                self.dirty = false;
+                return;
+            }
+        }
+
         let _ = self.workers.preview_tx.send(PreviewJob {
             generation: self.generation,
             area,
@@ -1118,6 +1302,7 @@ impl App {
                     processed,
                 } => {
                     if !self.live_main_scan && generation >= self.shown_generation {
+                        self.gpu_active = false;
                         self.shown_generation = generation;
                         if area == [0.0, 0.0, 1.0, 1.0]
                             && self.source.as_ref().is_some_and(|s| s.from_scanner)
@@ -1234,6 +1419,7 @@ impl App {
                     // so full prescan never flashes blank on completion (TC-01).
                     if !from_scanner {
                         self.texture = None;
+                        self.gpu_active = false;
                     }
                     self.overview_texture = None;
                     self.overview_image = None;
@@ -2766,10 +2952,11 @@ impl App {
 impl App {
     /// Debug screenshot (see `debug_shot`).
     fn debug_screenshot(&mut self, ctx: &egui::Context) {
+        let has_tex = self.preview_tex_id_size().is_some();
         let Some((path, n)) = self.debug_shot.as_mut() else {
             return;
         };
-        if self.texture.is_none() || self.busy {
+        if !has_tex || self.busy {
             ctx.request_repaint();
             return;
         }

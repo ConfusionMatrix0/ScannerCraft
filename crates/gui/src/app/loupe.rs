@@ -734,8 +734,9 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         ui.painter()
             .rect_filled(rect, CornerRadius::same(2), Color32::from_gray(24));
-        let Some(tex) = &self.texture else { return };
-        let tex_sz = tex.size_vec2();
+        let Some((tex_id, tex_sz)) = self.preview_tex_id_size() else {
+            return;
+        };
         let tex_disp = self.display_rect_of(self.texture_area);
         let centre = if self.densito.is_some() && tex_disp.contains(self.densito_at) {
             self.densito_at
@@ -771,7 +772,7 @@ impl App {
             Pos2::new(u0, v0),
             Pos2::new((u0 + 2.0 * half_u).min(1.0), (v0 + 2.0 * half_v).min(1.0)),
         );
-        ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+        ui.painter().image(tex_id, rect, uv, Color32::WHITE);
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(2),

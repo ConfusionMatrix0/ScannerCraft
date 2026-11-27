@@ -105,7 +105,7 @@ impl App {
         self.pixels_per_point = ui.ctx().pixels_per_point();
         let (resp, painter) = ui.allocate_painter(avail.size(), Sense::click_and_drag());
         painter.rect_filled(avail, CornerRadius::ZERO, Color32::from_gray(52));
-        let Some(tex) = self.texture.clone() else {
+        let Some((tex_id, tex_size)) = self.preview_tex_id_size() else {
             painter.text(
                 avail.center(),
                 Align2::CENTER_CENTER,
@@ -127,7 +127,7 @@ impl App {
                 Vec2::new(fw, fh)
             }
         } else {
-            tex.size_vec2()
+            tex_size
         };
         let shown = Vec2::new(full_disp.x * view.width(), full_disp.y * view.height());
         let scale = ((avail.width() - 40.0) / shown.x.max(1.0))
@@ -151,7 +151,7 @@ impl App {
         let split_x = if self.compare_split
             && !self.live_main_scan
             && self.before_texture_area == self.texture_area
-            && let Some(btex) = &self.before_texture
+            && let Some(btex_id) = self.before_tex_id()
         {
             let pos = self.compare_pos.clamp(0.02, 0.98);
             let sx = img_rect.left() + pos * img_rect.width();
@@ -160,8 +160,8 @@ impl App {
             let right_r = Rect::from_min_max(Pos2::new(sx, img_rect.min.y), img_rect.max);
             let left_uv = Rect::from_min_max(uv.min, Pos2::new(uv_mid, uv.max.y));
             let right_uv = Rect::from_min_max(Pos2::new(uv_mid, uv.min.y), uv.max);
-            painter.image(btex.id(), left_r, left_uv, Color32::WHITE);
-            painter.image(tex.id(), right_r, right_uv, Color32::WHITE);
+            painter.image(btex_id, left_r, left_uv, Color32::WHITE);
+            painter.image(tex_id, right_r, right_uv, Color32::WHITE);
             painter.line_segment(
                 [
                     Pos2::new(sx, img_rect.top()),
@@ -200,7 +200,7 @@ impl App {
             );
             Some(sx)
         } else {
-            painter.image(tex.id(), img_rect, uv, Color32::WHITE);
+            painter.image(tex_id, img_rect, uv, Color32::WHITE);
             None
         };
         let to_norm = move |p: Pos2| {

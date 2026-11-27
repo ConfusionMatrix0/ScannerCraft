@@ -15,6 +15,7 @@ imgproc.workspace = true
 pipeline.workspace = true
 fileout.workspace = true
 colormgmt.workspace = true
+gpu.workspace = true
 scan-proto.workspace = true
 scan-usb.workspace = true
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "wgpu", "persistence", "wayland", "x11"] }
