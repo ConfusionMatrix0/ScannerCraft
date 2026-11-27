@@ -132,10 +132,11 @@ when done and record the result in the relevant spec.
 - [ ] **Reflective (flatbed) scanning from the desktop app:** Prescan and Scan in
   "Reflective" mode (source 0, color `0x13`). Only film areas 1 and 2 have been scanned on
   hardware so far.
-- [ ] **Holder slot layouts for the GT-X980 holders** (35 mm strip, 35 mm slide, medium
+- [x] **Holder slot layouts for the GT-X980 holders** (35 mm strip, 35 mm slide, medium
   format, 4×5): prescan each empty holder in film area 1 and record every slot's rectangle
-  in inches. Needed for the holder-based Find Frames entries and the per-slot empty test
-  (frame-finding spec §2, "Not covered yet"); the original takes them from vendor tables.
+  in inches. *Done 2026-11-27:* all four empty holders prescanned at 160 ppi plus 4-corner
+  peg-hole play measured at 300 ppi (`0.34 mm` X, `0.93 mm` Y); recorded in
+  [frame-finding.md](frame-finding.md) §3d.
 - [ ] **Cancel during warm-up and calibration in the desktop app:** press Cancel while the
   lamp warms up (should stop at once) and right after Scan starts (calibration: the pass
   should stop after the first block, protocol spec Q11). Check the next pass works.

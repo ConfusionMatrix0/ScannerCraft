@@ -349,6 +349,25 @@ undersized (18.8 mm wide; 26.4 × 29.7 mm); before step 6, two were 3 mm off.
 - The CLI's `scannercraft-cli frames --slides` runs the finder; `frames` alone says when the
   app would treat the prescan as a slide holder.
 
+## 3d. GT-X980 holder slot layouts and mechanical play [HW 2026-11-27]
+
+Measured from 160 ppi empty-holder prescans in Film Area 1 (`5.90 × 9.70 in` /
+`149.86 × 246.38 mm`, scanner orientation; `testdata/hw-2026-11-27/holder_*.tif`):
+
+| Holder | Slots | Slot origin `(x, y)` in inches (mm) | Slot size `W × H` in inches (mm) |
+|---|---|---|---|
+| **35 mm strip** | 3 | `(0.094, 0.694)`, `(2.450, 0.694)`, `(4.806, 0.694)` in (`2.4 / 62.2 / 122.1, 17.6` mm; X pitch `2.356 in` / `59.8 mm`) | `0.975–0.988 × 8.906 in` (`24.8–25.1 × 226.2 mm`) |
+| **35 mm mounted slide** | 12 (3 × 4) | X: `0.116`, `2.219`, `4.323 in` (`2.9`, `56.4`, `109.8 mm`, pitch `53.45 mm`); Y: `1.288`, `3.571`, `5.938`, `8.219 in` (`32.7`, `90.7`, `150.8`, `208.8 mm`) | `1.430 × 1.418 in` (`36.3 × 36.0 mm`) |
+| **Medium format (120)** | 1 | `(1.794, 1.312)` in (`45.6, 33.3` mm) | `2.256 × 7.850 in` (`57.3 × 199.4 mm`) |
+| **4×5 sheet film** | 1 | `(1.100, 1.913)` in (`27.9, 48.6` mm) | `3.700 × 4.662 in` (`94.0 × 118.4 mm`) |
+
+**Peg-hole mechanical play [HW 2026-11-27]:** measured at 300 ppi (`0.085 mm/px`) by crowding
+the empty 35 mm strip holder into all four corners (`testdata/hw-2026-11-27/holder_play/`):
+- **X play:** `0.34 mm` (`±0.17 mm`, `x_left` `2.54–2.88 mm`, slot width repeated at `24.47 mm`);
+- **Y play:** `0.93 mm` (`±0.47 mm`, `y_top` `16.77–17.70 mm`).
+- **Template tolerance:** use **±1.0 mm** (`±0.04 in`) around nominal slot rectangles (or
+  snap to the prescan's actual lit edges).
+
 ## 4. Open questions
 
 - **Q1.** The pitch fitting and split/merge rules (the helpers called after the gap

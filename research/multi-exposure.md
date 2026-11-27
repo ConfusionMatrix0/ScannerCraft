@@ -184,9 +184,19 @@ measured.
 
 ## 5. Open questions
 
-- **Q1.** *Mechanism verified [HW]:* a gamma-table gain g scales the GT-X980's 16-bit data
-  by g (measured 2.02 and 4.07 for g = 2 and 4), as a longer exposure; pass time grows
-  with g. See protocol spec §6.2. Still open: the factor the reference software uses. The ME factor for the GT-X980 (Perfection V800/V850), and the app constant `refDpi`.
+- **Q1.** *Hardware optimum verified [HW 2026-11-27]:* a 1200 ppi gain sweep (`gain = 1, 2,
+  4, 6, 8, 12, 16`) on a dense E100 shadow+highlight patch (`testdata/hw-2026-11-27/me_sweep/`,
+  dark G mean 101.2 / D ≈ 3.0) established that **the GT-X980's analog exposure extension
+  caps at `gain = 4.0`**:
+  - `1× → 2× → 4×`: pass time grows and input-referred dark shadow noise drops sharply
+    (`19.77 → 14.08 → 9.45`, a **2.09× noise reduction** / **+0.32 D** usable Dmax);
+  - `6× → 8× → 12× → 16×`: pass time stops growing (~36 s total across `4×–16×`), raw values
+    continue scaling (`5.96×, 7.96×, 11.93×, 16.02×` in G) via post-integration gain, and
+    input-referred shadow noise actually **worsens** (`10.07 → 10.79 → 11.42 → 11.88`) while
+    highlight saturation rises (`5.2 % → 12.5 %`).
+  - Therefore **`1.0` and `4.0` are the hardware-optimal 2-pass exposure pair** for the
+    GT-X980. Still open: the exact factor stored in the reference software's internal scanner table,
+    and the app constant `refDpi`.
 - **Q2.** Whether the ME block rater uses the same NCC² scoring as infrared dust removal.
 - **Q3.** "MultiExposureAutoGain" and "MultiExposureShots" (more than 2 shots?): whether either
   changes the merge.
