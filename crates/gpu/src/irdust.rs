@@ -130,7 +130,7 @@ impl GpuIrDust {
                 bgl_uniform(0),
                 bgl_tex_u32(6),
                 bgl_tex_u32(8),
-                bgl_storage_tex(11, wgpu::TextureFormat::Rg32Uint),
+                bgl_storage_tex(11, wgpu::TextureFormat::Rgba32Uint),
             ],
         });
         let box2_pl = mk_cp("ir_box2", &box2_bgl, "ir_box2");
@@ -331,7 +331,7 @@ impl GpuIrDust {
         let rw = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
         self.ir_reg_tex = Some(mk("ir_reg", wgpu::TextureFormat::R32Uint, rw));
         self.lin_tex = Some(mk("ir_lin", wgpu::TextureFormat::Rgba16Uint, rw));
-        self.box2_tex = Some(mk("ir_box2", wgpu::TextureFormat::Rg32Uint, rw));
+        self.box2_tex = Some(mk("ir_box2", wgpu::TextureFormat::Rgba32Uint, rw));
         self.det_tex = Some(mk("ir_det", wgpu::TextureFormat::Rgba32Uint, rw));
         self.cls_a = Some(mk("ir_cls_a", wgpu::TextureFormat::R32Uint, rw));
         self.cls_b = Some(mk("ir_cls_b", wgpu::TextureFormat::R32Uint, rw));

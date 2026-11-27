@@ -55,7 +55,7 @@ const LBL_CORRECTED: u32 = 24u;
 @group(0) @binding(8) var lin_in: texture_2d<u32>;
 @group(0) @binding(9) var lin_out: texture_storage_2d<rgba16uint, write>;
 @group(0) @binding(10) var box2_in: texture_2d<u32>;
-@group(0) @binding(11) var box2_out: texture_storage_2d<rg32uint, write>;
+@group(0) @binding(11) var box2_out: texture_storage_2d<rgba32uint, write>;
 @group(0) @binding(12) var det_in: texture_2d<u32>;
 @group(0) @binding(13) var det_out: texture_storage_2d<rgba32uint, write>;
 @group(0) @binding(14) var cls_in: texture_2d<u32>;

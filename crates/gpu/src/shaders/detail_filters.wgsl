@@ -38,7 +38,7 @@ struct DetailParams {
 @group(0) @binding(3) var blur_tmp_in: texture_2d<f32>;
 @group(0) @binding(4) var blur_out: texture_storage_2d<r32float, write>;
 @group(0) @binding(5) var mm_tmp_in: texture_2d<f32>;
-@group(0) @binding(6) var mm_out: texture_storage_2d<rg32float, write>;
+@group(0) @binding(6) var mm_out: texture_storage_2d<rgba32float, write>;
 
 fn luma_u16(px: vec4<u32>) -> f32 {
     let y = 0.299 * f32(px.r) + 0.587 * f32(px.g) + 0.114 * f32(px.b);

@@ -560,7 +560,7 @@ impl GpuPreview {
                 bgl_tex_f32_unfilt(3),
                 bgl_storage_tex(4, wgpu::TextureFormat::R32Float),
                 bgl_tex_f32_unfilt(5),
-                bgl_storage_tex(6, wgpu::TextureFormat::Rg32Float),
+                bgl_storage_tex(6, wgpu::TextureFormat::Rgba32Float),
             ],
         });
         let detail_h_pipeline = mk_cp("detail_h", &detail_h_bgl, &detail_shader, "detail_h");
@@ -1004,7 +1004,7 @@ impl GpuPreview {
             (t, v)
         };
         self.detail_blur_tex = Some(mk("detail_blur", wgpu::TextureFormat::R32Float));
-        self.detail_mm_tex = Some(mk("detail_mm", wgpu::TextureFormat::Rg32Float));
+        self.detail_mm_tex = Some(mk("detail_mm", wgpu::TextureFormat::Rgba32Float));
         self.detail_dims = Some((dst_w, dst_h));
     }
 
