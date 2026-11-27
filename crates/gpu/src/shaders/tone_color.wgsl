@@ -201,9 +201,13 @@ fn pre_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
     let raw = textureLoad(raw_tex, vec2<i32>(i32(sx), i32(sy)), 0);
     let base_only = (p.flags & 8u) != 0u;
     let post_dust = (p.flags & 16u) != 0u;
+    let frame_only = (p.flags & 128u) != 0u;
     let in_frame = !base_only
         && sx >= p.fx0 && sx < p.fx1
         && sy >= p.fy0 && sy < p.fy1;
+    if (frame_only && !in_frame) {
+        return;
+    }
 
     var rgb = vec3<u32>(raw.r, raw.g, raw.b);
 
@@ -362,12 +366,15 @@ fn post_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    let in_frame = sx >= q.fx0 && sx < q.fx1 && sy >= q.fy0 && sy < q.fy1;
+    if ((q.flags & 8u) != 0u && !in_frame) {
+        return;
+    }
     let px = textureLoad(pre_basic_in, vec2<i32>(i32(sx), i32(sy)), 0);
     var r = px.r;
     var g = px.g;
     var b = px.b;
 
-    let in_frame = sx >= q.fx0 && sx < q.fx1 && sy >= q.fy0 && sy < q.fy1;
     if (in_frame) {
         if ((q.flags & 1u) != 0u) {
             var local_gain = 1.0;

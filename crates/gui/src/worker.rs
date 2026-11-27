@@ -594,6 +594,7 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
         let is_full_rect = (x, y, w, h) == (0, 0, job.raw.width(), job.raw.height());
         let needs_post_dust = job.frames.len() == 1
             && (f.chain.dust.is_some()
+                || f.chain.multi_exposure.is_some()
                 || f.chain
                     .soft_dust
                     .is_some_and(|sd| sd.mode == imgproc::softdust::Mode::Correct))

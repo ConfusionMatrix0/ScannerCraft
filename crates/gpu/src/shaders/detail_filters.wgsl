@@ -15,10 +15,12 @@ struct DetailParams {
     mm_radius: u32,
     // mode: 0 = USM, 1 = Grain
     mode: u32,
-    _pad0: u32,
+    // flags: bit 0 = frame_only (multi-frame: skip writes outside [fx0..fx1, fy0..fy1))
+    //        bit 1 = has_threshold (USM: read dmin/dmax from range_ro)
+    flags: u32,
     _pad1: u32,
     _pad2: u32,
-    // USM: p0 = power, p1 = highlight, p2 = shadow, p3 = dark_lvl, p4 = tlim, p5 = a (power/5*limit), p6 = limit
+    // USM: p0 = power, p1 = highlight, p2 = shadow, p3 = dark_lvl, p4 = threshold (0..1), p5 = a (power/5*limit), p6 = limit
     // Grain: p0 = k_over_3, p1 = t_lvl, p2 = d_lvl
     p0: f32,
     p1: f32,
@@ -81,11 +83,61 @@ fn detail_h(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(5) var aworking_out: texture_storage_2d<rgba16uint, write>;
 @group(0) @binding(6) var adisplay_out: texture_storage_2d<rgba8unorm, write>;
 
+@group(0) @binding(7) var<storage, read_write> range_rw: array<atomic<u32>, 2>;
+@group(0) @binding(8) var<storage, read> range_ro: array<u32, 2>;
+
+var<workgroup> wg_dmin: array<u32, 256>;
+var<workgroup> wg_dmax: array<u32, 256>;
+
+@compute @workgroup_size(16, 16, 1)
+fn detail_range(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let tid = lid.y * 16u + lid.x;
+    let x = gid.x;
+    let y = gid.y;
+    var dmin = 65535u;
+    var dmax = 0u;
+    if (x >= ap.fx0 && x < ap.fx1 && y >= ap.fy0 && y < ap.fy1 && x < ap.w && y < ap.h) {
+        let kr = i32(ap.kernel_len / 2u);
+        let last = i32(ap.h) - 1;
+        var acc = 0.0;
+        for (var i = 0u; i < ap.kernel_len; i = i + 1u) {
+            let yy = clamp(i32(y) + i32(i) - kr, 0, last);
+            acc = acc + akernel[i] * textureLoad(ablur_h, vec2<i32>(i32(x), yy), 0).r;
+        }
+        let uv = clamp(floor(acc + 0.5), 0.0, 65535.0);
+        let gv = luma_u16(textureLoad(aimg_in, vec2<i32>(i32(x), i32(y)), 0));
+        let d = u32(abs(uv - gv));
+        dmin = d;
+        dmax = d;
+    }
+    wg_dmin[tid] = dmin;
+    wg_dmax[tid] = dmax;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (tid < s) {
+            wg_dmin[tid] = min(wg_dmin[tid], wg_dmin[tid + s]);
+            wg_dmax[tid] = max(wg_dmax[tid], wg_dmax[tid + s]);
+        }
+        workgroupBarrier();
+    }
+    if (tid == 0u && wg_dmin[0] <= wg_dmax[0]) {
+        atomicMin(&range_rw[0], wg_dmin[0]);
+        atomicMax(&range_rw[1], wg_dmax[0]);
+    }
+}
+
 @compute @workgroup_size(16, 16, 1)
 fn detail_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x;
     let y = gid.y;
     if (x >= ap.w || y >= ap.h) {
+        return;
+    }
+    let in_frame = x >= ap.fx0 && x < ap.fx1 && y >= ap.fy0 && y < ap.fy1;
+    if ((ap.flags & 1u) != 0u && !in_frame) {
         return;
     }
     let pos = vec2<i32>(i32(x), i32(y));
@@ -94,7 +146,6 @@ fn detail_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     var g = px.g;
     var b = px.b;
 
-    let in_frame = x >= ap.fx0 && x < ap.fx1 && y >= ap.fy0 && y < ap.fy1;
     if (in_frame) {
         let kr = i32(ap.kernel_len / 2u);
         let last = i32(ap.h) - 1;
@@ -113,7 +164,10 @@ fn detail_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
             let hi_w = ap.p1;
             let sh_w = ap.p2;
             let dark_lvl = ap.p3;
-            let tlim = ap.p4;
+            var tlim = 0.0;
+            if ((ap.flags & 2u) != 0u && range_ro[1] >= range_ro[0]) {
+                tlim = ap.p4 * f32(range_ro[1] - range_ro[0]);
+            }
             let a = ap.p5;
             let lim = ap.p6;
             if (abs(d) > tlim && uv >= dark_lvl) {
