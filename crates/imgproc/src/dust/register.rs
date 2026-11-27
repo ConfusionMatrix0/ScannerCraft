@@ -148,7 +148,7 @@ pub fn register(rgb: &Image16, ir: &Image16, dpi: u32, n: i32) -> Option<Registr
         .filter_map(|&(_, x, y)| match_block(&c, &irg, w, x, y, size, n))
         .collect();
     if blocks.is_empty() {
-        return None;
+        return register_by_defects(&c, &irg, w, h, n);
     }
 
     // Consensus [I: tolerance not recovered]: the most common offset, then the rounded
@@ -167,9 +167,101 @@ pub fn register(rgb: &Image16, ir: &Image16, dpi: u32, n: i32) -> Option<Registr
     let (dx, dy) = (mean(|p| p.0), mean(|p| p.1));
     if dx.abs() >= n || dy.abs() >= n {
         warn!("IR registration hit the search edge ({dx}, {dy})");
-        return None;
+        return register_by_defects(&c, &irg, w, h, n);
     }
     Some(Registration { dx, dy, blocks })
+}
+
+/// Fallback IR-to-RGB registration from high-pass dust dips (infrared dust removal spec §10
+/// [I / HW 2026-11-27]).
+///
+/// E-6 slide dyes (e.g. Ektachrome E100) are nearly transparent to infrared, so the IR plane
+/// carries almost no image texture and raw-intensity block NCC drifts to the search edge.
+/// Correlating local dark dips in the IR plane (actual dust specks) against local dark dips
+/// in the visible greyscale plane recovers the true integer offset `(dx, dy)` within `±(n-1)`.
+fn register_by_defects(c: &[u16], ir: &[u16], w: usize, h: usize, n: i32) -> Option<Registration> {
+    if n < 2 {
+        return None;
+    }
+    let r = 6usize;
+    let margin_x = (w / 12).max(r + n as usize + 1);
+    let margin_y = (h / 12).max(r + n as usize + 1);
+    if w <= 2 * margin_x + 4 || h <= 2 * margin_y + 4 {
+        return None;
+    }
+
+    // Collect strong local dark dips in the IR plane (dust/scratch candidates).
+    let mut dust: Vec<(usize, usize, f32)> = Vec::new();
+    for y in margin_y..(h - margin_y) {
+        for x in margin_x..(w - margin_x) {
+            let bg = 0.25
+                * (f32::from(ir[(y - r) * w + (x - r)])
+                    + f32::from(ir[(y - r) * w + (x + r)])
+                    + f32::from(ir[(y + r) * w + (x - r)])
+                    + f32::from(ir[(y + r) * w + (x + r)]));
+            let v = f32::from(ir[y * w + x]);
+            if bg > 1000.0 && bg > v {
+                let dip = (bg - v) / bg;
+                if dip > 0.08 {
+                    dust.push((x, y, dip));
+                }
+            }
+        }
+    }
+    if dust.len() < 30 {
+        return None;
+    }
+    // Cap sample count deterministically on very dusty scans so registration stays <15 ms.
+    if dust.len() > 20_000 {
+        let step = dust.len() / 20_000;
+        dust = dust.into_iter().step_by(step.max(1)).collect();
+    }
+
+    let side = (2 * n + 1) as usize;
+    let mut scores = vec![0.0f64; side * side];
+    let mut best_score = f64::MIN;
+    let mut best = (0i32, 0i32);
+    for dy in -n..=n {
+        for dx in -n..=n {
+            let mut sum = 0.0f64;
+            for &(x, y, w_ir) in &dust {
+                // ir(x, y) aligns with rgb(x - dx, y - dy)
+                let gx = (x as isize - dx as isize) as usize;
+                let gy = (y as isize - dy as isize) as usize;
+                let bg_g = 0.25
+                    * (f32::from(c[(gy - r) * w + (gx - r)])
+                        + f32::from(c[(gy - r) * w + (gx + r)])
+                        + f32::from(c[(gy + r) * w + (gx - r)])
+                        + f32::from(c[(gy + r) * w + (gx + r)]));
+                let vg = f32::from(c[gy * w + gx]);
+                if bg_g > vg {
+                    let dip_g = (bg_g - vg) / bg_g.max(500.0);
+                    sum += f64::from(w_ir * dip_g);
+                }
+            }
+            let idx = (dy + n) as usize * side + (dx + n) as usize;
+            scores[idx] = sum;
+            if sum > best_score {
+                best_score = sum;
+                best = (dx, dy);
+            }
+        }
+    }
+
+    if best.0.abs() >= n || best.1.abs() >= n {
+        return None;
+    }
+    let mut sorted = scores;
+    sorted.sort_by(f64::total_cmp);
+    let med = sorted[sorted.len() / 2];
+    if best_score <= 0.0 || best_score < 1.15 * med {
+        return None;
+    }
+    Some(Registration {
+        dx: best.0,
+        dy: best.1,
+        blocks: vec![best],
+    })
 }
 
 /// The IR plane resampled into RGB coordinates: `out(x, y) = ir(x + dx, y + dy)`, with
@@ -223,5 +315,39 @@ mod tests {
         let rgb = pattern(600, 600, 0, 0);
         let ir = pattern(600, 600, -4, 0);
         assert!(register(&rgb, &ir, 2400, 4).is_none());
+    }
+
+    #[test]
+    fn finds_offset_on_transparent_slide_from_dust_specks() {
+        // Uniform E-6-like slide: RGB has picture content, IR is flat ~50000 except for
+        // dark dust specks shifted by (dx = +3, dy = +1): ir(x + 3, y + 1) matches rgb(x, y).
+        let (w, h) = (600u32, 600u32);
+        let mut rgb = vec![30000u16; (w * h) as usize];
+        let mut ir = vec![50000u16; (w * h) as usize];
+        // Smooth gradient in RGB so raw NCC has no matching IR structure
+        for y in 0..h {
+            for x in 0..w {
+                rgb[(y * w + x) as usize] = (15000 + x * 25 + y * 15) as u16;
+            }
+        }
+        // Place 25 small dust specks in both planes with offset (+3, +1)
+        for i in 0..25u32 {
+            let sx = 100 + (i % 5) * 90;
+            let sy = 100 + (i / 5) * 90;
+            for oy in -2i32..=2 {
+                for ox in -2i32..=2 {
+                    let gx = (sx as i32 + ox) as usize;
+                    let gy = (sy as i32 + oy) as usize;
+                    let ix = (sx as i32 + 3 + ox) as usize;
+                    let iy = (sy as i32 + 1 + oy) as usize;
+                    rgb[gy * w as usize + gx] /= 3;
+                    ir[iy * w as usize + ix] /= 3;
+                }
+            }
+        }
+        let rgb_img = Image16::from_vec(w, h, 1, rgb).unwrap();
+        let ir_img = Image16::from_vec(w, h, 1, ir).unwrap();
+        let r = register(&rgb_img, &ir_img, 2400, 4).unwrap();
+        assert_eq!((r.dx, r.dy), (3, 1));
     }
 }

@@ -439,8 +439,15 @@ struct Strip<'a> {
 }
 
 /// Gap model for a negative: rows of film base (the brightest film) or open light.
+///
+/// The film base is tracked per column across the central band `c0..c1` rather than as a
+/// single strip-wide scalar: on wide 120 strips (56 mm across), TPU lamp / film-curl
+/// shading can shift the bare-film green channel by ~15 % from edge to centre, which
+/// otherwise causes a strip-wide 99.5th-percentile base to reject the centre of every
+/// real inter-frame gap [HW 2026-11-27: 645 strip].
 struct NegModel {
-    base: [f32; 3],
+    c0: usize,
+    col_base: Vec<[f32; 3]>,
     px: Vec<[f32; 3]>,
     w: usize,
     open_t: f32,
@@ -449,10 +456,15 @@ struct NegModel {
 }
 
 impl NegModel {
+    fn base_at(&self, x: usize) -> [f32; 3] {
+        let i = x.saturating_sub(self.c0).min(self.col_base.len() - 1);
+        self.col_base[i]
+    }
+
     fn base_like(&self, x: usize, y: usize) -> bool {
         let p = self.px[y * self.w + x];
-        (p[0] + p[1] + p[2]) / 3.0 >= self.open_t
-            || (0..3).all(|c| p[c] > BASE_FACTOR * self.base[c])
+        let b = self.base_at(x);
+        (p[0] + p[1] + p[2]) / 3.0 >= self.open_t || (0..3).all(|c| p[c] > BASE_FACTOR * b[c])
     }
 }
 
@@ -495,14 +507,17 @@ impl Strip<'_> {
             })
             .collect();
         let pad = (2.0 * self.mm).round().max(1.0) as usize;
-        let near_open = |i: usize| {
+        let near_edge = |i: usize| {
+            if i < pad || i + pad >= h {
+                return true;
+            }
             let a = i.saturating_sub(pad);
             let b = (i + pad + 1).min(h);
             open_row[a..b].iter().any(|&o| o)
         };
         let mut film: Vec<[f32; 3]> = (self.y0..self.y1)
             .enumerate()
-            .filter(|&(i, _)| !near_open(i))
+            .filter(|&(i, _)| !near_edge(i))
             .flat_map(|(_, y)| (c0..c1).map(move |x| (x, y)))
             .filter(|&(x, y)| {
                 let l = work.lum(x, y);
@@ -525,8 +540,40 @@ impl Strip<'_> {
         }
         let base: [f32; 3] =
             std::array::from_fn(|c| percentile(film.iter().map(|p| p[c]).collect(), 0.995));
+        let col_base: Vec<[f32; 3]> = (c0..c1)
+            .map(|x| {
+                let xa = x.saturating_sub(2).max(c0);
+                let xb = (x + 3).min(c1);
+                let mut cpx: Vec<[f32; 3]> = (self.y0..self.y1)
+                    .enumerate()
+                    .filter(|&(i, _)| !near_edge(i))
+                    .flat_map(|(_, y)| (xa..xb).map(move |xx| (xx, y)))
+                    .filter(|&(xx, y)| {
+                        let l = work.lum(xx, y);
+                        l > self.lit_t && l < self.open_t
+                    })
+                    .map(|(xx, y)| work.px[y * work.w + xx])
+                    .collect();
+                if cpx.is_empty() {
+                    cpx = (self.y0..self.y1)
+                        .flat_map(|y| (xa..xb).map(move |xx| (xx, y)))
+                        .filter(|&(xx, y)| {
+                            let l = work.lum(xx, y);
+                            l > self.lit_t && l < self.open_t
+                        })
+                        .map(|(xx, y)| work.px[y * work.w + xx])
+                        .collect();
+                }
+                if cpx.is_empty() {
+                    base
+                } else {
+                    std::array::from_fn(|c| percentile(cpx.iter().map(|p| p[c]).collect(), 0.995))
+                }
+            })
+            .collect();
         let mut m = NegModel {
-            base,
+            c0,
+            col_base,
             px: work.px.clone(),
             w: work.w,
             open_t: self.open_t,
@@ -2177,5 +2224,59 @@ mod tests {
         );
         // an 8×10 expectation rejects it
         assert!(find_sheets(&im, &o, Some((203.0, 254.0))).is_empty());
+    }
+
+    #[test]
+    fn finds_645_frames_with_cross_strip_shading_and_bright_end_rows() {
+        // 120 6×4.5 strip: 4 frames of 41.5 mm with 6 mm bare-film gaps, plus a 15 %
+        // cross-strip green dip at the centre (TPU shading) and 5 bright holder-edge rows
+        // at the bottom end [HW 2026-11-27].
+        let mut im = strip(4, 41.5, 6.0, 61.5, 56.0);
+        let (w, h) = (im.width(), im.height());
+        let cx = w as f32 / 2.0;
+        let half = (56.0 / 2.0) / 25.4 * 300.0;
+        for y in 0..h {
+            let row = im.row_mut(y);
+            for x in 0..w {
+                let o = (x * 3) as usize;
+                if row[o] > 2000 && row[o] < 50000 {
+                    // smooth 15 % dip in green across the centre of the strip
+                    let u = ((x as f32 - cx) / half).clamp(-1.0, 1.0);
+                    let shade = 0.85 + 0.15 * u * u;
+                    row[o + 1] = (f32::from(row[o + 1]) * shade).round() as u16;
+                }
+            }
+        }
+        // bright holder-edge reflection on the last 4 lit rows
+        let last_lit = (0..h)
+            .rev()
+            .find(|&y| im.row(y)[(cx as usize) * 3] > 2000)
+            .unwrap();
+        for y in last_lit.saturating_sub(3)..=last_lit {
+            let row = im.row_mut(y);
+            for x in 0..w {
+                let o = (x * 3) as usize;
+                if row[o] > 2000 && row[o] < 50000 {
+                    row[o + 1] = (f32::from(row[o + 1]) * 1.15).min(60000.0) as u16;
+                }
+            }
+        }
+        for nominal in [None, Some(41.5)] {
+            let f = find_frames(
+                &im,
+                &FindOptions {
+                    dpi: 300,
+                    polarity: Polarity::Negative,
+                    nominal_mm: nominal,
+                    across_mm: nominal.map(format_across_mm),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(f.len(), 4, "nominal={nominal:?}: {f:?}");
+            for fr in &f {
+                let len = fr.h as f32 / 300.0 * 25.4;
+                assert!((len - 41.5).abs() < 2.5, "nominal={nominal:?}: {fr:?}");
+            }
+        }
     }
 }

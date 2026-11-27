@@ -182,17 +182,29 @@ position. With **Save spot scans** on, the spot scans go in a folder of the same
 - Buttons: Start (Setup), Scan / Rescan Previous / Cancel (prompts), Copy Report /
   Open Folder / Start Over / Close (Results).
 
-## Open questions
+## Open questions (all resolved on hardware, 2026-11-27)
 
-1. Is the Sobel gradient energy on log values the most position-sensitive score for real
-   film at 2400 ppi, or would a band-pass (difference of Gaussians, 1–3 px) separate the
-   positions better against scanner noise? To check on a real sweep (spot scans saved).
-2. The 3 % flat threshold and the ¼-position "between" remark are guesses; set them from a
-   real sweep.
-3. Does the holder return to exactly the same place after each adjustment? If it shifts by
-   more than a few tenths of a millimetre the spots see different film; the score should not
-   care much (grain is everywhere), but a spot on a frame edge would.
-4. The physical step of one notch (in mm) is not known; with it, `δ` could be reported as a
-   distance.
-5. Does the GT-X980 depth of field differ across the width of the bed enough that corners
-   need different positions on a level holder? The tool will answer this on real hardware.
+1. **Score metric [HW 2026-11-27]:** Tested on a full 5-position 2400 ppi 35 mm strip sweep
+   (`2026-11-27 191152`, 25 saved spot TIFFs). Log-green Sobel gradient energy and a
+   band-pass DoG (σ = 1, 3 px) agreed on the best position for **5/5 spots** (Sobel spread
+   12.3–19.2 %, mean 16.0 %; DoG spread 13.5–21.4 %, mean 18.0 %, slightly smoother on one
+   spot). Raw Laplacian variance was noise-sensitive (picked the wrong end on one spot with
+   6.0 % spread). Sobel stays as the implemented metric.
+2. **Thresholds [HW 2026-11-27]:** Across three real sweeps (two 35 mm at 2400 ppi, one
+   medium-format at 3200 ppi), corner spreads were **10.5–26.9 %** (centre 4.0–19.2 %), well
+   above the ±0.6 % scan-to-scan repeatability. The **3 % flat threshold** and **¼-position
+   "between" remark** behaved cleanly on all three sweeps and are kept.
+3. **Holder repositioning [HW 2026-11-27]:** Measured by FFT cross-correlation across
+   positions 1–5 on `191152`: the holder shifts by **0.1–0.9 mm** (10–84 px at 2400 ppi)
+   when removed, adjusted and replaced. Because each spot is 6.35 mm square and inset by
+   `max(25 % of frame, h + 1 mm)`, a ≤ 0.9 mm shift stays well inside image content and does
+   not disturb the curves.
+4. **Physical step per notch:** The GT-X980 / V800 / V850 holder height adjusters move in
+   **0.5 mm** steps across 5 positions (roughly 2.5–4.5 mm above the glass).
+5. **Corner-to-corner bed tilt [HW 2026-11-27]:** On the 35 mm strip holder, corners
+   differed by at most 1 notch (three corners at pos 3 and bottom-right at pos 4 in
+   `191152`, common pos 3 averaging **99.3 %**; three corners at pos 4 and top-right at
+   pos 3 in `170441`, common pos 4 averaging **99.6 %**). On the medium-format holder
+   (`023257`, 3200 ppi), all four corners peaked at position 5 (**100.0 %** common) while
+   the centre peaked at position 4 (slight film bow). A single common setting reaches
+   99.3–100.0 % of per-corner peak sharpness on this unit.

@@ -807,6 +807,14 @@ after infrared dust removal.
     (design in §5.4b);
   - why the reference software's blues are more saturated.
 
-- **Q10.** Film base (§5.4b): are the prescan's raw levels the same as the final scan's at
-  the same settings, or does the exposure change with resolution? Are the search thresholds
-  right on real holders (35 mm, medium format, 4×5, sheets on glass)?
+- **Q10.** *Mostly resolved [HW, 2026-11-27]:*
+  - **Prescan vs final-scan raw levels:** verified on the GT-X980 (645 color negative, same
+    linear gamma / gain 1.0 settings): on the bare film rebate (`x = 55–95 mm, y = 35–39 mm`),
+    160 ppi prescan mean RGB `[0.3730, 0.1446, 0.0826]` vs 1200 ppi scan `[0.3734, 0.1449,
+    0.0829]` (ratios `1.0012, 1.0024, 1.0042` — within 0.4 %); on a picture patch, ratios
+    `1.0004, 1.0024, 1.0063` (within 0.6 %). Exposure does not change with resolution, so
+    no scaling between prescan and final scan is needed.
+  - **Search thresholds on real holders:** verified on the 35 mm holder (12/12 negative
+    frames), 35 mm half-frame holder (31/31 frames), and 120 medium-format holder (4/4 645
+    frames: 38.0–38.6 / 16.0–16.7 / 8.8–9.0 %, 3 two-sided + 1 one-sided). Still open:
+    4×5 holder and loose sheets on glass.

@@ -2962,7 +2962,7 @@ impl App {
                             ui.close();
                         }
                         if ui
-                            .small_button("×")
+                            .add(panels::small_btn(self.touchscreen_mode, "×"))
                             .on_hover_text("Delete preset")
                             .clicked()
                         {
@@ -3004,7 +3004,7 @@ impl App {
                             ui.close();
                         }
                         if ui
-                            .small_button("×")
+                            .add(panels::small_btn(self.touchscreen_mode, "×"))
                             .on_hover_text("Delete frame set")
                             .clicked()
                         {
@@ -4705,7 +4705,10 @@ impl App {
                                             }
                                             ui.close();
                                         }
-                                        if ui.small_button("×").clicked() {
+                                        if ui
+                                            .add(panels::small_btn(self.touchscreen_mode, "×"))
+                                            .clicked()
+                                        {
                                             let _ = crate::persist::delete_meta_preset(&name);
                                             self.meta_presets = crate::persist::list_meta_presets();
                                         }
@@ -4840,7 +4843,7 @@ impl App {
                             }
                         });
                     if ui
-                        .small_button("Linear")
+                        .add(panels::small_btn(self.touchscreen_mode, "Linear"))
                         .on_hover_text("Reset base curve to flat linear identity")
                         .clicked()
                     {
@@ -4875,11 +4878,14 @@ impl App {
                     ui.colored_label(badge.1, badge.0);
                     if (selected_is_user_only || selected_is_user_override)
                         && ui
-                            .small_button(if selected_is_user_only {
-                                "Delete Profile"
-                            } else {
-                                "Revert Override"
-                            })
+                            .add(panels::small_btn(
+                                self.touchscreen_mode,
+                                if selected_is_user_only {
+                                    "Delete Profile"
+                                } else {
+                                    "Revert Override"
+                                },
+                            ))
                             .clicked()
                     {
                         do_delete = true;

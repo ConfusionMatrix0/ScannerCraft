@@ -512,12 +512,23 @@ infrared at 1200 ppi, default settings (Mark, Automatic, Detection 12):
   E-6 dyes are nearly transparent to infrared, so the IR plane holds little but dust and
   §1 finds no offset (step 9).
 
+**Dust-speck registration fallback for E-6 slides (our addition) [I / HW 2026-11-27].**
+On a 2400 ppi GT-X980 scan of pushed Ektachrome E100 (`testdata/hw-2026-11-27/e100_frame4_2400.tif`),
+§1's raw-intensity block NCC hit the search edge `(-4, 1)` because E-6 dyes are nearly
+transparent to infrared. However, measuring individual dust specks and full-frame high-pass
+dip correlation showed the true physical IR offset at 2400 ppi was **(+3, +1) px** (matching
+the ~2× scale of the (+1, 0) px offset measured on 1200 ppi 645 film); the `(0, 0)` fallback
+missed several small specks completely. When §1 block NCC returns `None`, `register_by_defects`
+now correlates local dark IR dips (`dip > 8 %`, interior margin) against visible greyscale
+dips over `-N..=N`, accepting an interior peak `≥ 1.15 × median`. On the E100 2400 ppi scan
+it recovers **(+3, +1)** cleanly; only if both NCC and dust-speck correlation fail (e.g. a
+spotless slide) does the pipeline fall back to `(0, 0)`.
+
 **No-offset fallback (our choice) [I].** The reference software does not run the filter until an
-offset exists (§1 step 1). Ours does not fail the scan either. When §1 finds no offset,
-the pipeline runs dust removal with offset (0, 0), records the fallback in its report, and
-the app adds a note to the scan's finished message naming the frames. Measured offsets on
-the GT-X980 were all within ±1 px, so (0, 0) is at most one pixel out. A manual offset,
-when set, is still used as it is.
+offset exists (§1 step 1). Ours does not fail the scan either. When both §1 and the dust-speck
+fallback find no offset, the pipeline runs dust removal with offset (0, 0), records the
+fallback in its report, and the app adds a note to the scan's finished message naming the
+frames. A manual offset, when set, is still used as it is.
 
 **Choices where this spec is silent [I].** Each one may change bit-exact output; revisit
 them if the reference software parity is ever measured.

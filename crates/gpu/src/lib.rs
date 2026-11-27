@@ -162,17 +162,37 @@ struct MarkParams {
     flip_v: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CloneParams {
+    fx0: i32,
+    fy0: i32,
+    fw: i32,
+    fh: i32,
+    sx: i32,
+    sy: i32,
+    dx: i32,
+    dy: i32,
+    r_i: i32,
+    _pad0: i32,
+    _pad1: i32,
+    _pad2: i32,
+    rad: f32,
+    inner: f32,
+    opacity: f32,
+    _pad3: f32,
+}
+
 /// Returns true if `chain` can be executed by the GPU preview fast path.
 ///
 /// When `has_post_dust_input` is true, `dust` (IR Dust) and `soft_dust` (Correct mode)
 /// are already baked into the uploaded input texture, so all downstream stages (CMS,
-/// gradation, Picture Settings, Sharpening, Grain) still run on GPU.
+/// gradation, Picture Settings, Sharpening, Grain, Spot Retouch) still run on GPU.
 pub fn supports_chain(chain: &Chain, has_post_dust_input: bool) -> bool {
     if chain.scale_to.is_some()
         || chain.shadows.is_some()
         || !chain.selective.is_empty()
         || !chain.selective_regions.is_empty()
-        || !chain.clone_stamps.is_empty()
         || chain.cms_out.is_some()
         || chain.final_size.is_some()
     {
@@ -383,12 +403,15 @@ pub struct GpuPreview {
     dilate_h_bgl: wgpu::BindGroupLayout,
     composite_v_pipeline: wgpu::ComputePipeline,
     composite_v_bgl: wgpu::BindGroupLayout,
+    clone_pipeline: wgpu::ComputePipeline,
+    clone_bgl: wgpu::BindGroupLayout,
 
     pre_uniform: wgpu::Buffer,
     post_uniform: wgpu::Buffer,
     blur_uniform: wgpu::Buffer,
     detail_uniform: wgpu::Buffer,
     mark_uniform: wgpu::Buffer,
+    clone_uniform: wgpu::Buffer,
     base_lut_buf: wgpu::Buffer,
     frame_tone_lut_buf: wgpu::Buffer,
     frame_grad_lut_buf: wgpu::Buffer,
@@ -458,6 +481,10 @@ impl GpuPreview {
         let mark_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mark_overlay.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/mark_overlay.wgsl").into()),
+        });
+        let clone_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("clone_stamp.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/clone_stamp.wgsl").into()),
         });
 
         let mk_cp = |label, bgl: &wgpu::BindGroupLayout, module, entry| {
@@ -598,6 +625,17 @@ impl GpuPreview {
         let composite_v_pipeline =
             mk_cp("composite_v", &composite_v_bgl, &mark_shader, "composite_v");
 
+        let clone_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("clone_bgl"),
+            entries: &[
+                bgl_uniform(0),
+                bgl_tex_u32(1),
+                bgl_storage_tex(2, wgpu::TextureFormat::Rgba16Uint),
+                bgl_storage_tex(3, wgpu::TextureFormat::Rgba8Unorm),
+            ],
+        });
+        let clone_pipeline = mk_cp("clone_stamp", &clone_bgl, &clone_shader, "main");
+
         let mk_uni = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -620,6 +658,7 @@ impl GpuPreview {
         let blur_uniform = mk_uni("blur_uniform", std::mem::size_of::<BlurParams>());
         let detail_uniform = mk_uni("detail_uniform", std::mem::size_of::<DetailParams>());
         let mark_uniform = mk_uni("mark_uniform", std::mem::size_of::<MarkParams>());
+        let clone_uniform = mk_uni("clone_uniform", std::mem::size_of::<CloneParams>());
         let lut_bytes = 3 * 32768 * std::mem::size_of::<u32>();
         let base_lut_buf = mk_sto("base_lut", lut_bytes);
         let frame_tone_lut_buf = mk_sto("frame_tone_lut", lut_bytes);
@@ -652,11 +691,14 @@ impl GpuPreview {
             dilate_h_bgl,
             composite_v_pipeline,
             composite_v_bgl,
+            clone_pipeline,
+            clone_bgl,
             pre_uniform,
             post_uniform,
             blur_uniform,
             detail_uniform,
             mark_uniform,
+            clone_uniform,
             base_lut_buf,
             frame_tone_lut_buf,
             frame_grad_lut_buf,
@@ -1684,8 +1726,8 @@ impl GpuPreview {
             (amt != 1.0).then_some((amt as f32, s.protect))
         });
         let post_key = format!(
-            "{pre_key}|{basic_opt:?}|{sat_opt:?}|{:?}|{:?}|{:?}",
-            frame_chain.sharpen, frame_chain.grain, rotation
+            "{pre_key}|{basic_opt:?}|{sat_opt:?}|{:?}|{:?}|{:?}|{:?}",
+            frame_chain.sharpen, frame_chain.grain, frame_chain.clone_stamps, rotation
         );
         let post_changed = self.last_post_key.as_deref() != Some(post_key.as_str());
         if post_changed {
@@ -1859,6 +1901,11 @@ impl GpuPreview {
                     _pad4: 0.0,
                 };
                 self.run_detail_pass(&k, dp);
+            }
+
+            // Phase 2c: Spot Retouch (clone stamps)
+            if !frame_chain.clone_stamps.is_empty() {
+                self.run_clone_stamps(&frame_chain.clone_stamps, disp_rect, rotation, dst_w, dst_h);
             }
 
             self.last_post_key = Some(post_key);
@@ -2285,6 +2332,142 @@ impl GpuPreview {
         }
         self.ctx.queue.submit(Some(enc.finish()));
         self.working_is_b = !self.working_is_b;
+    }
+
+    fn run_clone_stamps(
+        &mut self,
+        stamps: &[imgproc::clone::CloneStamp],
+        disp_rect: (u32, u32, u32, u32),
+        rotation: &Rotation,
+        dst_w: u32,
+        dst_h: u32,
+    ) {
+        let fw = disp_rect.2.saturating_sub(disp_rect.0) as i32;
+        let fh = disp_rect.3.saturating_sub(disp_rect.1) as i32;
+        if stamps.is_empty() || fw <= 0 || fh <= 0 {
+            return;
+        }
+        let turns = rotation.quarter_turns.rem_euclid(4);
+        let flip_h = rotation.flip_h;
+        let flip_v = rotation.flip_v;
+        // Compute integer stamp centres in source-frame coordinates first, then apply the
+        // exact same integer orientation mapping as `orient_coord` so `.5` rounding matches
+        // CPU `apply_stamps` before rotation bit-for-bit.
+        let (sfw, sfh) = if turns % 2 == 1 { (fh, fw) } else { (fw, fh) };
+        let orient_px = |u: f32, v: f32| -> (i32, i32) {
+            let x = (u * (sfw - 1) as f32).round() as i32;
+            let y = (v * (sfh - 1) as f32).round() as i32;
+            let (mut ox, mut oy) = match turns {
+                1 => (sfh - 1 - y, x),
+                2 => (sfw - 1 - x, sfh - 1 - y),
+                3 => (y, sfw - 1 - x),
+                _ => (x, y),
+            };
+            if flip_h {
+                ox = fw - 1 - ox;
+            }
+            if flip_v {
+                oy = fh - 1 - oy;
+            }
+            (ox, oy)
+        };
+        let short_side = fw.min(fh) as f32;
+        for st in stamps {
+            let opacity = st.opacity.clamp(0.0, 1.0);
+            if opacity <= 0.0
+                || !(0.0..=1.0).contains(&st.src[0])
+                || !(0.0..=1.0).contains(&st.src[1])
+            {
+                continue;
+            }
+            let rad = (st.radius.max(0.0005) * short_side).max(1.0);
+            let r_i = rad.ceil() as i32;
+            let (sx, sy) = orient_px(st.src[0], st.src[1]);
+            let (dx, dy) = orient_px(st.dst[0], st.dst[1]);
+            if dx + r_i < 0 || dy + r_i < 0 || dx - r_i >= fw || dy - r_i >= fh {
+                continue;
+            }
+            let feather = st.feather.clamp(0.0, 1.0);
+            let inner = rad * (1.0 - feather);
+            let cp = CloneParams {
+                fx0: disp_rect.0 as i32,
+                fy0: disp_rect.1 as i32,
+                fw,
+                fh,
+                sx,
+                sy,
+                dx,
+                dy,
+                r_i,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
+                rad,
+                inner,
+                opacity,
+                _pad3: 0.0,
+            };
+            self.ctx
+                .queue
+                .write_buffer(&self.clone_uniform, 0, bytemuck::bytes_of(&cp));
+            let ((in_tex, in_view), (out_tex, out_view)) = if self.working_is_b {
+                (
+                    self.working_b.as_ref().unwrap(),
+                    self.working_a.as_ref().unwrap(),
+                )
+            } else {
+                (
+                    self.working_a.as_ref().unwrap(),
+                    self.working_b.as_ref().unwrap(),
+                )
+            };
+            let bg = self
+                .ctx
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("clone_stamp_bg"),
+                    layout: &self.clone_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.clone_uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(in_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(out_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(
+                                &self.display_tex.as_ref().unwrap().1,
+                            ),
+                        },
+                    ],
+                });
+            let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_texture(
+                in_tex.as_image_copy(),
+                out_tex.as_image_copy(),
+                wgpu::Extent3d {
+                    width: dst_w,
+                    height: dst_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let side = (2 * r_i + 1) as u32;
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&self.clone_pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(side.div_ceil(16), side.div_ceil(16), 1);
+            }
+            self.ctx.queue.submit(Some(enc.finish()));
+            self.working_is_b = !self.working_is_b;
+        }
     }
 
     /// Render a multi-frame preview on GPU (`frames.len() > 1`), compositing the base
@@ -2968,6 +3151,9 @@ impl GpuPreview {
                     _pad4: 0.0,
                 };
                 self.run_detail_pass(&k, dp);
+            }
+            if !fc.clone_stamps.is_empty() {
+                self.run_clone_stamps(&fc.clone_stamps, disp_rect, rotation, dst_w, dst_h);
             }
             if self.working_is_b {
                 // Copy updated frame pixels back to working_a so subsequent frames see a consistent texture.
@@ -3990,6 +4176,94 @@ mod tests {
             println!(
                 "[GPU] Warm IR Dust slider drag (27.1 MP, detect+inpaint): {:.1?}",
                 t7.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn gpu_matches_cpu_spot_retouch() {
+        let Some(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let (w, h) = (96u32, 80u32);
+        let mut data = vec![0u16; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 3) as usize;
+                data[o] = ((x * 500 + y * 120) % 60000) as u16;
+                data[o + 1] = ((x * 200 + y * 450) % 60000) as u16;
+                data[o + 2] = ((x * 350 + y * 250) % 60000) as u16;
+            }
+        }
+        let raw = Arc::new(Image16::from_vec(w, h, 3, data).unwrap());
+        let stamps = vec![
+            imgproc::clone::CloneStamp {
+                src: [0.25, 0.30],
+                dst: [0.55, 0.50],
+                radius: 0.14,
+                feather: 0.5,
+                opacity: 1.0,
+            },
+            imgproc::clone::CloneStamp {
+                src: [0.50, 0.45],
+                dst: [0.58, 0.52],
+                radius: 0.10,
+                feather: 0.3,
+                opacity: 0.75,
+            },
+        ];
+        let base = Chain {
+            tone_input: ToneInput::Gamma {
+                gamma_in: 1.0,
+                gamma_out: 1.0,
+            },
+            ..Default::default()
+        };
+        let mut frame_chain = base.clone();
+        frame_chain.clone_stamps = stamps.clone();
+        assert!(supports_chain(&frame_chain, false));
+
+        for turns in [0i8, 1] {
+            let rot = Rotation {
+                quarter_turns: turns,
+                ..Default::default()
+            };
+            let mut gpu = GpuPreview::new(ctx.clone());
+            let (_, dw, dh) = gpu.render_frame(
+                &raw,
+                false,
+                &base,
+                (0, 0, w, h),
+                &frame_chain,
+                None,
+                &rot,
+                None,
+                None,
+                None,
+            );
+            let (_, _, gpu_px) = gpu.readback_display_rgba8().unwrap();
+
+            let mut cpu_chain = frame_chain.clone();
+            cpu_chain.rotation = Some(rot);
+            let (cpu_img, _) = cpu_chain.run(&raw, None).unwrap();
+            assert_eq!((cpu_img.width(), cpu_img.height()), (dw, dh));
+
+            let mut max_diff = 0i32;
+            for y in 0..dh {
+                let row = cpu_img.row(y);
+                for x in 0..dw {
+                    let gi = ((y * dw + x) * 4) as usize;
+                    let ci = (x * 3) as usize;
+                    for c in 0..3 {
+                        let g8 = i32::from(gpu_px[gi + c]);
+                        let c8 = i32::from(row[ci + c] >> 8);
+                        max_diff = max_diff.max((g8 - c8).abs());
+                    }
+                }
+            }
+            assert!(
+                max_diff <= 1,
+                "turns={turns}: GPU vs CPU Spot Retouch max diff {max_diff} > 1"
             );
         }
     }

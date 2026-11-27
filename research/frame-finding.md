@@ -148,10 +148,15 @@ to open light:
 3. Gap rows, two models per strip, each cleaned by a majority filter over about ±0.25 mm
    (keeps narrow 0.8–1.0 mm half-frame gaps intact):
    - negative: at least 97 % of the central 20–80 % of the strip width is base-like or
-     open light (above 60 %); rows within ±2 mm of open-light rows are excluded when
-     sampling the 99.5th-percentile film base so open-light transition borders do not
-     contaminate the orange mask [HW 2026-11-27: half-frame strip with open-light ends
-     and light-struck leader];
+     open light (above 60 %); rows within ±2 mm of open-light rows or the strip's top and
+     bottom ends are excluded when sampling the 99.5th-percentile film base so open-light
+     transition borders and holder-edge reflections do not contaminate the orange mask
+     [HW 2026-11-27: half-frame strip with open-light ends and light-struck leader; 645
+     strip with 5 bright holder-edge rows at the bottom]. The film base is tracked per
+     column across the central band (over a ±2 work-pixel window) rather than as a single
+     strip-wide scalar, because cross-strip shading on wide 120 strips (56 mm) can shift
+     the bare-film green channel by ~15 % from edge to centre [HW 2026-11-27: 645 strip
+     found 4/4 frames of 56.5–56.8 × 41.9–42.5 mm in 16 ms in both auto and 6×4.5 modes];
    - positive: not open light, and at least 97 % of the central width is below
      `min(2.5 × dark floor, 3 % of open light)`, where the dark floor is the 5th
      percentile of the strip's central film pixels (open light excluded) [HW: E100 floor

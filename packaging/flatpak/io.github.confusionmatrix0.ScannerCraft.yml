@@ -11,7 +11,7 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
-  # GPU acceleration for egui/glow
+  # GPU acceleration for egui/wgpu
   - --device=dri
   # Direct USB scanner access (/dev/bus/usb via nusb); host needs packaging/linux/70-scannercraft-epson.rules
   - --device=all
@@ -31,10 +31,13 @@ modules:
   - name: ScannerCraft
     buildsystem: simple
     build-commands:
-      - cargo --offline build --release -p gui -p app --bin ScannerCraft --bin scannercraft-cli
+      - cargo --offline build --release -p gui -p app -p raw-decoder --bin ScannerCraft --bin scannercraft-cli --bin scannercraft-raw-decoder
       - install -Dm755 target/release/ScannerCraft /app/bin/ScannerCraft
       - install -Dm755 target/release/scannercraft-cli /app/bin/scannercraft-cli
+      - install -Dm755 target/release/scannercraft-raw-decoder /app/bin/scannercraft-raw-decoder
       - install -Dm644 profiles.filmdb /app/share/scannercraft/profiles.filmdb
+      - install -Dm644 decoders/rawler.ron /app/share/scannercraft/decoders/rawler.ron
+      - install -Dm644 THIRD-PARTY-NOTICES.md /app/share/scannercraft/THIRD-PARTY-NOTICES.md
       - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.desktop /app/share/applications/io.github.confusionmatrix0.ScannerCraft.desktop
       - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.metainfo.xml /app/share/metainfo/io.github.confusionmatrix0.ScannerCraft.metainfo.xml
       - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.svg /app/share/icons/hicolor/scalable/apps/io.github.confusionmatrix0.ScannerCraft.svg

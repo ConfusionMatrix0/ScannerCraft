@@ -97,52 +97,43 @@ Delete or update it when the work below is done.
 | Parallel TIFF file loading + zero-copy `Arc::clone` in `Source::new` + 1 MB `BufReader` + parallel GPU upload packing | `fileout/src/lib.rs`, `gui/src/worker.rs`, `state.rs`, `gpu/src/lib.rs` | Eliminated 163 MB redundant DPI re-read & 380 MB deep clones |
 
 - **Open, in rough order** (details further down):
-  1. **Try in real use** the 2026-11-24 changes: the six UI fixes, Find Frames on 645
-     (leader trim, polarity vote), Batch Export names, and a full scan with the infrared
-     re-arm before every infrared pass (protocol spec §2.3).
-  2. **Holder Focus Tuning** (Tools ▸ Scanner, focus tuning spec, branch
-     `claude/scannercraft-focus-tuning-5a7007`): built and unit-tested, not yet run on the
-     scanner. Run a full sweep with Save spot scans on, then settle the spec's open
-     questions (score, 3 % flat threshold, holder repositioning).
-  3. **Film base Pick** (negative spec §5.4b): hand-test in the app, a real scan, and Q10
-     (prescan vs final-scan raw levels).
-  4. **IR Dust on E100 above 1200 ppi:** re-run the frame 4 scan, check dust removal with
-     the (0, 0) offset fallback, decide whether slides need their own infrared alignment.
+  1. ~~**Try in real use** the 2026-11-24 changes~~: **Done [HW 2026-11-27]** on a live 645
+     color-negative strip (`testdata/hw-2026-11-27/prescan_645.tif` + `frame1_645_1200.tif`
+     + `-ir.tif`). Caught and fixed a 120-holder cross-strip green shading (~15 %) +
+     holder-edge reflection bug in `NegModel` (`crates/imgproc/src/frames.rs`,
+     `research/frame-finding.md` §3a): both auto and 6×4.5 modes now find 4/4 frames and
+     4/4 film bases cleanly, and 1200 ppi RGB+IR succeeded with real infrared.
+  2. ~~**Holder Focus Tuning**~~: **Done [HW 2026-11-27]** across three real sweeps (two
+     35 mm at 2400 ppi, one medium format at 3200 ppi) with 25 saved spot TIFFs analyzed.
+     All 5 open questions in `research/focus-tuning.md` are resolved (Sobel agrees 5/5 with
+     DoG, 10.5–26.9 % corner spread validates 3 % flat threshold, holder repositioning shift
+     0.1–0.9 mm, 0.5 mm/notch, ≤1 notch corner tilt / 99.3–100.0 % common setting).
+  3. ~~**Film base Pick** (negative spec §5.4b)~~: **Done [HW 2026-11-27]**. User confirmed
+     Pick / Show / Auto behave cleanly in the app; Q10 resolved on hardware (160 ppi prescan
+     vs 1200 ppi final-scan raw levels match within 0.4–0.6 %, no scaling needed; 4/4 645
+     frames found automatically).
+  4. ~~**IR Dust on E100 above 1200 ppi**~~: **Done [HW 2026-11-27]** on a 2400 ppi E100
+     scan (`testdata/hw-2026-11-27/e100_frame4_2400.tif` + `-ir.tif`). Confirmed `(0, 0)`
+     missed small specks because the true physical IR offset at 2400 ppi was `(+3, +1)` px
+     while §1 raw NCC hit the search edge `(-4, 1)` on IR-transparent E-6 dyes. Added
+     `register_by_defects` high-pass dust-dip fallback in `crates/imgproc/src/dust/register.rs`
+     (`research/infrared-dust-removal.md` §10), which automatically recovers `(+3, +1)` on
+     E100 at 2400 ppi.
   5. ~~Lamp warm-up status~~: checked 2026-11-26 on an idle scanner; the lamp never reports
      busy (LED source), calibration took 5.4 s (protocol spec §5).
-  6. **Touchscreen Mode:** the dialogs not opened in the review (Info, Metadata, Custom
-     Negative Profile, Find Frames, Batch Export), a real touchscreen, and verifying whether
-     the Loupe stays at the last touched position as the active tool is toggled on/off (`Ctrl+T`)
-     and the tool scrollbar is moved.
-  7. **Software Dust for B&W:** redesigned on branch `soft-dust-v2` (soft-dust spec §4f:
-     per-scale robust top-hat, fixed segmentation, monotonic `Detection`/`Defect size`,
-     `Focus here` cyan brush, amber `Extension` halo in Mark mode, deferred Mark overlays
-     past desaturation, 1-ch greyscale TIFF loading) and fast-forwarded to `main` as
-     `8311a94`. Permanent spec and benchmarks live in `research/software-dust-removal.md`
-     §4f. The user's note about tools on the overview preview is now item 7a.
-  7a. ~~**Detail tools only when zoomed in**~~: done on branch `detail-tools-zoom-only`
-     (2026-11-26, user-tested in the app; frames/prescan spec §2.4–§2.5, `ui-layout.md`
-     §4a). All five detail tools (IR Dust, Software Dust, Sharpening, Grain Reduction,
-     Exposure Merge) are gated off on zoomed-out scanner overviews via `Target::detail_tools`
-     and show a zoom-in notice in each panel; loaded full-resolution files (`!from_scanner`)
-     and final scans are unaffected. `ZoomSource::scale` now uses `zoom dpi / effective
-     output ppi` (and updates live when output resolution changes while zoomed), replacing
-     the `scale < 0.85` check so screen-fit zoom prescans run Software Dust and scale
-     Sharpening accurately.
-  7b. ~~**GPU-accelerated preview pipeline (`crates/gpu` + `eframe` `wgpu`)**~~: complete on
-     `gpu-pipeline` and fast-forwarded to `main` (2026-11-26, user-tested on 27.1 MP 2400 ppi
-     scans). Covers fused tone/color (Slide Film 33³ LUT, Negative/Gamma LUT, AdobeRGB→sRGB
-     CMS, B&W Mix + toning, Gradation + GammaCorrection LUT, all 6 Picture Settings including
-     1/4-res Highlights/Shadows blur, general Saturation), Sharpening (USM including Threshold),
-     Classic Grain Reduction, multi-frame GPU preview, cached GPU handoff for Exposure Merge,
-     full GPU Software Dust (`analyze`, Mark overlay, Correct patch-copy `repair`), full GPU
-     Infrared Dust Removal (detect, gain, region grow, extend, onion-peel inpaint, Mark
-     overlay), and parallelized TIFF file loading — all with zero-copy `egui-wgpu` display
-     and CPU-vs-GPU parity tests. Only Spot Retouch (`clone_stamps`) remains on CPU fallback.
+  6. **Touchscreen Mode:** Replaced the last 5 raw `.small_button()` calls in *Metadata*,
+     *Negative Profile Editor*, *Presets*, and *Frame Sets* with `small_btn(touch, …)` and
+     confirmed via code audit that `densito` / `densito_at` persist across `Ctrl+T` and tool
+     scrollbar movement. Still open: testing on a real touchscreen device.
+  7b. ~~**GPU Spot Retouch (`clone_stamps`)**~~: **Done (2026-11-27)** (`crates/gpu/src/shaders/clone_stamp.wgsl`,
+     `crates/gpu/src/lib.rs`, GPU-vs-CPU parity test `gpu_matches_cpu_spot_retouch` passes for
+     unrotated and rotated frames). The entire preview pipeline now runs on GPU.
   8. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
      quality mapping [I].
-  9. Not started (README status): holder slot templates, reflective scanning, Linux and
-     macOS hardware testing, installers and release builds, other models, the licence.
+  9. Not started (README status): holder slot templates (empty holder prescans), reflective
+     (flatbed) scanning, sheet film on glass, Linux and macOS hardware testing, Windows
+     installer / release builds (Flatpak manifest updated 2026-11-27 to include
+     `scannercraft-raw-decoder` + `decoders/rawler.ron`), other models, the licence.
   - Done since 2026-11-22: real color negative scan; slide automatics (ours kept, the reference software's judged worse); Exposure Merge per-channel gain; Touchscreen Mode built and
     reviewed; dust brush; infrared lock-up fixed (`FS S` / `ESC #` re-arm).
   - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
