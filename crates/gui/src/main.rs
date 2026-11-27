@@ -57,11 +57,28 @@ fn main() -> eframe::Result {
         None
     };
 
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(mut setup) = wgpu_options.wgpu_setup {
+        setup.device_descriptor = Arc::new(|adapter| eframe::wgpu::DeviceDescriptor {
+            label: Some("ScannerCraft wgpu device"),
+            required_features: eframe::wgpu::Features::empty(),
+            // Use the adapter's real limits (e.g. 16384 px textures on DX12/Vulkan/Metal)
+            // instead of the 8192 px default so 45+ MP camera RAWs (like 8256×5504 NEFs)
+            // stay on the GPU fast path and never exceed texture limits.
+            required_limits: adapter.limits(),
+            memory_hints: eframe::wgpu::MemoryHints::Performance,
+            trace: eframe::wgpu::Trace::Off,
+            experimental_features: eframe::wgpu::ExperimentalFeatures::disabled(),
+        });
+        wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
+    }
+
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("ScannerCraft – Epson Perfection V800/V850 / GT-X980")
             .with_inner_size([1500.0, 950.0])
             .with_min_inner_size([1000.0, 640.0]),
+        wgpu_options,
         ..Default::default()
     };
     eframe::run_native(

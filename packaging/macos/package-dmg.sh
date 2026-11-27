@@ -29,6 +29,13 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$DMG_STAGE"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/ScannerCraft"
 chmod +x "$APP_DIR/Contents/MacOS/ScannerCraft"
 
+# Companion camera RAW decoder binary (optional if built alongside ScannerCraft)
+RAW_DECODER_BIN="$(dirname "$BIN_PATH")/scannercraft-raw-decoder"
+if [[ -f "$RAW_DECODER_BIN" ]]; then
+  cp "$RAW_DECODER_BIN" "$APP_DIR/Contents/MacOS/scannercraft-raw-decoder"
+  chmod +x "$APP_DIR/Contents/MacOS/scannercraft-raw-decoder"
+fi
+
 # Guard against accidental dynamic links to Homebrew / non-system dylibs
 echo "Linked libraries:"
 otool -L "$APP_DIR/Contents/MacOS/ScannerCraft"
@@ -44,6 +51,9 @@ sed "s|<string>0.1.0</string>|<string>${VERSION}</string>|g" \
 
 # Runtime resources (gui/src/build.rs searches Contents/Resources/profiles.filmdb)
 cp "$ROOT_DIR/profiles.filmdb" "$APP_DIR/Contents/Resources/profiles.filmdb"
+if [[ -d "$ROOT_DIR/decoders" ]]; then
+  cp -R "$ROOT_DIR/decoders" "$APP_DIR/Contents/Resources/decoders"
+fi
 if [[ -f "$ROOT_DIR/THIRD-PARTY-NOTICES.md" ]]; then
   cp "$ROOT_DIR/THIRD-PARTY-NOTICES.md" "$APP_DIR/Contents/Resources/THIRD-PARTY-NOTICES.md"
 fi

@@ -484,10 +484,16 @@ fn clean(a: CleanArgs) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn default_registry() -> filein::DecoderRegistry {
+    filein::DecoderRegistry::with_plugin_dirs(&filein::DecoderRegistry::default_search_dirs(None))
+}
+
 fn invert(a: InvertArgs) -> Result<()> {
     use imgproc::negative::{self, Profile, Settings};
-    let img =
-        fileout::load_tiff16(&a.input).with_context(|| format!("reading {}", a.input.display()))?;
+    let img = default_registry()
+        .load_default(&a.input)
+        .with_context(|| format!("reading {}", a.input.display()))?
+        .image;
     if img.channels() != 3 && img.channels() != 1 {
         bail!("inversion needs an RGB or grey scan");
     }
@@ -528,9 +534,11 @@ fn invert(a: InvertArgs) -> Result<()> {
 
 fn frames(a: FramesArgs) -> Result<()> {
     use imgproc::frames::{FindOptions, Polarity, find_frames_typed};
-    let img =
-        fileout::load_tiff16(&a.input).with_context(|| format!("reading {}", a.input.display()))?;
-    let dpi = a.dpi.or_else(|| fileout::tiff_dpi(&a.input)).unwrap_or(300);
+    let loaded = default_registry()
+        .load_default(&a.input)
+        .with_context(|| format!("reading {}", a.input.display()))?;
+    let img = loaded.image;
+    let dpi = a.dpi.or(loaded.dpi).unwrap_or(300);
     let o = FindOptions {
         dpi,
         polarity: if a.positive {

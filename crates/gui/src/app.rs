@@ -113,6 +113,31 @@ enum Action {
     Redo,
 }
 
+/// Downscale an `egui::ColorImage` if either side exceeds the GPU's `max_texture_dimension_2d`,
+/// preventing `egui-wgpu` from panicking on oversized CPU-fallback previews.
+fn clamp_color_image(image: egui::ColorImage, max_dim: usize) -> egui::ColorImage {
+    let [w, h] = image.size;
+    if w <= max_dim && h <= max_dim {
+        return image;
+    }
+    let scale = (max_dim as f64 / w.max(h) as f64).min(1.0);
+    let nw = ((w as f64 * scale).floor() as usize).max(1);
+    let nh = ((h as f64 * scale).floor() as usize).max(1);
+    let mut pixels = Vec::with_capacity(nw * nh);
+    for y in 0..nh {
+        let sy = (y * h / nh).min(h - 1);
+        for x in 0..nw {
+            let sx = (x * w / nw).min(w - 1);
+            pixels.push(image.pixels[sy * w + sx]);
+        }
+    }
+    egui::ColorImage {
+        size: [nw, nh],
+        source_size: egui::vec2(nw as f32, nh as f32),
+        pixels,
+    }
+}
+
 /// Find Frames ▸ film formats: label and nominal frame length along the strip in mm.
 /// Lowest automatic prescan resolution (our addition to frames/prescan spec §2.1). Fitting
 /// the holder to a small or half-width window, or a rotated view, gave 150–160 ppi on the
@@ -508,6 +533,8 @@ pub struct App {
     frame_number_corners: crate::state::FrameNumberCorners,
     /// Tools ▸ Scanner ▸ Holder Focus Tuning, while open (focus tuning spec).
     focus_tune: Option<focus_tune::FocusTune>,
+    /// Modular file input decoder registry (built-in TIFF/Linear DNG + runtime plugins).
+    decoders: Arc<filein::DecoderRegistry>,
 }
 
 impl App {
@@ -520,7 +547,10 @@ impl App {
         // zoom the preview only
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         add_symbol_fallback(&cc.egui_ctx);
-        let workers = worker::start(cc.egui_ctx.clone());
+        let decoders = Arc::new(filein::DecoderRegistry::with_plugin_dirs(
+            &filein::DecoderRegistry::default_search_dirs(Some(&crate::persist::config_dir())),
+        ));
+        let workers = worker::start(cc.egui_ctx.clone(), Arc::clone(&decoders));
         let (wgpu_render_state, gpu) = match cc.wgpu_render_state.clone() {
             Some(rs) => {
                 let ctx = gpu::GpuContext::from_shared(
@@ -657,6 +687,7 @@ impl App {
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: crate::state::FrameNumberCorners::default(),
             focus_tune: None,
+            decoders,
         };
         // Restore persistent preferences from `prefs.ron`.
         let prefs = crate::persist::load_prefs();
@@ -1494,8 +1525,15 @@ impl App {
                         {
                             self.overview_image = Some(image.clone());
                         }
+                        let max_dim = self
+                            .gpu
+                            .as_ref()
+                            .map_or(8192, gpu::GpuPreview::max_texture_dim)
+                            as usize;
+                        let image = clamp_color_image(image, max_dim);
                         let tex = ctx.load_texture("preview", image, egui::TextureOptions::LINEAR);
                         if let Some(before) = before {
+                            let before = clamp_color_image(before, max_dim);
                             let btex = ctx.load_texture(
                                 "preview_before",
                                 before,
@@ -1799,11 +1837,13 @@ impl App {
     fn do_action(&mut self, a: Action, ctx: &egui::Context) {
         match a {
             Action::Open => {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("TIFF", &["tif", "tiff"])
-                    .set_title("Open raw scan")
-                    .pick_file()
-                {
+                let mut dialog = rfd::FileDialog::new().set_title("Open image or RAW file");
+                let filters = self.decoders.file_filters();
+                for (label, exts) in &filters {
+                    let refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+                    dialog = dialog.add_filter(label, &refs);
+                }
+                if let Some(p) = dialog.pick_file() {
                     self.start_task(Task::Load(p), "Loading");
                 }
             }

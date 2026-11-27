@@ -1,0 +1,20 @@
+[package]
+name = "raw-decoder"
+description = "Standalone companion camera RAW decoder for ScannerCraft (wraps rawler)"
+version.workspace = true
+edition.workspace = true
+license = "LGPL-2.1-only"
+publish.workspace = true
+
+[[bin]]
+name = "scannercraft-raw-decoder"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+rawler = "0.7"
+tiff.workspace = true
+
+[lints]
+workspace = true

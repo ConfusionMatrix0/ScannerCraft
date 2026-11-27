@@ -72,7 +72,8 @@ impl App {
                 .on_hover_text("Unit of the position");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can = self.processed.is_some();
+                let can =
+                    self.processed.is_some() || (self.gpu_active && self.gpu_display_tex.is_some());
                 // film base (negative spec §5.4b): Auto, Pick, Show, right to left
                 let base_ok = can && self.film_base_applies();
                 let nb = self.settings().neg_base.clone();
@@ -579,11 +580,20 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, Color32::from_gray(30));
-        let Some(proc) = &self.processed else { return };
         if self.densito.is_none() {
             return;
         }
-        let (w, h) = (i64::from(proc.width()), i64::from(proc.height()));
+        let (w_u32, h_u32) = if let Some(proc) = &self.processed {
+            (proc.width(), proc.height())
+        } else if self.gpu_active
+            && let Some(gpu) = &self.gpu
+            && let Some(dims) = gpu.display_dims()
+        {
+            dims
+        } else {
+            return;
+        };
+        let (w, h) = (i64::from(w_u32), i64::from(h_u32));
         // display-normalised `densito_at` through `texture_area`, so zooming keeps the
         // exact pixels under the cursor
         let tex = self.display_rect_of(self.texture_area);
@@ -591,27 +601,56 @@ impl App {
         let pv = ((self.densito_at.y - tex.min.y) / tex.height().max(1e-6)).clamp(0.0, 0.9999);
         let (cx, cy) = ((pu * w as f32) as i64, (pv * h as f32) as i64);
         let cell = size / LOUPE_CELLS as f32;
-        let ch = proc.channels() as usize;
-        for j in 0..LOUPE_CELLS {
-            for i in 0..LOUPE_CELLS {
-                let (x, y) = (cx + i - LOUPE_CELLS / 2, cy + j - LOUPE_CELLS / 2);
-                if !(0..w).contains(&x) || !(0..h).contains(&y) {
-                    continue;
+        let edge = |k: i64| (k as f32 * cell).round();
+        if let Some(proc) = &self.processed {
+            let ch = proc.channels() as usize;
+            for j in 0..LOUPE_CELLS {
+                for i in 0..LOUPE_CELLS {
+                    let (x, y) = (cx + i - LOUPE_CELLS / 2, cy + j - LOUPE_CELLS / 2);
+                    if !(0..w).contains(&x) || !(0..h).contains(&y) {
+                        continue;
+                    }
+                    let p = &proc.row(y as u32)[x as usize * ch..x as usize * ch + ch];
+                    let g = |c: usize| (p[c.min(ch - 1)] >> 8) as u8;
+                    let r = Rect::from_min_max(
+                        rect.min + Vec2::new(edge(i), edge(j)),
+                        rect.min + Vec2::new(edge(i + 1), edge(j + 1)),
+                    );
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(g(0), g(1), g(2)),
+                    );
                 }
-                let p = &proc.row(y as u32)[x as usize * ch..x as usize * ch + ch];
-                let g = |c: usize| (p[c.min(ch - 1)] >> 8) as u8;
-                // whole-point cell edges, so cells that do not divide `size` evenly
-                // still meet without hairline seams
-                let edge = |k: i64| (k as f32 * cell).round();
-                let r = Rect::from_min_max(
-                    rect.min + Vec2::new(edge(i), edge(j)),
-                    rect.min + Vec2::new(edge(i + 1), edge(j + 1)),
-                );
-                ui.painter().rect_filled(
-                    r,
-                    CornerRadius::ZERO,
-                    Color32::from_rgb(g(0), g(1), g(2)),
-                );
+            }
+        } else if let Some(gpu) = &self.gpu {
+            let x0 = (cx - LOUPE_CELLS / 2).max(0) as u32;
+            let y0 = (cy - LOUPE_CELLS / 2).max(0) as u32;
+            let x1 = (cx + LOUPE_CELLS / 2 + 1).min(w) as u32;
+            let y1 = (cy + LOUPE_CELLS / 2 + 1).min(h) as u32;
+            if let Some((pw, _ph, patch)) = gpu.readback_display_patch(x0, y0, x1 - x0, y1 - y0) {
+                for j in 0..LOUPE_CELLS {
+                    for i in 0..LOUPE_CELLS {
+                        let (x, y) = (cx + i - LOUPE_CELLS / 2, cy + j - LOUPE_CELLS / 2);
+                        if !(i64::from(x0)..i64::from(x1)).contains(&x)
+                            || !(i64::from(y0)..i64::from(y1)).contains(&y)
+                        {
+                            continue;
+                        }
+                        let idx = ((y - i64::from(y0)) as usize * pw as usize
+                            + (x - i64::from(x0)) as usize)
+                            * 4;
+                        let r = Rect::from_min_max(
+                            rect.min + Vec2::new(edge(i), edge(j)),
+                            rect.min + Vec2::new(edge(i + 1), edge(j + 1)),
+                        );
+                        ui.painter().rect_filled(
+                            r,
+                            CornerRadius::ZERO,
+                            Color32::from_rgb(patch[idx], patch[idx + 1], patch[idx + 2]),
+                        );
+                    }
+                }
             }
         }
         let half = cell * (self.densito_radius as f32 + 0.5);
@@ -622,7 +661,7 @@ impl App {
             StrokeKind::Outside,
         );
         // one cell is one preview pixel
-        let src_px_per_cell = self.src_px_per_image_px(proc.width(), proc.height());
+        let src_px_per_cell = self.src_px_per_image_px(w_u32, h_u32);
         let pts_per_src = cell / src_px_per_cell.max(1e-6);
         let first = Vec2::new((cx - LOUPE_CELLS / 2) as f32, (cy - LOUPE_CELLS / 2) as f32);
         let to_view = |d: Pos2| {

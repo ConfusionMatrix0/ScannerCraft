@@ -14,6 +14,7 @@ path = "src/main.rs"
 imgproc.workspace = true
 pipeline.workspace = true
 fileout.workspace = true
+filein.workspace = true
 colormgmt.workspace = true
 gpu.workspace = true
 scan-proto.workspace = true

@@ -1209,9 +1209,9 @@ impl App {
         let Some(before_img) = self.densito_before_image() else {
             return;
         };
-        let (Some(_), Some(proc)) = (&self.source, &self.processed) else {
+        if self.source.is_none() {
             return;
-        };
+        }
         if !(0.0..1.0).contains(&d.x) || !(0.0..1.0).contains(&d.y) {
             return;
         }
@@ -1238,7 +1238,32 @@ impl App {
         let tex_disp = self.display_rect_of(self.texture_area);
         let pu = ((d.x - tex_disp.min.x) / tex_disp.width().max(1e-6)).clamp(0.0, 0.9999);
         let pv = ((d.y - tex_disp.min.y) / tex_disp.height().max(1e-6)).clamp(0.0, 0.9999);
-        let after = px(proc, pu, pv);
+        let after = if let Some(proc) = &self.processed {
+            px(proc, pu, pv)
+        } else if self.gpu_active
+            && let Some(gpu) = &self.gpu
+            && let Some((gw, gh)) = gpu.display_dims()
+        {
+            let cx = ((pu * gw as f32) as i64).clamp(0, i64::from(gw) - 1);
+            let cy = ((pv * gh as f32) as i64).clamp(0, i64::from(gh) - 1);
+            let x0 = (cx - r).max(0) as u32;
+            let y0 = (cy - r).max(0) as u32;
+            let x1 = (cx + r + 1).min(i64::from(gw)) as u32;
+            let y1 = (cy + r + 1).min(i64::from(gh)) as u32;
+            let Some((_, _, patch)) = gpu.readback_display_patch(x0, y0, x1 - x0, y1 - y0) else {
+                return;
+            };
+            let (mut sum, mut n) = ([0u64; 3], 0u64);
+            for rgba in patch.as_chunks::<4>().0 {
+                sum[0] += u64::from(u16::from(rgba[0]) * 0x101);
+                sum[1] += u64::from(u16::from(rgba[1]) * 0x101);
+                sum[2] += u64::from(u16::from(rgba[2]) * 0x101);
+                n += 1;
+            }
+            sum.map(|s| (s / n.max(1)) as u16)
+        } else {
+            return;
+        };
         let (u, v) = self.orientation.to_source(d.x, d.y);
         let before = px(&before_img, u, v);
         self.densito = Some((before, after, (u, v)));

@@ -14,6 +14,7 @@ scan-usb = { path = "crates/scan-usb" }
 imgproc = { path = "crates/imgproc" }
 pipeline = { path = "crates/pipeline" }
 fileout = { path = "crates/fileout" }
+filein = { path = "crates/filein" }
 colormgmt = { path = "crates/colormgmt" }
 gpu = { path = "crates/gpu" }
 

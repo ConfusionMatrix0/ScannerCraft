@@ -17,6 +17,7 @@ scan-usb.workspace = true
 imgproc.workspace = true
 pipeline.workspace = true
 fileout.workspace = true
+filein.workspace = true
 colormgmt.workspace = true
 anyhow.workspace = true
 clap.workspace = true

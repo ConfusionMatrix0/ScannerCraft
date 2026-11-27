@@ -34,3 +34,13 @@ PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS 
 FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+## Companion camera RAW decoder: `scannercraft-raw-decoder` (`crates/raw-decoder`)
+
+The standalone companion executable `scannercraft-raw-decoder` uses **rawler**
+(https://github.com/dnglab/dnglab), which is licensed under the GNU Lesser General
+Public License v2.1 (LGPL-2.1-only). `scannercraft-raw-decoder` is built and invoked as a
+separate executable via ScannerCraft's external decoder plugin interface (`decoders/rawler.ron`)
+and is not statically linked into `ScannerCraft`. Users may modify or replace
+`scannercraft-raw-decoder` independently without rebuilding `ScannerCraft`.

@@ -1,0 +1,41 @@
+(
+    id: "rawler",
+    name: "Camera RAW (rawler)",
+    category: "Camera RAW",
+    extensions: [
+        "dng",
+        "cr3", "cr2", "crw",
+        "nef", "nrw",
+        "arw", "srf", "sr2",
+        "raf",
+        "orf",
+        "rw2", "raw",
+        "rwl",
+        "pef", "ptx",
+        "3fr", "fff",
+        "iiq",
+        "mef", "mos",
+        "mrw",
+        "srw",
+        "dcr", "kdc", "k25", "dcs",
+        "erf",
+        "x3f",
+        "ari", "bay",
+    ],
+    magic: [
+        // ISO BMFF 'ftypcrx ' (Canon CR3)
+        (offset: 4, hex: "6674797063727820"),
+        // Fujifilm RAF header "FUJIFILMCCD-RAW "
+        (offset: 0, hex: "46554a4946494c4d4343442d52415720"),
+    ],
+    priority: 60,
+    command: "scannercraft-raw-decoder",
+    args: [
+        "--input", "{input}",
+        "--output", "{output}",
+        "--wb", "{wb}",
+        "--cameras-dir", "{cameras_dir}",
+    ],
+    output_format: Tiff16File,
+    timeout_secs: 120,
+)

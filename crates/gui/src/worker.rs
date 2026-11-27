@@ -812,7 +812,7 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
     Ok((after, after_disp, before_disp, out_post_dust))
 }
 
-pub fn start(ctx: egui::Context) -> Workers {
+pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Workers {
     let (msg_tx, rx) = channel::<Msg>();
     let (preview_tx, preview_rx) = channel::<PreviewJob>();
     let (task_tx, task_rx) = channel::<Task>();
@@ -849,7 +849,7 @@ pub fn start(ctx: egui::Context) -> Workers {
         while let Ok(task) = task_rx.recv() {
             stop.store(false, Ordering::SeqCst);
             let r = match task {
-                Task::Load(p) => load(&p).map(|s| Msg::Loaded(Box::new(s))),
+                Task::Load(p) => load(&p, &decoders).map(|s| Msg::Loaded(Box::new(s))),
                 Task::Prescan {
                     holder,
                     dpi,
@@ -1076,10 +1076,10 @@ fn sibling(path: &std::path::Path, suffix: &str) -> PathBuf {
     path.with_file_name(format!("{stem}{suffix}{ext}"))
 }
 
-/// Load a raw color or greyscale scan with its infrared (inside the file or "<name>-ir")
-/// and long exposure ("<name>-long"), if present. 1-channel greyscale scans are expanded
-/// to 3-channel RGB so the preview and filter pipeline can open B&W RAW TIFFs directly.
-fn load(path: &std::path::Path) -> Result<Source> {
+/// Load a raw scan, Linear DNG, or camera RAW file via the modular `filein::DecoderRegistry`,
+/// along with its infrared (embedded or sibling `_ir`/`-ir`) and long exposure (`-long`) in
+/// parallel. 1-channel greyscale inputs are expanded to 3-channel RGB for the preview pipeline.
+fn load(path: &std::path::Path, decoders: &filein::DecoderRegistry) -> Result<Source> {
     // Discover sibling _ir / -long files up front so they decode in parallel with `path`.
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ir_sibling = [
@@ -1093,25 +1093,25 @@ fn load(path: &std::path::Path) -> Result<Source> {
     let long_sibling = Some(sibling(path, "-long")).filter(|p| p.exists());
 
     let (main_res, (sib_ir, long)) = rayon::join(
-        || fileout::load_with_infrared_and_dpi(path),
+        || decoders.load_default(path),
         || {
             rayon::join(
                 || {
                     ir_sibling
                         .as_deref()
-                        .and_then(|p| fileout::load_tiff16(p).ok())
+                        .and_then(|p| filein::tiff::load_tiff16(p).ok())
                 },
                 || {
                     long_sibling
                         .as_deref()
-                        .and_then(|p| fileout::load_tiff16(p).ok())
+                        .and_then(|p| filein::tiff::load_tiff16(p).ok())
                 },
             )
         },
     );
 
-    let (full, embedded_ir, dpi) =
-        main_res.with_context(|| format!("reading {}", path.display()))?;
+    let loaded = main_res.with_context(|| format!("reading {}", path.display()))?;
+    let (full, embedded_ir, dpi) = (loaded.image, loaded.infrared, loaded.dpi);
     let full = match full.channels() {
         3 => full,
         1 => {

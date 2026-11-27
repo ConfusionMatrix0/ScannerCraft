@@ -1,10 +1,22 @@
-# Session handoff (2026-11-27, after macOS Apple Silicon .dmg build & verification)
+# Session handoff (2026-11-27, after modular file input & camera RAW expansion)
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest milestone: macOS Apple Silicon `.dmg` build (done; awaiting friend's test notes)
+## Latest milestone: Modular file input & camera RAW support (`file-expansion`, fast-forwarded to `main`)
+
+- **Done (user-tested on 45 MP Nikon `.nef` files):**
+  - Added spec `research/file-input.md` (and updated `research/README.md`).
+  - Created `crates/filein` (`unsafe_code = "deny"`): unified `LoadedImage` / `InputDecoder` trait / `DecoderRegistry` with header probing, dynamic file-dialog filter generation, built-in `TiffDecoder` (RAW + IR+IR, BigTIFF, DPI) and `LinearDngDecoder` (reads full-res `SubIFD[0]` uncompressed `LinearRaw`), and zero-rebuild `ExternalDecoder` (`decoders/*.ron` manifests, direct `Command` with `CREATE_NO_WINDOW` on Windows, `Tiff16File` / `Ppm16Stdout` handoff).
+  - Created standalone companion binary crate `crates/raw-decoder` (`scannercraft-raw-decoder`, `rawler 0.7.2`, LGPL-2.1-only) + `decoders/rawler.ron` + `decoders/README.md` supporting 31 camera RAW extensions (`.nef`, `.cr3`, `.cr2`, `.arw`, `.raf`, `.orf`, `.rw2`, `.pef`, `.dng`, `.3fr`, `.iiq`, etc.) developed to linear 16-bit RGB TIFF at 300 ppi. Isolates LGPL-2.1 from `ScannerCraft` and allows upgrading/adding camera RAW decoders without rebuilding `ScannerCraft`.
+  - Wired `filein::DecoderRegistry` into `crates/gui` (`app.rs`, `worker.rs`) and `crates/app` (`scannercraft-cli`), plus `packaging/macos/package-dmg.sh`, `.github/workflows/macos-release.yml`, and `THIRD-PARTY-NOTICES.md`.
+  - Fixed two GUI/GPU issues surfaced during 45 MP `.nef` (`8256×5504`) testing:
+    1. Requested `adapter.limits()` in `crates/gui/src/main.rs` (raising `max_texture_dimension_2d` from 8192 → 16384 on DX12/Vulkan/Metal) and added `clamp_color_image` before `ctx.load_texture` in `app.rs` so oversized images never panic `egui-wgpu`.
+    2. Added sub-millisecond `GpuPreview::readback_display_patch` (`crates/gpu/src/lib.rs`) and wired it into `sample_densitometer` (`canvas.rs`) and `loupe_view_cells` / `preview_status_bar` (`loupe.rs`), restoring both Loupes, `X`/`Y`, R/G/B/K readings, and status-bar buttons on the GPU fast path.
+  - Format, clippy (`-D warnings`), and all **271** workspace tests pass (7 ignored diagnostics/benchmarks).
+
+## Previous milestone: macOS Apple Silicon `.dmg` build (done; awaiting friend's test notes)
 
 - **Done (on `main`, pushed as `6d20a43`):**
   - Added manual (`workflow_dispatch`) GitHub Actions workflow `.github/workflows/macos-release.yml`

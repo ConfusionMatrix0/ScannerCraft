@@ -182,8 +182,11 @@ pub struct ProcessArgs {
 }
 
 pub fn process(a: ProcessArgs) -> Result<()> {
-    let (raw, embedded_ir) = fileout::load_with_infrared(&a.input)
+    let reg = crate::default_registry();
+    let loaded = reg
+        .load_default(&a.input)
         .with_context(|| format!("reading {}", a.input.display()))?;
+    let (raw, embedded_ir) = (loaded.image, loaded.infrared);
     let grey = match raw.channels() {
         3 => false,
         1 => true,

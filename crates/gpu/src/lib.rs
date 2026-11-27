@@ -3015,6 +3015,77 @@ impl GpuPreview {
         self.display_tex.as_ref().map(|(_, v)| v)
     }
 
+    pub fn display_dims(&self) -> Option<(u32, u32)> {
+        self.dst_dims
+    }
+
+    /// Synchronous readback of a small rectangular patch `(x0, y0, pw, ph)` from
+    /// `display_tex` as RGBA8 bytes (for the Loupe and Densitometer without reading back
+    /// the full texture). Clamps the requested rectangle to `display_tex` bounds.
+    pub fn readback_display_patch(
+        &self,
+        x0: u32,
+        y0: u32,
+        pw: u32,
+        ph: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let (w, h) = self.dst_dims?;
+        if x0 >= w || y0 >= h || pw == 0 || ph == 0 {
+            return None;
+        }
+        let cw = pw.min(w - x0);
+        let ch = ph.min(h - y0);
+        let tex = &self.display_tex.as_ref()?.0;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let unpadded = cw * 4;
+        let padded = unpadded.div_ceil(align) * align;
+        let buf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback_display_patch"),
+            size: u64::from(padded) * u64::from(ch),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(ch),
+                },
+            },
+            wgpu::Extent3d {
+                width: cw,
+                height: ch,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.ctx.queue.submit(Some(enc.finish()));
+        let slice = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().ok()?.ok()?;
+        let data = slice.get_mapped_range().ok()?;
+        let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+        for y in 0..ch as usize {
+            let start = y * padded as usize;
+            out.extend_from_slice(&data[start..start + unpadded as usize]);
+        }
+        drop(data);
+        buf.unmap();
+        Some((cw, ch, out))
+    }
+
     pub fn before_view(&self) -> Option<&wgpu::TextureView> {
         self.before_tex.as_ref().map(|(_, v)| v)
     }
