@@ -1,24 +1,67 @@
-# Session handoff (2026-11-22, after the slide holder and Kodachrome work)
+# Session handoff (2026-11-26, after GPU pipeline & file-loading optimizations)
 
-For the next Claude session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
+For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
+## Next job: macOS build for a friend to test
+
+- **Goal:** Produce a runnable macOS build of `ScannerCraft` for a friend to test (confirm
+  with the user whether the friend is on Apple Silicon, Intel, or needs a universal binary,
+  and whether they want a `.dmg` or `.zip` containing `ScannerCraft.app`).
+- **How to build without a local Mac:** Add a manual (`workflow_dispatch`) GitHub Actions
+  workflow (e.g. `.github/workflows/macos-release.yml` running on `macos-latest`) that:
+  1. Runs `cargo build --release -p gui` (optionally both `aarch64-apple-darwin` and
+     `x86_64-apple-darwin` merged with `lipo` if universal is desired).
+  2. Packages `target/release/ScannerCraft` into `ScannerCraft.app/Contents/MacOS/ScannerCraft`
+     with a minimal `Info.plist` (high-DPI `NSHighResolutionCapable`, bundle ID, version,
+     and `.icns` icon if available).
+  3. Ad-hoc signs (`codesign --force --deep --sign - ScannerCraft.app`) so Apple Silicon
+     allows execution, then packs into a `.zip` or `.dmg` (`hdiutil create`) and uploads via
+     `actions/upload-artifact`.
+  4. **Gatekeeper note for the friend:** Since it is ad-hoc signed (not notarized), macOS
+     quarantine will flag a downloaded app until they run
+     `xattr -cr /path/to/ScannerCraft.app` (or System Settings ▸ Privacy & Security ▸ Open
+     Anyway).
+- **Platform notes to verify on macOS:**
+  - `eframe` `wgpu` + `crates/gpu` WGSL shaders run on **Metal** via `naga` (verify clean
+    compilation and `cargo test --workspace` on `macos-latest`, including headless GPU
+    parity tests if Metal adapter is available on the runner).
+  - `scan-usb` uses `nusb` directly on macOS (no vendor driver needed; open check: whether
+    macOS `Image Capture` / `ICADeviceBrowser` claims the Epson GT-X980).
+  - `main` is currently **12+ commits ahead of `origin/main`** (not pushed yet); ask the
+    user before pushing `main` and triggering the manual workflow.
+
 ## Where things stand
 
-- Everything is on `main` (last pushed 2026-11-24, `f3e9184`). The GitHub history was
-  replaced on 2026-11-22 by one commit (neutral naming throughout); later work is
-  fast-forwarded on top. Push only when the user says. **CI is manual-only**: builds run
-  locally, and pushing does not start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run
-  workflow) only when the user asks. Work in a branch from `main` and fast-forward `main`
-  only when the user says so.
-- Format, clippy and all 237 tests pass (3 ignored diagnostics).
+- Everything is on `main` (`38e0ea5`, local — ahead of `origin/main`; last pushed
+  2026-11-24). Push only when the user says. **CI is manual-only**: builds run locally, and
+  pushing does not start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow)
+  only when the user asks. Work in a branch from `main` and fast-forward `main` only when
+  the user says so.
+- Format, clippy (0 warnings) and all **265** workspace tests pass (7 ignored
+  diagnostics/benchmarks).
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
-  `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README) and
+  `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),
   `spectral_film_lut/` (film source data for `tools/import_spectral_film_lut.py`, plus
-  `src/spectral_film_lut/data/reversal_film/` for `tools/import_slide_dyes.py`), and
-  `slide-2026-11-22/` (Kodachrome 64 RAW, RAW + IR and the reference software's output, with a
-  README giving the commands and expected numbers).
+  `src/spectral_film_lut/data/reversal_film/` for `tools/import_slide_dyes.py`),
+  `slide-2026-11-22/` (Kodachrome 64 RAW, RAW + IR and the reference software's output), and
+  `slide_raw-2026-11-26/` (`Test Image 1 RAW.tif` + `_ir.tif`, 5230×5188, 27.1 MP, 2400 ppi
+  benchmark file).
+
+### Completed in 2026-11-26 session (all fast-forwarded to `main`)
+
+| Work | Where | Benchmarks (27.1 MP, 2400 ppi) / State |
+|---|---|---|
+| Detail tools gated off on zoomed-out scanner overviews (item 7a) | `gui/src/build.rs`, `app.rs`, `panels.rs`, `research/frames-prescan.md`, `ui-layout.md` | Done & user-tested |
+| Software Dust CPU Tier 1–3 optimizations | `imgproc/src/softdust.rs` | `analyze` 1.5 s → 1.2 s; `repair` 3.4 s → 229 ms; `paint_marks` 1.3 s → 81 ms |
+| `eframe` `wgpu` switch + `ui_proxy` UI-thread offload (Phase 0) | `gui/Cargo.toml`, `state.rs`, `app.rs`, `panels.rs` | Smooth 60 fps frame drag/resize |
+| `crates/gpu`: fused tone/color, Slide Film 33³ LUT, Negative CMS, B&W Mix, Saturation, GammaCorrection, 1/4-res Highlights/Shadows blur, USM (incl. Threshold), Grain, Mark overlay, multi-frame preview (Phases 1–2+) | `crates/gpu/src/lib.rs`, `shaders/tone_color.wgsl`, `basic_blur.wgsl`, `detail_filters.wgsl`, `mark_overlay.wgsl` | Warm Shadows + USM drag: **9.9 ms** (>100 fps) |
+| `crates/gpu`: Software Dust `analyze()` & `repair()` on GPU (Phase 3) | `crates/gpu/src/softdust.rs`, `shaders/softdust_analyze.wgsl`, `softdust_repair.wgsl` | Cold `analyze`: **334 ms**; `repair` + render: **93 ms** (17 ms prep + 75 ms GPU) |
+| `crates/gpu`: Infrared Dust Removal on GPU (detect, gain, region grow, extend, onion-peel inpaint, Mark overlay) | `crates/gpu/src/irdust.rs`, `shaders/irdust.wgsl` | Cold: **115 ms** (8.3× vs 961 ms CPU); warm slider drag: **49.5 ms** (19.4×) |
+| Exposure Merge cached GPU handoff | `gui/src/worker.rs`, `app.rs`, `gpu/src/lib.rs` | Downstream edits stay real-time on GPU |
+| Parallel TIFF file loading + zero-copy `Arc::clone` in `Source::new` + 1 MB `BufReader` + parallel GPU upload packing | `fileout/src/lib.rs`, `gui/src/worker.rs`, `state.rs`, `gpu/src/lib.rs` | Eliminated 163 MB redundant DPI re-read & 380 MB deep clones |
+
 - **Open, in rough order** (details further down):
   1. **Try in real use** the 2026-11-24 changes: the six UI fixes, Find Frames on 645
      (leader trim, polarity vote), Batch Export names, and a full scan with the infrared
