@@ -29,6 +29,16 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$DMG_STAGE"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/ScannerCraft"
 chmod +x "$APP_DIR/Contents/MacOS/ScannerCraft"
 
+# Guard against accidental dynamic links to Homebrew / non-system dylibs
+echo "Linked libraries:"
+otool -L "$APP_DIR/Contents/MacOS/ScannerCraft"
+BAD_DYLIBS="$(otool -L "$APP_DIR/Contents/MacOS/ScannerCraft" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/|/usr/lib/|@rpath/|@executable_path/|@loader_path/)' || true)"
+if [[ -n "$BAD_DYLIBS" ]]; then
+  echo "error: ScannerCraft links against non-system dylib(s):" >&2
+  echo "$BAD_DYLIBS" >&2
+  exit 1
+fi
+
 sed "s|<string>0.1.0</string>|<string>${VERSION}</string>|g" \
   "$ROOT_DIR/packaging/macos/Info.plist" > "$APP_DIR/Contents/Info.plist"
 
