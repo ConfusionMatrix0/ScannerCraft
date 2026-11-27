@@ -1,44 +1,42 @@
-# Session handoff (2026-11-26, after GPU pipeline & file-loading optimizations)
+# Session handoff (2026-11-27, after macOS Apple Silicon .dmg build & verification)
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Next job: macOS build for a friend to test
+## Latest milestone: macOS Apple Silicon `.dmg` build (done; awaiting friend's test notes)
 
-- **Goal:** Produce a runnable macOS build of `ScannerCraft` for a friend to test (confirm
-  with the user whether the friend is on Apple Silicon, Intel, or needs a universal binary,
-  and whether they want a `.dmg` or `.zip` containing `ScannerCraft.app`).
-- **How to build without a local Mac:** Add a manual (`workflow_dispatch`) GitHub Actions
-  workflow (e.g. `.github/workflows/macos-release.yml` running on `macos-latest`) that:
-  1. Runs `cargo build --release -p gui` (optionally both `aarch64-apple-darwin` and
-     `x86_64-apple-darwin` merged with `lipo` if universal is desired).
-  2. Packages `target/release/ScannerCraft` into `ScannerCraft.app/Contents/MacOS/ScannerCraft`
-     with a minimal `Info.plist` (high-DPI `NSHighResolutionCapable`, bundle ID, version,
-     and `.icns` icon if available).
-  3. Ad-hoc signs (`codesign --force --deep --sign - ScannerCraft.app`) so Apple Silicon
-     allows execution, then packs into a `.zip` or `.dmg` (`hdiutil create`) and uploads via
-     `actions/upload-artifact`.
-  4. **Gatekeeper note for the friend:** Since it is ad-hoc signed (not notarized), macOS
-     quarantine will flag a downloaded app until they run
-     `xattr -cr /path/to/ScannerCraft.app` (or System Settings ▸ Privacy & Security ▸ Open
-     Anyway).
-- **Platform notes to verify on macOS:**
-  - `eframe` `wgpu` + `crates/gpu` WGSL shaders run on **Metal** via `naga` (verify clean
-    compilation and `cargo test --workspace` on `macos-latest`, including headless GPU
-    parity tests if Metal adapter is available on the runner).
-  - `scan-usb` uses `nusb` directly on macOS (no vendor driver needed; open check: whether
-    macOS `Image Capture` / `ICADeviceBrowser` claims the Epson GT-X980).
-  - `main` is currently **12+ commits ahead of `origin/main`** (not pushed yet); ask the
-    user before pushing `main` and triggering the manual workflow.
+- **Done (on `main`, pushed as `6d20a43`):**
+  - Added manual (`workflow_dispatch`) GitHub Actions workflow `.github/workflows/macos-release.yml`
+    running on `macos-latest` (`aarch64-apple-darwin`) plus `packaging/macos/Info.plist` and
+    `packaging/macos/package-dmg.sh` (bundles `ScannerCraft.app`, `profiles.filmdb`,
+    `THIRD-PARTY-NOTICES.md`, `ScannerCraft.icns` rendered from the project SVG, ad-hoc signs,
+    verifies via `otool -L` that no Homebrew/non-system dylibs are linked, and creates
+    `ScannerCraft-<version>-macos-arm64.dmg` with `Applications` symlink + `README-macOS.txt`).
+  - Fixed two real-world macOS issues caught on the friend's M4 MacBook Pro (macOS Tahoe 26.6.2):
+    1. Switched `lcms2` to static linking (`Cargo.toml`, `LCMS2_STATIC=1`) so the binary does not
+       dynamically link Homebrew's `/opt/homebrew/.../liblcms2.2.dylib`.
+    2. Lifted the `tiff` crate's default 256 MiB decoder buffer limit (`Limits::unlimited()` in
+       `crates/fileout/src/lib.rs`) so large 16-bit TIFFs (`_MJF9086.tif`, >256 MiB) open cleanly.
+    3. Ignored leading `-` LaunchServices flags (e.g. `-psn_0_...`) in `crates/gui/src/app.rs`.
+  - Confirmed launching on Apple Silicon M4 / macOS Tahoe 26.6.2 (after `xattr -cr`) and
+    successfully loading a >256 MiB 16-bit TIFF.
+- **Still open for macOS:**
+  - Awaiting the friend's test feedback on Metal GPU responsiveness (Picture Settings, Sharpening,
+    Software Dust, Slide Film, Negative profiles, Loupe, exports, Finder reveal, persistence) and
+    whether macOS `Image Capture` / `ICADeviceBrowser` interferes with `nusb` claiming an Epson
+    GT-X980 / V800 / V850 over USB.
+  - Optional later: wire Apple Developer ID signing + `xcrun notarytool` notarization into
+    `.github/workflows/macos-release.yml` once a Developer ID certificate is available so macOS
+    users don't need `xattr -cr`.
 
 ## Where things stand
 
-- Everything is on `main` (`38e0ea5`, local — ahead of `origin/main`; last pushed
-  2026-11-24). Push only when the user says. **CI is manual-only**: builds run locally, and
-  pushing does not start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow)
-  only when the user asks. Work in a branch from `main` and fast-forward `main` only when
-  the user says so.
+- Everything is on `main` (synced with `origin/main` at `6d20a43`, plus this handoff update).
+  Push only when the user says. **CI is manual-only**: builds run locally, and pushing does not
+  start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
+  only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
+  user says so.
 - Format, clippy (0 warnings) and all **265** workspace tests pass (7 ignored
   diagnostics/benchmarks).
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
