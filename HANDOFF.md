@@ -50,15 +50,16 @@ Delete or update it when the work below is done.
      output ppi` (and updates live when output resolution changes while zoomed), replacing
      the `scale < 0.85` check so screen-fit zoom prescans run Software Dust and scale
      Sharpening accurately.
-  7b. **GPU-accelerated preview pipeline (`crates/gpu` + `eframe` `wgpu`)**: Phases 0–3 and
-     TIFF file-loading optimizations completed on `gpu-pipeline` and fast-forwarded to `main`
-     (2026-11-26, user-tested on 27.1 MP 2400 ppi scans). Covers fused tone/color (Slide Film
-     33³ LUT, Negative/Gamma LUT, AdobeRGB→sRGB CMS, Gradation LUT, all 6 Picture Settings
-     including 1/4-res Highlights/Shadows blur), Sharpening (USM), Classic Grain Reduction,
-     cached post-dust GPU handoff for IR Dust, and full GPU Software Dust (`analyze`, Mark
-     overlay, and Correct patch-copy `repair`) with zero-copy `egui-wgpu` display. Continuing
-     on `gpu-pipeline` for remaining CPU-fallback tools (B&W Mix, general Saturation,
-     Selective Color, Gamma Correction, etc.).
+  7b. ~~**GPU-accelerated preview pipeline (`crates/gpu` + `eframe` `wgpu`)**~~: complete on
+     `gpu-pipeline` and fast-forwarded to `main` (2026-11-26, user-tested on 27.1 MP 2400 ppi
+     scans). Covers fused tone/color (Slide Film 33³ LUT, Negative/Gamma LUT, AdobeRGB→sRGB
+     CMS, B&W Mix + toning, Gradation + GammaCorrection LUT, all 6 Picture Settings including
+     1/4-res Highlights/Shadows blur, general Saturation), Sharpening (USM including Threshold),
+     Classic Grain Reduction, multi-frame GPU preview, cached GPU handoff for Exposure Merge,
+     full GPU Software Dust (`analyze`, Mark overlay, Correct patch-copy `repair`), full GPU
+     Infrared Dust Removal (detect, gain, region grow, extend, onion-peel inpaint, Mark
+     overlay), and parallelized TIFF file loading — all with zero-copy `egui-wgpu` display
+     and CPU-vs-GPU parity tests. Only Spot Retouch (`clone_stamps`) remains on CPU fallback.
   8. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
      quality mapping [I].
   9. Not started (README status): holder slot templates, reflective scanning, Linux and

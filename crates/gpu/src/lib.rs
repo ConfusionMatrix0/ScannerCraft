@@ -14,6 +14,7 @@ use imgproc::geometry::Rotation;
 use pipeline::chain::{Chain, ToneInput};
 use rayon::prelude::*;
 
+mod irdust;
 mod softdust;
 
 /// Shared `wgpu` device and queue (either borrowed from `eframe` or created headless for tests).
@@ -177,7 +178,7 @@ pub fn supports_chain(chain: &Chain, has_post_dust_input: bool) -> bool {
     {
         return false;
     }
-    if !has_post_dust_input && (chain.dust.is_some() || chain.multi_exposure.is_some()) {
+    if !has_post_dust_input && chain.multi_exposure.is_some() {
         return false;
     }
     if let Some(cms) = &chain.cms_in {
@@ -203,7 +204,17 @@ pub struct GpuFrame<'a> {
     pub auto_gradation: Option<&'a imgproc::tone::gradation::Gradation>,
 }
 
-fn pack_lut3(tables: &[Vec<u16>; 3]) -> Vec<u32> {
+/// Optional GPU Infrared Dust Removal input for `GpuPreview::render_frame`.
+pub struct GpuIrDustInput<'a> {
+    pub ir: &'a Arc<Image16>,
+    pub settings: &'a imgproc::dust::Settings,
+    /// Optional frame-local `fw × fh` allowed mask (`255` = allowed, `0` = protected).
+    pub allowed_mask: Option<&'a [u8]>,
+    /// Cache key capturing IR settings + region/brush mask.
+    pub key: &'a str,
+}
+
+pub(crate) fn pack_lut3(tables: &[Vec<u16>; 3]) -> Vec<u32> {
     let mut out = Vec::with_capacity(3 * 32768);
     for t in tables {
         for pair in t.as_chunks::<2>().0 {
@@ -414,9 +425,12 @@ pub struct GpuPreview {
     horiz_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
 
     soft_dust: softdust::GpuSoftDust,
+    ir_dust: irdust::GpuIrDust,
 
     last_pre_dust_key: Option<String>,
     last_repair_key: Option<String>,
+    last_ir_key: Option<String>,
+    ir_mark_active: bool,
     last_pre_key: Option<String>,
     last_post_key: Option<String>,
     last_before_key: Option<String>,
@@ -615,6 +629,7 @@ impl GpuPreview {
         let detail_range_buf = mk_sto("detail_range", 2 * std::mem::size_of::<u32>());
 
         let soft_dust = softdust::GpuSoftDust::new(ctx.clone());
+        let ir_dust = irdust::GpuIrDust::new(ctx.clone());
 
         Self {
             ctx,
@@ -672,8 +687,11 @@ impl GpuPreview {
             mask_tex: None,
             horiz_tex: None,
             soft_dust,
+            ir_dust,
             last_pre_dust_key: None,
             last_repair_key: None,
+            last_ir_key: None,
+            ir_mark_active: false,
             last_pre_key: None,
             last_post_key: None,
             last_before_key: None,
@@ -778,6 +796,8 @@ impl GpuPreview {
         self.raw_key = Some(key);
         self.last_pre_dust_key = None;
         self.last_repair_key = None;
+        self.last_ir_key = None;
+        self.ir_mark_active = false;
         self.last_pre_key = None;
         self.last_post_key = None;
         self.last_before_key = None;
@@ -999,6 +1019,7 @@ impl GpuPreview {
         rotation: &Rotation,
         mark_mask: Option<(&[u8], u8, u32)>,
         repair_plan: Option<(&imgproc::softdust::PreparedRepair, &str)>,
+        ir_dust: Option<GpuIrDustInput<'_>>,
     ) -> (bool, u32, u32) {
         let (src_w, src_h) = (raw.width(), raw.height());
         let (dst_w, dst_h) = orient_dims(src_w, src_h, rotation);
@@ -1107,7 +1128,7 @@ impl GpuPreview {
             self.last_before_key = Some(before_key);
         }
 
-        // 2. Stage A: pre_basic (film_color -> tone_input -> [GPU softdust repair] -> cms_in -> color_to_gray -> gradation -> gamma_correction)
+        // 2. Stage A: pre_basic (film_color -> tone_input -> [GPU IR Dust / SoftDust repair] -> cms_in -> color_to_gray -> gradation -> gamma_correction)
         let grad_opt = auto_gradation.or(frame_chain.gradation.as_ref());
         let gamma_opt = frame_chain.gamma_correction;
         let c2g_opt = frame_chain.color_to_gray.as_ref();
@@ -1117,20 +1138,29 @@ impl GpuPreview {
         } else {
             frame_chain.film_color
         };
-        let gpu_repair = if !input_is_post_dust {
+        let gpu_ir = if !input_is_post_dust && fw > 0 && fh > 0 {
+            ir_dust
+        } else {
+            None
+        };
+        let gpu_repair = if !input_is_post_dust && gpu_ir.is_none() {
             repair_plan.filter(|(p, _)| !p.pieces.is_empty() && fw > 0 && fh > 0)
         } else {
             None
         };
+        let ir_key_str = gpu_ir.as_ref().map(|g| g.key).unwrap_or("");
         let repair_key_str = gpu_repair.map(|(_, k)| k).unwrap_or("");
         let pre_key = format!(
-            "{raw_ptr:x}|{input_is_post_dust}|{frame_rect:?}|{:?}|{:?}|{:?}|{:?}|{gamma_opt:?}|{c2g_opt:?}|{has_cms}|{repair_key_str}",
+            "{raw_ptr:x}|{input_is_post_dust}|{frame_rect:?}|{:?}|{:?}|{:?}|{:?}|{gamma_opt:?}|{c2g_opt:?}|{has_cms}|{ir_key_str}|{repair_key_str}",
             base.tone_input, film_opt, frame_chain.tone_input, grad_opt
         );
+        self.ir_mark_active = gpu_ir
+            .as_ref()
+            .is_some_and(|g| g.settings.repair == imgproc::dust::Repair::Mark);
         let pre_changed = self.last_pre_key.as_deref() != Some(pre_key.as_str());
         if pre_changed {
             let (c2g_flags, c2g_w0, c2g_w1, c2g_t) = pack_c2g(c2g_opt);
-            if let Some((prep, rkey)) = gpu_repair {
+            if gpu_ir.is_some() || gpu_repair.is_some() {
                 self.ensure_repair_textures(src_w, src_h);
                 self.ensure_mask_textures(fw, fh);
 
@@ -1241,43 +1271,71 @@ impl GpuPreview {
                     self.ctx.queue.submit(Some(enc.finish()));
                     self.last_pre_dust_key = Some(pre_dust_key.clone());
                     self.last_repair_key = None;
+                    self.last_ir_key = None;
                 }
 
-                // Sub-stage A2: GPU patch-copy repair (pre_dust_tex -> repaired_tex)
-                let full_repair_key = format!("{pre_dust_key}|{rkey}");
-                if self.last_repair_key.as_deref() != Some(full_repair_key.as_str()) {
-                    let mtex = &self.mask_tex.as_ref().unwrap().0;
-                    self.ctx.queue.write_texture(
-                        mtex.as_image_copy(),
-                        &prep.defect_mask,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(fw),
-                            rows_per_image: Some(fh),
-                        },
-                        wgpu::Extent3d {
-                            width: fw,
-                            height: fh,
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                    let mut enc = self.ctx.device.create_command_encoder(&Default::default());
-                    enc.copy_texture_to_texture(
-                        self.pre_dust_tex.as_ref().unwrap().0.as_image_copy(),
-                        self.repaired_tex.as_ref().unwrap().0.as_image_copy(),
-                        wgpu::Extent3d {
-                            width: src_w,
-                            height: src_h,
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                    let src_view = &self.pre_dust_tex.as_ref().unwrap().1;
-                    let dst_view = &self.repaired_tex.as_ref().unwrap().1;
-                    let def_view = &self.mask_tex.as_ref().unwrap().1;
-                    self.soft_dust
-                        .encode_repair(&mut enc, src_view, dst_view, def_view, frame_rect, prep);
-                    self.ctx.queue.submit(Some(enc.finish()));
-                    self.last_repair_key = Some(full_repair_key);
+                // Sub-stage A2: GPU IR Dust OR GPU patch-copy repair (pre_dust_tex -> repaired_tex)
+                if let Some(ir_in) = gpu_ir {
+                    let full_ir_key = format!("{pre_dust_key}|{}", ir_in.key);
+                    if self.last_ir_key.as_deref() != Some(full_ir_key.as_str()) {
+                        let to_out = tone_input_lut3(&frame_chain.tone_input);
+                        let to_lin = [
+                            pipeline::chain::invert_monotone(&to_out[0]),
+                            pipeline::chain::invert_monotone(&to_out[1]),
+                            pipeline::chain::invert_monotone(&to_out[2]),
+                        ];
+                        let pre_t = self.pre_dust_tex.as_ref().unwrap();
+                        let rep_t = self.repaired_tex.as_ref().unwrap();
+                        self.ir_dust.run(
+                            raw,
+                            ir_in.ir,
+                            pre_t,
+                            rep_t,
+                            frame_rect,
+                            ir_in.settings,
+                            &to_lin,
+                            &to_out,
+                            ir_in.allowed_mask,
+                        );
+                        self.last_ir_key = Some(full_ir_key);
+                    }
+                } else if let Some((prep, rkey)) = gpu_repair {
+                    let full_repair_key = format!("{pre_dust_key}|{rkey}");
+                    if self.last_repair_key.as_deref() != Some(full_repair_key.as_str()) {
+                        let mtex = &self.mask_tex.as_ref().unwrap().0;
+                        self.ctx.queue.write_texture(
+                            mtex.as_image_copy(),
+                            &prep.defect_mask,
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(fw),
+                                rows_per_image: Some(fh),
+                            },
+                            wgpu::Extent3d {
+                                width: fw,
+                                height: fh,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                        let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+                        enc.copy_texture_to_texture(
+                            self.pre_dust_tex.as_ref().unwrap().0.as_image_copy(),
+                            self.repaired_tex.as_ref().unwrap().0.as_image_copy(),
+                            wgpu::Extent3d {
+                                width: src_w,
+                                height: src_h,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                        let src_view = &self.pre_dust_tex.as_ref().unwrap().1;
+                        let dst_view = &self.repaired_tex.as_ref().unwrap().1;
+                        let def_view = &self.mask_tex.as_ref().unwrap().1;
+                        self.soft_dust.encode_repair(
+                            &mut enc, src_view, dst_view, def_view, frame_rect, prep,
+                        );
+                        self.ctx.queue.submit(Some(enc.finish()));
+                        self.last_repair_key = Some(full_repair_key);
+                    }
                 }
 
                 // Sub-stage A3: cms_in + color_to_gray + gradation + gamma_correction (repaired_tex -> pre_basic_tex)
@@ -1919,6 +1977,72 @@ impl GpuPreview {
                         },
                     ],
                 });
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&self.composite_v_pipeline);
+                pass.set_bind_group(0, &cbg, &[]);
+                pass.dispatch_workgroups(src_w.div_ceil(16), src_h.div_ceil(16), 1);
+            }
+            self.ctx.queue.submit(Some(enc.finish()));
+        } else if self.ir_mark_active && fw > 0 && fh > 0 && self.ir_dust.mark_view().is_some() {
+            self.ensure_mask_textures(1, 1);
+            let ir_mark_view = self.ir_dust.mark_view().unwrap();
+            let active_working_view = if self.working_is_b {
+                &self.working_b.as_ref().unwrap().1
+            } else {
+                &self.working_a.as_ref().unwrap().1
+            };
+            let mparams = MarkParams {
+                src_w,
+                src_h,
+                dst_w,
+                dst_h,
+                fx0,
+                fy0,
+                fw,
+                fh,
+                grow: 0,
+                turns,
+                flip_h,
+                flip_v,
+            };
+            self.ctx
+                .queue
+                .write_buffer(&self.mark_uniform, 0, bytemuck::bytes_of(&mparams));
+            let cbg = self
+                .ctx
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ir_mark_composite_bg"),
+                    layout: &self.composite_v_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.mark_uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(ir_mark_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(
+                                &self.horiz_tex.as_ref().unwrap().1,
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(active_working_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(
+                                &self.display_tex.as_ref().unwrap().1,
+                            ),
+                        },
+                    ],
+                });
+            let mut enc = self.ctx.device.create_command_encoder(&Default::default());
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&self.composite_v_pipeline);
@@ -3093,6 +3217,7 @@ mod tests {
             &Rotation::default(),
             None,
             None,
+            None,
         );
         let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
         let mut max_diff = 0u8;
@@ -3144,6 +3269,7 @@ mod tests {
             &frame_chain,
             None,
             &Rotation::default(),
+            None,
             None,
             None,
         );
@@ -3199,6 +3325,7 @@ mod tests {
             &Rotation::default(),
             None,
             None,
+            None,
         );
         let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
         let mut max_diff = 0u8;
@@ -3233,6 +3360,7 @@ mod tests {
             &sat_chain,
             None,
             &Rotation::default(),
+            None,
             None,
             None,
         );
@@ -3285,6 +3413,7 @@ mod tests {
             &usm_chain,
             None,
             &Rotation::default(),
+            None,
             None,
             None,
         );
@@ -3381,6 +3510,7 @@ mod tests {
             &Rotation::default(),
             Some((&mask, 3, 2400)),
             None,
+            None,
         );
         let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
         for i in 0..(w * h) as usize {
@@ -3464,6 +3594,7 @@ mod tests {
             &Rotation::default(),
             None,
             Some((&prep, "test_repair")),
+            None,
         );
         let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
         // Verify all planted speck centers are repaired back near background (~40_000 >> 8 = 156).
@@ -3480,6 +3611,116 @@ mod tests {
                 "GPU repair ({gpu_r}) diverged from CPU ({cpu_r}) at ({sx},{sy})"
             );
         }
+    }
+
+    #[test]
+    fn gpu_irdust_matches_cpu() {
+        let Some(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let (w, h) = (64u32, 64u32);
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        let mut ir_d = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let base = 20000 + x as u16 * 150 + y as u16 * 50;
+                rgb.extend([base, base / 2, base / 3]);
+                ir_d.push(45000);
+            }
+        }
+        // Plant a 3×3 opaque dust speck at (32, 32)
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let i = ((32 + dy) * w as i32 + (32 + dx)) as usize;
+                ir_d[i] = 5000;
+                rgb[3 * i..3 * i + 3].fill(300);
+            }
+        }
+        let raw = Arc::new(Image16::from_vec(w, h, 3, rgb).unwrap());
+        let ir = Arc::new(Image16::from_vec(w, h, 1, ir_d).unwrap());
+        let dset = imgproc::dust::Settings {
+            dpi: 300,
+            offset: Some((0, 0)),
+            mode: imgproc::dust::FilmMode::Slide,
+            repair: imgproc::dust::Repair::Inpaint,
+            ..Default::default()
+        };
+        let chain = Chain {
+            tone_input: ToneInput::Gamma {
+                gamma_in: 1.0,
+                gamma_out: 2.2,
+            },
+            dust: Some(dset.clone()),
+            ..Default::default()
+        };
+        let base = Chain {
+            tone_input: chain.tone_input.clone(),
+            ..Default::default()
+        };
+        let (cpu_out, _) = chain.run(&raw, Some(&ir)).unwrap();
+
+        let mut gpu = GpuPreview::new(ctx);
+        gpu.render_frame(
+            &raw,
+            false,
+            &base,
+            (0, 0, w, h),
+            &chain,
+            None,
+            &Rotation::default(),
+            None,
+            None,
+            Some(GpuIrDustInput {
+                ir: &ir,
+                settings: &dset,
+                allowed_mask: None,
+                key: "test_ir_inpaint",
+            }),
+        );
+        let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
+        let mut max_diff = 0u8;
+        for i in 0..(w * h) as usize {
+            for c in 0..3 {
+                let cpu8 = (cpu_out.data()[i * 3 + c] >> 8) as u8;
+                let gpu8 = rgba[i * 4 + c];
+                max_diff = max_diff.max(cpu8.abs_diff(gpu8));
+            }
+        }
+        assert!(
+            max_diff <= 2,
+            "GPU IR Dust (Inpaint) differed from CPU by {max_diff}"
+        );
+
+        // Verify Mark mode highlights the speck in red/magenta
+        let mark_set = imgproc::dust::Settings {
+            repair: imgproc::dust::Repair::Mark,
+            ..dset
+        };
+        let mark_chain = Chain {
+            dust: Some(mark_set.clone()),
+            ..chain
+        };
+        gpu.render_frame(
+            &raw,
+            false,
+            &base,
+            (0, 0, w, h),
+            &mark_chain,
+            None,
+            &Rotation::default(),
+            None,
+            None,
+            Some(GpuIrDustInput {
+                ir: &ir,
+                settings: &mark_set,
+                allowed_mask: None,
+                key: "test_ir_mark",
+            }),
+        );
+        let (_, _, mrgba) = gpu.readback_display_rgba8().unwrap();
+        let ci = ((32 * w + 32) * 4) as usize;
+        assert_eq!(mrgba[ci], 255, "IR Mark center should be red");
+        assert_eq!(mrgba[ci + 1], 0, "IR Mark center green should be 0");
     }
 
     /// Release GPU benchmark on 27.1 MP 2400 ppi file:
@@ -3534,6 +3775,7 @@ mod tests {
             &Rotation::default(),
             None,
             None,
+            None,
         );
         let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
         println!(
@@ -3552,6 +3794,7 @@ mod tests {
             &frame_chain,
             None,
             &Rotation::default(),
+            None,
             None,
             None,
         );
@@ -3590,6 +3833,7 @@ mod tests {
             &Rotation::default(),
             None,
             Some((&prep, "bench_repair_1")),
+            None,
         );
         let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
         println!(
@@ -3599,21 +3843,22 @@ mod tests {
             t4.elapsed()
         );
 
-        // CPU IR Dust benchmark on 27.1 MP (if sibling _ir.tif exists)
+        // CPU vs GPU IR Dust benchmark on 27.1 MP (if sibling _ir.tif exists)
         let ir_path =
             std::path::Path::new("../../testdata/slide_raw-2026-11-26/Test Image 1 RAW_ir.tif");
         if ir_path.exists() {
-            let ir = fileout::load_tiff16(ir_path).expect("load bench ir");
+            let ir = Arc::new(fileout::load_tiff16(ir_path).expect("load bench ir"));
+            let mut dset = imgproc::dust::Settings {
+                dpi: 2400,
+                mode: imgproc::dust::FilmMode::Slide,
+                ..Default::default()
+            };
             let ir_chain = Chain {
                 tone_input: ToneInput::Gamma {
                     gamma_in: 1.0,
                     gamma_out: 2.2,
                 },
-                dust: Some(imgproc::dust::Settings {
-                    dpi: 2400,
-                    mode: imgproc::dust::FilmMode::Slide,
-                    ..Default::default()
-                }),
+                dust: Some(dset.clone()),
                 ..Default::default()
             };
             let t5 = Instant::now();
@@ -3623,6 +3868,57 @@ mod tests {
                 rep.dust,
                 t5.elapsed(),
                 rep.stages
+            );
+
+            // Cold GPU IR Dust (IR upload + registration + detect + inpaint)
+            let t6 = Instant::now();
+            gpu.render_frame(
+                &raw,
+                false,
+                &base,
+                (0, 0, w, h),
+                &ir_chain,
+                None,
+                &Rotation::default(),
+                None,
+                None,
+                Some(GpuIrDustInput {
+                    ir: &ir,
+                    settings: &dset,
+                    allowed_mask: None,
+                    key: "bench_ir_cold",
+                }),
+            );
+            let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            println!(
+                "[GPU] Cold IR Dust (27.1 MP, upload+reg+detect+inpaint): {:.1?}",
+                t6.elapsed()
+            );
+
+            // Warm GPU IR Dust slider drag (Detection 10 -> 12, reuses IR upload + registration!)
+            dset.strength = 12;
+            let t7 = Instant::now();
+            gpu.render_frame(
+                &raw,
+                false,
+                &base,
+                (0, 0, w, h),
+                &ir_chain,
+                None,
+                &Rotation::default(),
+                None,
+                None,
+                Some(GpuIrDustInput {
+                    ir: &ir,
+                    settings: &dset,
+                    allowed_mask: None,
+                    key: "bench_ir_warm",
+                }),
+            );
+            let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            println!(
+                "[GPU] Warm IR Dust slider drag (27.1 MP, detect+inpaint): {:.1?}",
+                t7.elapsed()
             );
         }
     }

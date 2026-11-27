@@ -1165,7 +1165,7 @@ impl App {
             let mut gpu_rendered: Option<(bool, u32, u32)> = None;
             if frames.len() == 1 {
                 let f0 = &frames[0];
-                let needs_post_dust = f0.chain.dust.is_some() || f0.chain.multi_exposure.is_some();
+                let needs_post_dust = f0.chain.multi_exposure.is_some();
                 let post_dust_img = if needs_post_dust {
                     let pd_key = worker::post_dust_key(
                         &raw_img,
@@ -1182,7 +1182,13 @@ impl App {
                     None
                 };
                 let has_post_dust = post_dust_img.is_some();
+                let ir_dust_ready = has_post_dust
+                    || f0.chain.dust.is_none()
+                    || ir_img.as_ref().is_some_and(|i| {
+                        i.width() == raw_img.width() && i.height() == raw_img.height()
+                    });
                 if (!needs_post_dust || has_post_dust)
+                    && ir_dust_ready
                     && gpu::supports_chain(&f0.chain, has_post_dust)
                     && let Some(gpu) = self.gpu.as_mut()
                 {
@@ -1284,6 +1290,56 @@ impl App {
                             let key = format!("{sd:?}|{:?}", f0.chain.soft_dust_brush);
                             Some((prep, key))
                         });
+                    let ir_allowed_owned: Option<Vec<u8>> = if !has_post_dust
+                        && f0.chain.dust.is_some()
+                        && (f0.chain.dust_region.is_some() || f0.chain.dust_brush.is_some())
+                    {
+                        let r_mask = f0.chain.dust_region.map(|(shape, rect, invert)| {
+                            imgproc::color::rasterize_mask(lw, lh, shape, rect, invert)
+                        });
+                        let b_mask = f0
+                            .chain
+                            .dust_brush
+                            .as_ref()
+                            .and_then(|b| b.allowed(lw as usize, lh as usize));
+                        match (r_mask, b_mask) {
+                            (Some(r), Some(b)) => Some(
+                                r.iter()
+                                    .zip(&b)
+                                    .map(|(&rv, &bv)| if rv != 0 && bv { 255u8 } else { 0u8 })
+                                    .collect(),
+                            ),
+                            (Some(r), None) => Some(r),
+                            (None, Some(b)) => Some(
+                                b.into_iter()
+                                    .map(|bv| if bv { 255u8 } else { 0u8 })
+                                    .collect(),
+                            ),
+                            (None, None) => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let ir_key_owned = if !has_post_dust && f0.chain.dust.is_some() {
+                        format!(
+                            "{:?}|{:?}|{:?}",
+                            f0.chain.dust, f0.chain.dust_region, f0.chain.dust_brush
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let ir_dust_arg = if !has_post_dust {
+                        f0.chain.dust.as_ref().and_then(|dset| {
+                            ir_img.as_ref().map(|ir| gpu::GpuIrDustInput {
+                                ir,
+                                settings: dset,
+                                allowed_mask: ir_allowed_owned.as_deref(),
+                                key: &ir_key_owned,
+                            })
+                        })
+                    } else {
+                        None
+                    };
                     let mark_arg = mark_owned
                         .as_ref()
                         .map(|(m, ext, dpi)| (m.as_slice(), *ext, *dpi));
@@ -1300,6 +1356,7 @@ impl App {
                         &rot,
                         mark_arg,
                         repair_arg,
+                        ir_dust_arg,
                     ));
                 }
             } else if frames
