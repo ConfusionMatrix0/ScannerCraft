@@ -117,6 +117,38 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   - Trigger manual **Actions ▸ Flatpak ▸ Run workflow** to verify the `.flatpak` bundle builds and runs cleanly after `openjp2`, `wgpu`, and `raw-decoder` additions.
   - Test on a real Linux desktop (Wayland & X11 outside WSLg — WSLg's Weston compositor crashes on Wayland window resize, avoided in WSL2 with `WAYLAND_DISPLAY= ./ScannerCraft`; also keep an eye on small Loupe pixel offset right after X11 resize, which happened once in WSLg and did not reproduce).
 
+### Running the Linux build in WSL with the scanner (setup notes, 2026-11-28)
+
+Second Linux run, for the post-audit `nusb` check. Build: **Actions ▸ Linux Release Build**
+on `main` (`5771ddd`, run 46177961003, tests skipped), unpacked in the WSL distro
+**`Ubuntu`** (26.04) at `~/ScannerCraft-5771ddd/ScannerCraft-0.1.0-linux-x86_64/`.
+`Ubuntu-22.04` stays reserved for SANE (CLAUDE.md). Problems met, in order:
+
+1. **X11 start-up panic** "Library libxkbcommon-x11.so could not be loaded": `Ubuntu` lacks
+   `libxkbcommon-x11-0` (`Ubuntu-22.04` has it). The library is loaded at start-up, so the
+   release workflow's `ldd` check misses it. Either `sudo apt install libxkbcommon-x11-0`,
+   or run on Wayland (leave `WAYLAND_DISPLAY` set; don't resize the window under WSLg).
+   README-Linux.txt section 4 now lists all such packages (`c6450c4`).
+2. **`sudo ./ScannerCraft` falls back to X11**: `sudo` drops `WAYLAND_DISPLAY` /
+   `XDG_RUNTIME_DIR`, so it hits problem 1. Don't use `sudo`; fix permissions (4) instead.
+3. **`usbipd attach` failed**: "The VBoxUsbMon driver is not correctly installed". An
+   uninstalled VirtualBox 7.2.22 had removed the `VBoxUsbMon` service but left its newer
+   7.2.22 drivers (`oem98.inf` `vboxusb.inf`, `oem99.inf` `vboxusbmon.inf`,
+   `System32\drivers\VBoxUSBMon.sys`); repairing usbipd-win 5.3.0 (ships 7.2.2) did not
+   restore it. **Fixed by reinstalling VirtualBox**, then starting the `usbipd` service
+   (elevated `Start-Service usbipd`, or reboot). Attach with
+   `usbipd attach --wsl --busid 2-3`; `usbipd detach --busid 2-3` gives the scanner back
+   to Windows.
+4. **"USB: permission denied (errno 13)"**: the node (`/dev/bus/usb/001/002`) stayed
+   `root:root 0664`. The udev rule's `TAG+="uaccess"` only grants access to a user at a
+   local seat, and WSL sessions have none (`loginctl` shows no SEAT). The rule now also
+   sets `GROUP="plugdev", MODE="0660"` (`c49d2a4`); the user is in `plugdev`. Install it
+   with `sudo cp …/70-scannercraft-epson.rules /etc/udev/rules.d/`, reload and trigger,
+   and re-attach if the node keeps its old mode.
+
+With these, the scanner works from WSL `Ubuntu` over `nusb` (user-checked 2026-11-28).
+The `nusb` recovery check from the audit (above) is still to do.
+
 ## Previous milestone: 35 mm half-frame support, Find Frames & zoom/aspect fixes, and Frame Naming (`half-frame-format`, fast-forwarded to `main`)
 
 - **Done (user-tested on a live GT-X980 35 mm half-frame holder with 31 frames):**
