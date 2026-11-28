@@ -1594,6 +1594,7 @@ impl App {
                     }
                 }
                 self.gpu_active = true;
+                self.processed = None;
                 self.shown_generation = self.generation;
                 self.texture_area = area;
                 self.before_texture_area = area;
@@ -1754,6 +1755,7 @@ impl App {
                     // so full prescan never flashes blank on completion (TC-01).
                     if !from_scanner {
                         self.texture = None;
+                        self.processed = None;
                         self.gpu_active = false;
                         self.gpu_post_dust = None;
                     }
@@ -1879,6 +1881,9 @@ impl App {
                         st.text = "Error".into();
                     }
                     self.dirty = true;
+                }
+                Msg::PreviewError(e) => {
+                    self.status = format!("Error: {e}");
                 }
             }
         }
@@ -3108,8 +3113,11 @@ impl App {
                         self.overview_texture = None;
                         self.overview_image = None;
                         self.processed = None;
+                        self.gpu_active = false;
+                        self.gpu_post_dust = None;
                         self.zoom_rect = None;
                         self.zoom_cache = None;
+                        self.saved_zoom_cache = None;
                         self.load_cached_prescan_for_holder();
                     }
                 }
@@ -4344,7 +4352,8 @@ impl App {
                 s.set_enabled(Tool::Histogram, true);
                 s.auto = false;
                 for (c, &p) in pre.iter().enumerate().take(3) {
-                    s.shadow[c] = (p * 255.0).round().clamp(0.0, s.highlight[c] - 2.0);
+                    let max_s = (s.highlight[c] - 2.0).max(0.0);
+                    s.shadow[c] = (p * 255.0).round().clamp(0.0, max_s);
                 }
                 let msg = format!(
                     "Shadow point set to RGB ({:.0}, {:.0}, {:.0}).",
@@ -4362,7 +4371,8 @@ impl App {
                 s.set_enabled(Tool::Histogram, true);
                 s.auto = false;
                 for (c, &p) in pre.iter().enumerate().take(3) {
-                    s.highlight[c] = (p * 255.0).round().clamp(s.shadow[c] + 2.0, 255.0);
+                    let min_h = (s.shadow[c] + 2.0).min(255.0);
+                    s.highlight[c] = (p * 255.0).round().clamp(min_h, 255.0);
                 }
                 let msg = format!(
                     "Highlight point set to RGB ({:.0}, {:.0}, {:.0}).",

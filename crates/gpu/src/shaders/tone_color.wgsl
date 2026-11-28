@@ -226,7 +226,7 @@ fn pre_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
     var rgb = vec3<u32>(raw.r, raw.g, raw.b);
 
     if (!in_frame) {
-        if (!post_dust || base_only) {
+        if (!post_dust) {
             rgb = vec3<u32>(
                 base_lut_at(0u, rgb.x),
                 base_lut_at(1u, rgb.y),

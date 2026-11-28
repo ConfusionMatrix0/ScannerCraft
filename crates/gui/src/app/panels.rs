@@ -2357,20 +2357,18 @@ impl App {
             };
             self.edit_settings(|s| match which {
                 0 => {
-                    let v = (norm * 255.0)
-                        .round()
-                        .clamp(0.0, s.highlight[chans[0]] - 1.0);
+                    let raw_v = (norm * 255.0).round();
                     for c in chans {
-                        s.shadow[c] = v;
+                        let max_s = (s.highlight[c] - 1.0).max(0.0);
+                        s.shadow[c] = raw_v.clamp(0.0, max_s);
                     }
                     s.auto = false;
                 }
                 2 => {
-                    let v = (norm * 255.0)
-                        .round()
-                        .clamp(s.shadow[chans[0]] + 1.0, 255.0);
+                    let raw_v = (norm * 255.0).round();
                     for c in chans {
-                        s.highlight[c] = v;
+                        let min_h = (s.shadow[c] + 1.0).min(255.0);
+                        s.highlight[c] = raw_v.clamp(min_h, 255.0);
                     }
                     s.auto = false;
                 }

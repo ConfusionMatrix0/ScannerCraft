@@ -733,7 +733,7 @@ impl App {
                 return;
             }
             let to_frame_uv = |p: Pos2| -> [f32; 2] {
-                let d = to_norm(p);
+                let d = to_norm(act.to_local(p));
                 let (su, sv) = o.to_source(d.x, d.y);
                 let f = &self.frames[self.active];
                 let fx0 = f.rect[0].min(f.rect[2]);
@@ -817,7 +817,7 @@ impl App {
                         if !img_rect.contains(q) {
                             return None;
                         }
-                        let d = to_norm(q);
+                        let d = to_norm(act.to_local(q));
                         let (su, sv) = o.to_source(d.x, d.y);
                         (su >= fx0 && su <= fx0 + fw && sv >= fy0 && sv <= fy0 + fh)
                             .then(|| [(su - fx0) / fw, (sv - fy0) / fh])

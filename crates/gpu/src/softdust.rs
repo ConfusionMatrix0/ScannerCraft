@@ -1043,7 +1043,12 @@ impl GpuSoftDust {
         self.ctx.queue.submit(Some(enc.finish()));
 
         // Map and read back `z`.
-        let z = read_r32f_buffer(&self.ctx.device, &z_readback, fw, fh, padded_row);
+        let Some(z) = read_r32f_buffer(&self.ctx.device, &z_readback, fw, fh, padded_row) else {
+            log::warn!("GPU softdust z readback failed; returning empty candidates");
+            let empty_z = vec![0.0f32; (fw * fh) as usize];
+            let plan = plan_gpu_scoring(&empty_z, fw as usize, fh as usize, dpi);
+            return finish_gpu_scoring(plan, empty_z, &[], &[], &[]);
+        };
 
         // Run CPU hysteresis segmentation + geometry planning (~15 ms on 27 MP).
         let plan = plan_gpu_scoring(&z, fw as usize, fh as usize, dpi);
@@ -1052,7 +1057,7 @@ impl GpuSoftDust {
         }
 
         // Sparse GPU gather for the ~1% of pixels needed by component scoring.
-        let (comp_vals, ring_grad, side_ls) = self.gather_samples(
+        let Some((comp_vals, ring_grad, side_ls)) = self.gather_samples(
             fw,
             fh,
             &v_z25,
@@ -1064,12 +1069,17 @@ impl GpuSoftDust {
             &plan.comp_indices,
             &plan.ring_indices,
             &plan.side_indices,
-        );
+        ) else {
+            log::warn!("GPU softdust gather readback failed; returning empty candidates");
+            let empty_z = vec![0.0f32; (fw * fh) as usize];
+            let empty_plan = plan_gpu_scoring(&empty_z, fw as usize, fh as usize, dpi);
+            return finish_gpu_scoring(empty_plan, empty_z, &[], &[], &[]);
+        };
 
         finish_gpu_scoring(plan, z, &comp_vals, &ring_grad, &side_ls)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn gather_samples(
         &self,
         fw: u32,
@@ -1083,7 +1093,7 @@ impl GpuSoftDust {
         comp_idx: &[u32],
         ring_idx: &[u32],
         side_idx: &[u32],
-    ) -> (Vec<[f32; 4]>, Vec<f32>, Vec<f32>) {
+    ) -> Option<(Vec<[f32; 4]>, Vec<f32>, Vec<f32>)> {
         let device = &self.ctx.device;
         let uni_size = std::mem::size_of::<AnalyzeParams>();
         let mut uni_staging = vec![0u8; (self.uni_stride * 4) as usize];
@@ -1272,19 +1282,19 @@ impl GpuSoftDust {
         let comp_vals = if comp_idx.is_empty() {
             Vec::new()
         } else {
-            read_pod_buffer::<[f32; 4]>(device, &c_read, comp_idx.len())
+            read_pod_buffer::<[f32; 4]>(device, &c_read, comp_idx.len())?
         };
         let ring_grad = if ring_idx.is_empty() {
             Vec::new()
         } else {
-            read_pod_buffer::<f32>(device, &r_read, ring_idx.len())
+            read_pod_buffer::<f32>(device, &r_read, ring_idx.len())?
         };
         let side_ls = if side_idx.is_empty() {
             Vec::new()
         } else {
-            read_pod_buffer::<f32>(device, &s_read, side_idx.len())
+            read_pod_buffer::<f32>(device, &s_read, side_idx.len())?
         };
-        (comp_vals, ring_grad, side_ls)
+        Some((comp_vals, ring_grad, side_ls))
     }
 
     fn ensure_buf<'a>(
@@ -1489,15 +1499,21 @@ fn read_r32f_buffer(
     w: u32,
     h: u32,
     padded_row: u32,
-) -> Vec<f32> {
+) -> Option<Vec<f32>> {
     let slice = buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |res| {
         let _ = tx.send(res);
     });
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    rx.recv().unwrap().unwrap();
-    let data = slice.get_mapped_range().unwrap();
+    match rx.recv() {
+        Ok(Ok(())) => {}
+        _ => return None,
+    }
+    let Ok(data) = slice.get_mapped_range() else {
+        buf.unmap();
+        return None;
+    };
     let mut out = vec![0f32; (w * h) as usize];
     let row_bytes = (w * 4) as usize;
     for y in 0..h as usize {
@@ -1507,10 +1523,14 @@ fn read_r32f_buffer(
     }
     drop(data);
     buf.unmap();
-    out
+    Some(out)
 }
 
-fn read_pod_buffer<T: Pod>(device: &wgpu::Device, buf: &wgpu::Buffer, len: usize) -> Vec<T> {
+fn read_pod_buffer<T: Pod>(
+    device: &wgpu::Device,
+    buf: &wgpu::Buffer,
+    len: usize,
+) -> Option<Vec<T>> {
     let byte_len = len * std::mem::size_of::<T>();
     let slice = buf.slice(..byte_len as u64);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1518,10 +1538,16 @@ fn read_pod_buffer<T: Pod>(device: &wgpu::Device, buf: &wgpu::Buffer, len: usize
         let _ = tx.send(res);
     });
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    rx.recv().unwrap().unwrap();
-    let data = slice.get_mapped_range().unwrap();
+    match rx.recv() {
+        Ok(Ok(())) => {}
+        _ => return None,
+    }
+    let Ok(data) = slice.get_mapped_range() else {
+        buf.unmap();
+        return None;
+    };
     let out: Vec<T> = bytemuck::cast_slice(&data).to_vec();
     drop(data);
     buf.unmap();
-    out
+    Some(out)
 }

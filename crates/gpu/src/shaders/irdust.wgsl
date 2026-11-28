@@ -94,8 +94,8 @@ fn ir_prep(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((p.flags & 2u) != 0u) {
         ir_v = textureLoad(ir_raw_tex, vec2<i32>(x, y), 0).r;
     } else {
-        let sx = clamp(x - p.dx, 0, i32(p.fw) - 1);
-        let sy = clamp(y - p.dy, 0, i32(p.fh) - 1);
+        let sx = clamp(x + p.dx, 0, i32(p.fw) - 1);
+        let sy = clamp(y + p.dy, 0, i32(p.fh) - 1);
         ir_v = textureLoad(ir_raw_tex, vec2<i32>(i32(p.ir_x0) + sx, i32(p.ir_y0) + sy), 0).r;
     }
     textureStore(ir_reg_out, vec2<i32>(x, y), vec4<u32>(ir_v, 0u, 0u, 0u));

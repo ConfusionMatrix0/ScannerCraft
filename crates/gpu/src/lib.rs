@@ -2282,14 +2282,18 @@ impl GpuPreview {
             .queue
             .write_buffer(&self.kernel_buf, 0, bytemuck::cast_slice(kernel));
 
-        let (in_view, out_view) = if self.working_is_b {
+        let (in_tex, in_view, out_tex, out_view) = if self.working_is_b {
             (
+                &self.working_b.as_ref().unwrap().0,
                 &self.working_b.as_ref().unwrap().1,
+                &self.working_a.as_ref().unwrap().0,
                 &self.working_a.as_ref().unwrap().1,
             )
         } else {
             (
+                &self.working_a.as_ref().unwrap().0,
                 &self.working_a.as_ref().unwrap().1,
+                &self.working_b.as_ref().unwrap().0,
                 &self.working_b.as_ref().unwrap().1,
             )
         };
@@ -2413,6 +2417,20 @@ impl GpuPreview {
                 })
         });
         let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+        // For `frame_only` passes (multi-frame preview), `detail_apply` writes only inside
+        // the frame; copy `in_tex -> out_tex` first so pixels outside the frame remain valid
+        // for subsequent detail or clone-stamp passes.
+        if (dp.flags & 1) != 0 {
+            enc.copy_texture_to_texture(
+                in_tex.as_image_copy(),
+                out_tex.as_image_copy(),
+                wgpu::Extent3d {
+                    width: dp.w,
+                    height: dp.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         let gx = dp.w.div_ceil(16);
         let gy = dp.h.div_ceil(16);
         {
@@ -3990,6 +4008,88 @@ mod tests {
                 "GPU repair ({gpu_r}) diverged from CPU ({cpu_r}) at ({sx},{sy})"
             );
         }
+    }
+
+    #[test]
+    fn gpu_irdust_matches_cpu_with_nonzero_offset() {
+        let Some(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let (w, h) = (64u32, 64u32);
+        let (off_x, off_y) = (3i32, -2i32);
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        let mut ir_d = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let base = 20000 + x as u16 * 150 + y as u16 * 50;
+                rgb.extend([base, base / 2, base / 3]);
+                ir_d.push(45000);
+            }
+        }
+        // Plant a 3×3 dust speck at (32, 32) in RGB, and at (32 + off_x, 32 + off_y) in IR
+        // so `shift(ir, off_x, off_y)` aligns them identically on CPU and GPU.
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let rgb_i = ((32 + dy) * w as i32 + (32 + dx)) as usize;
+                rgb[3 * rgb_i..3 * rgb_i + 3].fill(300);
+                let ir_i = ((32 + off_y + dy) * w as i32 + (32 + off_x + dx)) as usize;
+                ir_d[ir_i] = 5000;
+            }
+        }
+        let raw = Arc::new(Image16::from_vec(w, h, 3, rgb).unwrap());
+        let ir = Arc::new(Image16::from_vec(w, h, 1, ir_d).unwrap());
+        let dset = imgproc::dust::Settings {
+            dpi: 300,
+            offset: Some((off_x, off_y)),
+            mode: imgproc::dust::FilmMode::Slide,
+            repair: imgproc::dust::Repair::Inpaint,
+            ..Default::default()
+        };
+        let chain = Chain {
+            tone_input: ToneInput::Gamma {
+                gamma_in: 1.0,
+                gamma_out: 2.2,
+            },
+            dust: Some(dset.clone()),
+            ..Default::default()
+        };
+        let base = Chain {
+            tone_input: chain.tone_input.clone(),
+            ..Default::default()
+        };
+        let (cpu_out, _) = chain.run(&raw, Some(&ir)).unwrap();
+
+        let mut gpu = GpuPreview::new(ctx);
+        gpu.render_frame(
+            &raw,
+            false,
+            &base,
+            (0, 0, w, h),
+            &chain,
+            None,
+            &Rotation::default(),
+            None,
+            None,
+            Some(GpuIrDustInput {
+                ir: &ir,
+                settings: &dset,
+                allowed_mask: None,
+                key: "test_ir_nonzero_offset",
+            }),
+        );
+        let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
+        let mut max_diff = 0u8;
+        for i in 0..(w * h) as usize {
+            for c in 0..3 {
+                let cpu8 = (cpu_out.data()[i * 3 + c] >> 8) as u8;
+                let gpu8 = rgba[i * 4 + c];
+                max_diff = max_diff.max(cpu8.abs_diff(gpu8));
+            }
+        }
+        assert!(
+            max_diff <= 2,
+            "GPU IR Dust with non-zero offset ({off_x}, {off_y}) differed from CPU by {max_diff}"
+        );
     }
 
     #[test]

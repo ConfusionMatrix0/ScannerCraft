@@ -37,7 +37,15 @@ struct IrParams {
     _pad: f32,
 }
 
-type RegCacheKey = (usize, usize, (u32, u32, u32, u32), u32, i32, bool);
+type RegCacheKey = (
+    usize,
+    usize,
+    (u32, u32, u32, u32),
+    u32,
+    i32,
+    bool,
+    Option<(i32, i32)>,
+);
 
 /// Compiled pipelines and cached textures/registration for GPU IR Dust.
 pub struct GpuIrDust {
@@ -385,12 +393,14 @@ impl GpuIrDust {
             set.dpi,
             set.search,
             kodachrome,
+            set.offset,
         );
         if let Some(o) = set.offset
             && !kodachrome
         {
             self.reg_offset = o;
             self.koda_ir_tex = None;
+            self.reg_key = None;
             return;
         }
         if self.reg_key == Some(key) {

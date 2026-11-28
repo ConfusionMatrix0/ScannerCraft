@@ -39,6 +39,8 @@ pub enum ProfileSource {
     GammaSrgb(f64),
     /// Grey with D65 white and a linear (gamma 1.0) response; embedded in grey RAW files.
     LinearGray,
+    /// Grey with D65 white and a pure power-law response, e.g. 2.2 (working space for grey scans).
+    GammaGray(f64),
     /// An ICC profile's bytes.
     Icc(Vec<u8>),
 }
@@ -105,6 +107,15 @@ impl ProfileSource {
                     Y: 1.0,
                 },
                 &ToneCurve::new(1.0),
+            )
+            .map_err(|e| Error::Profile(e.to_string())),
+            ProfileSource::GammaGray(g) => Profile::new_gray(
+                &CIExyY {
+                    x: 0.3127,
+                    y: 0.3290,
+                    Y: 1.0,
+                },
+                &ToneCurve::new(*g),
             )
             .map_err(|e| Error::Profile(e.to_string())),
             ProfileSource::Icc(b) => Profile::new_icc(b).map_err(|e| Error::Profile(e.to_string())),

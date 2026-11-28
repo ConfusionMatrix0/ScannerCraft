@@ -162,6 +162,8 @@ pub enum Msg {
     FocusSpots(Vec<Image16>),
     Cancelled,
     Error(String),
+    /// Non-fatal preview pipeline error; must not reset scanner-task `busy` state.
+    PreviewError(String),
 }
 
 pub struct Workers {
@@ -608,8 +610,9 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
     let mut used = HashMap::new();
     let mut used_mark_bases = HashMap::new();
     let mut out_post_dust: Option<(String, Arc<Image16>)> = None;
-    let full_cover =
-        job.frames.len() == 1 && job.frames[0].rect == (0, 0, job.raw.width(), job.raw.height());
+    let full_cover = job.frames.len() == 1
+        && job.frames[0].rect == (0, 0, job.raw.width(), job.raw.height())
+        && job.frames[0].obb.is_none();
     let mut single_part: Option<Arc<Image16>> = None;
     let mut img = if full_cover {
         None
@@ -863,7 +866,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     processed,
                     post_dust,
                 },
-                Err(e) => Msg::Error(format!("preview: {e}")),
+                Err(e) => Msg::PreviewError(format!("preview: {e}")),
             };
             if tx.send(m).is_err() {
                 break;

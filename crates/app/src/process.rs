@@ -303,6 +303,11 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     }
     // B&W negatives skip the Adobe RGB (1998) → sRGB step (CMS spec §4.1): those are RGB
     // profiles, which a grey image cannot use. The desktop app does the same.
+    let working_profile = if grey {
+        ProfileSource::GammaGray(2.2)
+    } else {
+        ProfileSource::Srgb
+    };
     let cms_in = if grey && matches!(tone_input, ToneInput::Negative { .. }) {
         None
     } else if matches!(tone_input, ToneInput::Negative { .. }) {
@@ -324,7 +329,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
             .map(|p| -> Result<CmsSettings> {
                 Ok(CmsSettings {
                     input: ProfileSource::from_file(p)?,
-                    output: ProfileSource::Srgb,
+                    output: working_profile.clone(),
                     ..Default::default()
                 })
             })
@@ -335,7 +340,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
         .as_deref()
         .map(|p| -> Result<CmsSettings> {
             Ok(CmsSettings {
-                input: ProfileSource::Srgb,
+                input: working_profile.clone(),
                 output: ProfileSource::from_file(p)?,
                 ..Default::default()
             })
@@ -428,7 +433,9 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     let icc = if a.embed_profile {
         Some(match &a.output_profile {
             Some(p) => ProfileSource::from_file(p)?.icc_bytes()?,
-            None => ProfileSource::Srgb.icc_bytes()?,
+            None if a.keep_raw && grey => ProfileSource::LinearGray.icc_bytes()?,
+            None if a.keep_raw => ProfileSource::LinearSrgb.icc_bytes()?,
+            None => working_profile.icc_bytes()?,
         })
     } else {
         None

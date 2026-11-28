@@ -728,12 +728,20 @@ impl App {
             f.rect[1].max(f.rect[3]),
         ];
         let (fw, fh) = (fx1 - fx0, fy1 - fy0);
+        let (cx, cy) = self.orientation.to_display(fx0 + 0.5 * fw, fy0 + 0.5 * fh);
+        let vc = to_view(Pos2::new(cx, cy));
+        let (sin_a, cos_a) = f.angle.to_radians().sin_cos();
         let circles = brush.stamps.iter().map(|st| {
             let (dx, dy) = self
                 .orientation
                 .to_display(fx0 + st.at[0] * fw, fy0 + st.at[1] * fh);
+            let mut vp = to_view(Pos2::new(dx, dy));
+            if f.angle.abs() > 1e-4 {
+                let rel = vp - vc;
+                vp = vc + egui::vec2(rel.x * cos_a - rel.y * sin_a, rel.x * sin_a + rel.y * cos_a);
+            }
             let r = (st.radius * short_src * pts_per_src_px).max(1.0);
-            (to_view(Pos2::new(dx, dy)), r, st.erase)
+            (vp, r, st.erase)
         });
         let p = ui.painter().with_clip_rect(view);
         super::canvas::paint_brush_mask(
