@@ -1373,22 +1373,25 @@ impl FrameNaming {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FindPrefs {
     pub sort: imgproc::frames::SortOrder,
-    /// Widen found frames by this percent of their size per side.
-    pub outset: f32,
+    /// Shrink found frames inward by this percent of their longer side (frames spec §3.6a).
+    pub inset: f32,
     /// Custom frame size in mm: (across the strip, along the strip).
     pub custom_mm: (f32, f32),
     /// Largest accepted difference, in percent, between a found frame's size across the
     /// strip and the film format's (frames spec §3a step 5a).
     pub aspect_tolerance: f32,
+    /// Per-side inset, in percent, applied by Auto Fit on a zoomed frame (frames spec §3e).
+    pub zoom_fit_inset: f32,
 }
 
 impl Default for FindPrefs {
     fn default() -> Self {
         Self {
             sort: imgproc::frames::SortOrder::Tblr,
-            outset: 0.0,
+            inset: 0.0,
             custom_mm: (56.0, 56.0),
             aspect_tolerance: imgproc::frames::DEFAULT_ASPECT_TOLERANCE * 100.0,
+            zoom_fit_inset: imgproc::frames::DEFAULT_ZOOM_FIT_INSET,
         }
     }
 }

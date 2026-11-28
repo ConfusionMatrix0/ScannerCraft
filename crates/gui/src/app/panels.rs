@@ -681,17 +681,6 @@ impl App {
     }
 
     fn scan_dimensions(&mut self, ui: &mut egui::Ui) {
-        /// Standard film/sheet formats as `(label, short_side_mm, long_side_mm)`.
-        const FORMAT_PRESETS: &[(&str, f32, f32)] = &[
-            ("35 mm (24 × 36 mm)", 24.0, 36.0),
-            ("35 mm Half-Frame (18 × 24 mm)", 18.0, 24.0),
-            ("6 × 4.5 cm (41.5 × 56 mm)", 41.5, 56.0),
-            ("6 × 6 cm (56 × 56 mm)", 56.0, 56.0),
-            ("6 × 7 cm (56 × 69.5 mm)", 56.0, 69.5),
-            ("6 × 9 cm (56 × 84 mm)", 56.0, 84.0),
-            ("4 × 5 inch (102 × 127 mm)", 102.0, 127.0),
-            ("8 × 10 inch (203 × 254 mm)", 203.0, 254.0),
-        ];
         const RES_PRESETS: &[(&str, u32)] = &[
             ("300 ppi (Print)", 300),
             ("600 ppi", 600),
@@ -825,7 +814,6 @@ impl App {
             ui.horizontal(|ui| {
                 let (in_w_in, in_h_in) = self.active_frame_inches();
                 let (in_w_mm, in_h_mm) = (in_w_in * 25.4, in_h_in * 25.4);
-                let (cur_short, cur_long) = (in_w_mm.min(in_h_mm), in_w_mm.max(in_h_mm));
                 let is_square = (in_w_in - in_h_in).abs() < 0.01;
                 let is_portrait = if is_square {
                     self.dim_portrait
@@ -835,25 +823,9 @@ impl App {
                 let bed = self.source_inches();
                 let swaps = self.orientation.swaps();
                 let (disp_bed_w, disp_bed_h) = if swaps { (bed.1, bed.0) } else { bed };
-                // Match exact physical size OR uniformly bed-fitted preset (e.g. 8×10 on 6×9.5)
-                let matched_idx = FORMAT_PRESETS.iter().position(|&(_, s, l)| {
-                    if (cur_short - s).abs() < 0.6 && (cur_long - l).abs() < 0.6 {
-                        return true;
-                    }
-                    let (req_w, req_h) = if is_portrait {
-                        (s / 25.4, l / 25.4)
-                    } else {
-                        (l / 25.4, s / 25.4)
-                    };
-                    let fit = (disp_bed_w / req_w).min(disp_bed_h / req_h);
-                    if fit < 1.0 {
-                        let fw = req_w * fit * 25.4;
-                        let fh = req_h * fit * 25.4;
-                        (in_w_mm - fw).abs() < 0.6 && (in_h_mm - fh).abs() < 0.6
-                    } else {
-                        false
-                    }
-                });
+                // Match closest physical preset (or uniformly bed-fitted preset) within ±5 %
+                let matched_idx =
+                    match_format_preset(in_w_mm, in_h_mm, is_portrait, disp_bed_w, disp_bed_h);
                 let fmt_text = matched_idx.map(|i| FORMAT_PRESETS[i].0).unwrap_or("Custom");
 
                 egui::ComboBox::from_id_salt("dim_fmt")
@@ -3409,8 +3381,105 @@ impl eframe::App for App {
     }
 }
 
+/// Standard film/sheet formats as `(label, short_side_mm, long_side_mm)`.
+const FORMAT_PRESETS: &[(&str, f32, f32)] = &[
+    ("35 mm (24 × 36 mm)", 24.0, 36.0),
+    ("35 mm Half-Frame (18 × 24 mm)", 18.0, 24.0),
+    ("6 × 4.5 cm (41.5 × 56 mm)", 41.5, 56.0),
+    ("6 × 6 cm (56 × 56 mm)", 56.0, 56.0),
+    ("6 × 7 cm (56 × 69.5 mm)", 56.0, 69.5),
+    ("6 × 9 cm (56 × 84 mm)", 56.0, 84.0),
+    ("4 × 5 inch (102 × 127 mm)", 102.0, 127.0),
+    ("8 × 10 inch (203 × 254 mm)", 203.0, 254.0),
+];
+
+/// Relative tolerance (±5 %) for matching a frame's physical dimensions to a standard film
+/// format preset instead of showing "Custom".
+const FORMAT_MATCH_TOLERANCE: f32 = 0.05;
+
+/// Match a frame's display dimensions `(in_w_mm, in_h_mm)` against [`FORMAT_PRESETS`],
+/// returning the index of the closest preset within ±5 % on both sides (either directly or
+/// uniformly fitted to the display bed `(disp_bed_w_in, disp_bed_h_in)`).
+fn match_format_preset(
+    in_w_mm: f32,
+    in_h_mm: f32,
+    is_portrait: bool,
+    disp_bed_w_in: f32,
+    disp_bed_h_in: f32,
+) -> Option<usize> {
+    let (cur_short, cur_long) = (in_w_mm.min(in_h_mm), in_w_mm.max(in_h_mm));
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, &(_, s, l)) in FORMAT_PRESETS.iter().enumerate() {
+        let mut score: Option<f32> = None;
+        let rel_s = (cur_short - s).abs() / s;
+        let rel_l = (cur_long - l).abs() / l;
+        if rel_s <= FORMAT_MATCH_TOLERANCE && rel_l <= FORMAT_MATCH_TOLERANCE {
+            score = Some(rel_s + rel_l);
+        }
+        let (req_w, req_h) = if is_portrait {
+            (s / 25.4, l / 25.4)
+        } else {
+            (l / 25.4, s / 25.4)
+        };
+        let fit = (disp_bed_w_in / req_w).min(disp_bed_h_in / req_h);
+        if fit < 1.0 && fit > 0.0 {
+            let fw = req_w * fit * 25.4;
+            let fh = req_h * fit * 25.4;
+            let rel_w = (in_w_mm - fw).abs() / fw;
+            let rel_h = (in_h_mm - fh).abs() / fh;
+            if rel_w <= FORMAT_MATCH_TOLERANCE && rel_h <= FORMAT_MATCH_TOLERANCE {
+                let fit_score = rel_w + rel_h;
+                score = Some(match score {
+                    Some(prev) => prev.min(fit_score),
+                    None => fit_score,
+                });
+            }
+        }
+        if let Some(sc) = score
+            && best.is_none_or(|(_, best_sc)| sc < best_sc)
+        {
+            best = Some((idx, sc));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
 /// Amber notice shown in detail tool panels on a zoomed-out scanner overview
 /// (frames/prescan spec §2.5, ui-layout spec §4a).
 fn overview_zoom_note(ui: &mut egui::Ui, msg: &str) {
     ui.colored_label(Color32::from_rgb(230, 190, 90), msg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_preset_matches_within_five_percent_and_rejects_outside() {
+        // 35 mm is 24 × 36 mm; +4.5 % on both sides still matches 35 mm (index 0).
+        assert_eq!(
+            match_format_preset(36.0 * 1.045, 24.0 * 1.045, false, 6.0, 9.5),
+            Some(0)
+        );
+        // -4.5 % on both sides still matches 35 mm (e.g. mounted slide aperture 23 × 34.5 mm).
+        assert_eq!(match_format_preset(23.0, 34.5, true, 6.0, 9.5), Some(0));
+        // +6 % exceeds ±5 % tolerance → Custom (None).
+        assert_eq!(
+            match_format_preset(36.0 * 1.06, 24.0, false, 6.0, 9.5),
+            None
+        );
+        // 6 × 4.5 cm (41.5 × 56 mm) with ±4 % deviation matches index 2.
+        assert_eq!(match_format_preset(57.8, 40.0, false, 6.0, 9.5), Some(2));
+        // 6 × 6 cm (56 × 56 mm) with slight deviation matches index 3.
+        assert_eq!(match_format_preset(54.0, 57.5, false, 6.0, 9.5), Some(3));
+        // 35 mm half-frame (18 × 24 mm) with slight deviation matches index 1.
+        assert_eq!(match_format_preset(18.5, 23.2, true, 6.0, 9.5), Some(1));
+    }
+
+    #[test]
+    fn format_preset_matches_bed_fitted_within_five_percent() {
+        // 8 × 10 inch (203 × 254 mm) fitted onto a 6 × 9.5 inch bed (portrait):
+        // fit = (6 / (203/25.4)).min(9.5 / (254/25.4)) = 6 / 7.9921 = 0.75074 -> 152.4 × 190.69 mm
+        assert_eq!(match_format_preset(150.0, 193.0, true, 6.0, 9.5), Some(7));
+    }
 }

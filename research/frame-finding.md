@@ -381,6 +381,47 @@ measure and cancel the peg-hole play), plus holder-specific ID holes:
 | **Medium format (120)** | `(70.1, 4.4)`, `(74.1, 4.3)` | `(+2.0, +2.0)` |
 | **4×5 sheet film** | `(70.8, 4.4)`, `(74.7, 4.4)` | `(+6.0, +2.0)`, `(+8.0, 0.0)` |
 
+## 3e. Zoomed-in frame edge & angle fitting (`fit_zoomed_frame`) [I]
+
+**Purpose:** once a zoomed-in prescan (or zoomed-in crop of an opened file) is available,
+locate the four straight picture boundaries (top, bottom, left, right) and solve for the
+shared tilt angle and frame rectangle, applied on demand via **Auto Fit** (tool strip) or
+**Frame ▸ Fit & Straighten Frame**.
+
+**Algorithm (`imgproc::frames::fit_zoomed_frame`):**
+1. Box-average the zoomed crop to at most **480 px** on its long side; compute per-pixel
+   linear luminance $L$ and log-luminance $G = \ln(\max(L, 10^{-4}))$.
+2. Classify **picture** vs. **surround** pixels according to the active frame's polarity:
+   - **Negative:** estimate the per-channel bare film base from the 95th percentile of lit,
+     non-open-light pixels in the outer 12 % ring. A pixel is surround if it is base-like
+     (every channel $\ge 88\%$ of base), opaque holder ($\le \min(1.5\%$ of base, $0.5\%$ of
+     $p_{99.5})$), or open light ($\ge 1.5 \times$ ring base when open light is present).
+   - **Positive:** estimate the dark mount/gap floor from the 20th percentile of the outer
+     6 % ring (capped at $15\%$ of $p_{99.5}$). A pixel is surround if its luminance is
+     below $\text{clamp}(2.5 \times \text{floor}, 0.3\%\,p_{99.5}, 12\%\,p_{99.5})$ or if it
+     lies in an open-light outer border.
+3. Find the rough picture extent at $0^\circ$ and restrict each axis's sampling band to the
+   central **70 %** of the orthogonal extent (excluding corners and sprocket holes).
+4. **Coarse-to-fine coupled angle search** ($\pm 10^\circ$ in $0.5^\circ$ coarse steps, then
+   $\pm 0.6^\circ$ in $0.05^\circ$ fine steps with 3-point parabolic sub-step refinement):
+   - For each candidate angle $\theta$, project 1D profiles of mean $G$ and picture fraction
+     along the rotated axes $\vec{e}_u = (\cos\theta, \sin\theta)$ and
+     $\vec{e}_v = (-\sin\theta, \cos\theta)$.
+   - On each of the four sides, scan inward from the outer surround to the first sustained
+     crossing into picture ($\ge 50\%$ picture fraction, within the outer 42 % of the span),
+     then locate the sub-pixel peak of the narrow ($\pm 1$ px) directional log-luminance
+     step in a small window around that crossing.
+   - Sum the step-normalized edge sharpness across all detected sides; angles within
+     $\pm 0.05^\circ$ of zero snap to $0^\circ$.
+5. Re-evaluate the four sides at the optimum angle $\theta^*$ using the updated central 70 %
+   bands, apply the configurable per-side **Auto Fit inset** (Options ▸ Automatic ▸
+   *Auto Fit inset*, default **0.5 %** per side), clamp any rotated corner to stay inside
+   the zoomed crop, and map the resulting oriented rectangle back to full-source normalized
+   coordinates and `Frame.angle`. If a per-frame **Aspect** lock (other than *Free*) is
+   active, the largest centered rectangle matching the locked aspect ratio is inscribed
+   inside the detected picture area (limiting whichever axis is tighter and centering the
+   other).
+
 ## 4. Open questions
 
 - **Q1.** The pitch fitting and split/merge rules (the helpers called after the gap

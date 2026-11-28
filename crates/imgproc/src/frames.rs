@@ -1802,6 +1802,735 @@ pub fn numbering_order(
     out
 }
 
+/// Default per-side inset (in percent of each side) applied by [`fit_zoomed_frame`]
+/// to keep fuzzy film rebate or mount edges out of the frame (`research/frame-finding.md` §3e).
+pub const DEFAULT_ZOOM_FIT_INSET: f32 = 0.5;
+
+/// Fitted oriented frame in pixel coordinates of a zoomed prescan or crop
+/// (`research/frame-finding.md` §3e).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FittedFrame {
+    /// Center X in pixels of the zoomed image.
+    pub cx: f32,
+    /// Center Y in pixels of the zoomed image.
+    pub cy: f32,
+    /// Width along the frame's local X axis, in pixels.
+    pub w: f32,
+    /// Height along the frame's local Y axis, in pixels.
+    pub h: f32,
+    /// Fine rotation angle in degrees, clockwise in image coordinates.
+    pub angle_deg: f32,
+    /// How many of the four sides (top, bottom, left, right) had a detected border.
+    pub edges_found: u8,
+}
+
+/// Options for [`fit_zoomed_frame`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoomFitOptions {
+    pub polarity: Polarity,
+    /// Per-side inset in percent of each axis (default [`DEFAULT_ZOOM_FIT_INSET`] = 0.5 %).
+    pub inset_pct: f32,
+    /// Maximum absolute tilt angle searched, in degrees (default `10.0`°).
+    pub max_angle_deg: f32,
+}
+
+impl Default for ZoomFitOptions {
+    fn default() -> Self {
+        Self {
+            polarity: Polarity::Positive,
+            inset_pct: DEFAULT_ZOOM_FIT_INSET,
+            max_angle_deg: 10.0,
+        }
+    }
+}
+
+/// Working buffer for [`fit_zoomed_frame`]: box-averaged to at most `WORK_MAX_SIDE` on the
+/// long edge, holding log-luminance and a binary picture/surround mask.
+struct ZoomWork {
+    w: usize,
+    h: usize,
+    scale: f32,
+    log_lum: Vec<f32>,
+    pic: Vec<bool>,
+}
+
+impl ZoomWork {
+    fn build(img: &Image16, polarity: Polarity) -> Option<Self> {
+        let (iw, ih) = (img.width() as usize, img.height() as usize);
+        let ch = img.channels() as usize;
+        if iw < 32 || ih < 32 || (ch != 1 && ch != 3) {
+            return None;
+        }
+        const WORK_MAX_SIDE: f32 = 480.0;
+        let step = ((iw.max(ih) as f32 / WORK_MAX_SIDE).ceil() as usize).max(1);
+        let ww = (iw / step).max(1);
+        let wh = (ih / step).max(1);
+        if ww < 24 || wh < 24 {
+            return None;
+        }
+
+        let n = ww * wh;
+        let mut rgb = vec![[0.0f32; 3]; n];
+        let mut lum = vec![0.0f32; n];
+        let mut log_lum = vec![0.0f32; n];
+        let inv_block = 1.0 / ((step * step) as f32 * 65535.0);
+
+        for wy in 0..wh {
+            let y0 = wy * step;
+            for wx in 0..ww {
+                let x0 = wx * step;
+                let mut acc = [0.0f32; 3];
+                for dy in 0..step {
+                    let row = img.row((y0 + dy) as u32);
+                    for dx in 0..step {
+                        let o = (x0 + dx) * ch;
+                        if ch == 3 {
+                            acc[0] += f32::from(row[o]);
+                            acc[1] += f32::from(row[o + 1]);
+                            acc[2] += f32::from(row[o + 2]);
+                        } else {
+                            let v = f32::from(row[o]);
+                            acc[0] += v;
+                            acc[1] += v;
+                            acc[2] += v;
+                        }
+                    }
+                }
+                let p = [acc[0] * inv_block, acc[1] * inv_block, acc[2] * inv_block];
+                let l = (p[0] + p[1] + p[2]) * (1.0 / 3.0);
+                let idx = wy * ww + wx;
+                rgb[idx] = p;
+                lum[idx] = l;
+                log_lum[idx] = l.max(1e-4).ln();
+            }
+        }
+
+        let p995 = percentile(lum.clone(), 0.995);
+        if p995 < 1e-3 {
+            return None;
+        }
+
+        // Collect outer 6 % ring pixels for border/base statistics.
+        let rx = ((ww as f32) * 0.06).ceil().max(2.0) as usize;
+        let ry = ((wh as f32) * 0.06).ceil().max(2.0) as usize;
+        let mut ring_lum = Vec::new();
+        for y in 0..wh {
+            for x in 0..ww {
+                if x < rx || x >= ww - rx || y < ry || y >= wh - ry {
+                    ring_lum.push(lum[y * ww + x]);
+                }
+            }
+        }
+
+        let mut pic = vec![false; n];
+        match polarity {
+            Polarity::Negative => {
+                // Bare film base is the bright surround; opaque holder (< 1 % of p995) and
+                // open light (> 1.5× base) are also surround (frame-finding spec §3e [I]).
+                let lit_floor = (0.01 * p995).max(1e-4);
+                let ring_lit: Vec<f32> = ring_lum
+                    .iter()
+                    .copied()
+                    .filter(|&l| l > lit_floor)
+                    .collect();
+                let ring_base_lum = if ring_lit.len() >= 16 {
+                    percentile(ring_lit, 0.80)
+                } else {
+                    percentile(
+                        lum.iter().copied().filter(|&l| l > lit_floor).collect(),
+                        0.98,
+                    )
+                };
+                let open_light_thr = if p995 > 1.8 * ring_base_lum {
+                    1.5 * ring_base_lum
+                } else {
+                    f32::INFINITY
+                };
+
+                // Per-channel film base from lit non-open-light pixels in the outer 12 % ring.
+                let rx2 = ((ww as f32) * 0.12).ceil().max(3.0) as usize;
+                let ry2 = ((wh as f32) * 0.12).ceil().max(3.0) as usize;
+                let mut ch_s: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+                for y in 0..wh {
+                    for x in 0..ww {
+                        if x < rx2 || x >= ww - rx2 || y < ry2 || y >= wh - ry2 {
+                            let idx = y * ww + x;
+                            let l = lum[idx];
+                            if l > lit_floor && l < open_light_thr {
+                                for c in 0..3 {
+                                    ch_s[c].push(rgb[idx][c]);
+                                }
+                            }
+                        }
+                    }
+                }
+                if ch_s[0].len() < 16 {
+                    for ch in &mut ch_s {
+                        ch.clear();
+                    }
+                    for idx in 0..n {
+                        let l = lum[idx];
+                        if l > lit_floor && l < open_light_thr {
+                            for c in 0..3 {
+                                ch_s[c].push(rgb[idx][c]);
+                            }
+                        }
+                    }
+                }
+                if ch_s[0].is_empty() {
+                    return None;
+                }
+                let base_rgb = [
+                    percentile(std::mem::take(&mut ch_s[0]), 0.95),
+                    percentile(std::mem::take(&mut ch_s[1]), 0.95),
+                    percentile(std::mem::take(&mut ch_s[2]), 0.95),
+                ];
+                let base_lum = (base_rgb[0] + base_rgb[1] + base_rgb[2]) * (1.0 / 3.0);
+                let dark_holder_thr = (0.015 * base_lum).min(0.005 * p995);
+
+                for idx in 0..n {
+                    let l = lum[idx];
+                    let p = rgb[idx];
+                    let is_holder = l <= dark_holder_thr;
+                    let is_open = l >= open_light_thr;
+                    let is_base = p[0] >= 0.88 * base_rgb[0]
+                        && p[1] >= 0.88 * base_rgb[1]
+                        && p[2] >= 0.88 * base_rgb[2];
+                    pic[idx] = !is_holder && !is_open && !is_base;
+                }
+            }
+            Polarity::Positive => {
+                // Dark mount / unexposed slide gap is the dark surround; open light on the
+                // outer ring (if present) is also surround (frame-finding spec §3e [I]).
+                let dark_floor = percentile(ring_lum.clone(), 0.20).min(0.15 * p995);
+                let dark_thr = (2.5 * dark_floor).max(0.003 * p995).min(0.12 * p995);
+                let ring_bright = ring_lum.iter().filter(|&&l| l > 0.85 * p995).count();
+                let open_light_thr = if p995 > 0.5 && ring_bright * 10 >= ring_lum.len() * 3 {
+                    0.90 * p995
+                } else {
+                    f32::INFINITY
+                };
+                for idx in 0..n {
+                    let l = lum[idx];
+                    pic[idx] = l > dark_thr && l < open_light_thr;
+                }
+            }
+        }
+
+        Some(Self {
+            w: ww,
+            h: wh,
+            scale: step as f32,
+            log_lum,
+            pic,
+        })
+    }
+
+    /// Bilinear sample of `log_lum` and nearest-neighbor sample of `pic` at `(x, y)`.
+    #[inline]
+    fn sample(&self, x: f32, y: f32) -> Option<(f32, bool)> {
+        if x < 0.0 || y < 0.0 || x > (self.w - 1) as f32 || y > (self.h - 1) as f32 {
+            return None;
+        }
+        let x0 = x.floor() as usize;
+        let y0 = y.floor() as usize;
+        let x1 = (x0 + 1).min(self.w - 1);
+        let y1 = (y0 + 1).min(self.h - 1);
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let g00 = self.log_lum[y0 * self.w + x0];
+        let g10 = self.log_lum[y0 * self.w + x1];
+        let g01 = self.log_lum[y1 * self.w + x0];
+        let g11 = self.log_lum[y1 * self.w + x1];
+        let g = (g00 * (1.0 - fx) + g10 * fx) * (1.0 - fy) + (g01 * (1.0 - fx) + g11 * fx) * fy;
+        let nx = (x.round() as usize).min(self.w - 1);
+        let ny = (y.round() as usize).min(self.h - 1);
+        Some((g, self.pic[ny * self.w + nx]))
+    }
+}
+
+/// Result of locating one side's edge on a 1D rotated profile.
+#[derive(Debug, Clone, Copy)]
+struct SideEdge {
+    /// Coordinate along the profile axis (relative to image center).
+    coord: f32,
+    /// Narrow-kernel directional edge sharpness (0 when no border was found).
+    sharpness: f32,
+    found: bool,
+}
+
+/// Locate one border-to-picture edge along a 1D profile `(g, p, valid)` scanning inward from
+/// either the low end (`from_low = true`) or the high end (`from_low = false`).
+fn find_profile_edge(
+    coords: &[f32],
+    g: &[f32],
+    p: &[f32],
+    valid: &[bool],
+    from_low: bool,
+) -> SideEdge {
+    let n = coords.len();
+    if n < 12 {
+        return SideEdge {
+            coord: if from_low { coords[0] } else { coords[n - 1] },
+            sharpness: 0.0,
+            found: false,
+        };
+    }
+
+    // Build an inward-ordered index sequence of valid samples.
+    let mut seq: Vec<usize> = (0..n).filter(|&i| valid[i]).collect();
+    if !from_low {
+        seq.reverse();
+    }
+    if seq.len() < 12 {
+        return SideEdge {
+            coord: if from_low { coords[0] } else { coords[n - 1] },
+            sharpness: 0.0,
+            found: false,
+        };
+    }
+
+    let fallback = SideEdge {
+        coord: coords[seq[0]],
+        sharpness: 0.0,
+        found: false,
+    };
+
+    // Must start in surround (at least 2 of the first 4 valid samples below 0.35 picture).
+    let outer_surround = seq.iter().take(4).filter(|&&i| p[i] < 0.35).count();
+    if outer_surround < 2 {
+        return fallback;
+    }
+
+    let max_scan = ((seq.len() as f32) * 0.42).ceil() as usize;
+    let confirm = (seq.len() / 40).clamp(3, 8);
+    let mut cross_pos: Option<usize> = None;
+    for pos in 1..max_scan.min(seq.len().saturating_sub(confirm)) {
+        if p[seq[pos]] >= 0.50 {
+            let ok = (0..confirm).all(|k| p[seq[pos + k]] >= 0.45);
+            if ok {
+                cross_pos = Some(pos);
+                break;
+            }
+        }
+    }
+    let Some(cross) = cross_pos else {
+        return fallback;
+    };
+
+    // Determine local log-luminance step sign across the transition (handles bright film base,
+    // dark mount, dark holder, or open light seamlessly).
+    let band = (seq.len() / 50).clamp(3, 8);
+    let out_start = cross.saturating_sub(band + 1);
+    let out_end = cross.max(out_start + 1);
+    let in_start = (cross + 1).min(seq.len() - 1);
+    let in_end = (in_start + band).min(seq.len());
+    let g_out =
+        seq[out_start..out_end].iter().map(|&i| g[i]).sum::<f32>() / (out_end - out_start) as f32;
+    let g_in =
+        seq[in_start..in_end].iter().map(|&i| g[i]).sum::<f32>() / (in_end - in_start) as f32;
+    let full_step = (g_in - g_out).abs();
+    let s_dir = if g_in >= g_out { 1.0f32 } else { -1.0f32 };
+
+    // Narrow 1-pixel directional step peaks sharpest when the rotation angle matches the edge.
+    let bw = 1usize;
+    let win = (seq.len() / 35).clamp(4, 14);
+    let lo = cross.saturating_sub(win).max(bw);
+    let hi = (cross + win).min(seq.len().saturating_sub(bw + 1));
+    if lo > hi {
+        return SideEdge {
+            coord: coords[seq[cross]],
+            sharpness: (s_dir * (g_in - g_out)).max(0.0) / full_step.max(0.15),
+            found: true,
+        };
+    }
+
+    let step_score = |pos: usize| -> f32 {
+        let mut inside = 0.0f32;
+        let mut outside = 0.0f32;
+        for d in 1..=bw {
+            inside += g[seq[pos + d]];
+            outside += g[seq[pos - d]];
+        }
+        s_dir * (inside - outside) / bw as f32
+    };
+
+    let mut best_pos = lo;
+    let mut best_sc = f32::NEG_INFINITY;
+    for pos in lo..=hi {
+        let sc = step_score(pos);
+        if sc > best_sc {
+            best_sc = sc;
+            best_pos = pos;
+        }
+    }
+
+    // 3-point parabolic sub-pixel refinement around `best_pos`.
+    let mut frac = 0.0f32;
+    if best_pos > lo && best_pos < hi {
+        let s_m = step_score(best_pos - 1);
+        let s_0 = best_sc;
+        let s_p = step_score(best_pos + 1);
+        let denom = s_m - 2.0 * s_0 + s_p;
+        if denom.abs() > 1e-6 {
+            frac = (0.5 * (s_m - s_p) / denom).clamp(-0.5, 0.5);
+        }
+    }
+
+    // Interpolate coordinate along `seq` (each step is ±1 px along the profile axis).
+    let base_c = coords[seq[best_pos]];
+    let step_c = if from_low { 1.0 } else { -1.0 };
+    // Normalize sharpness by the full step height so high-contrast slide mounts never
+    // saturate and all four sides contribute equally to angle selection.
+    let norm_sharpness = (best_sc.max(0.0) / full_step.max(0.15)).min(1.5);
+    SideEdge {
+        coord: base_c + frac * step_c,
+        sharpness: norm_sharpness,
+        found: true,
+    }
+}
+
+/// Evaluate all four sides (left, right, top, bottom) at candidate angle `angle_deg` using
+/// orthogonal central bands `(u_span, v_span)` and `ns` rays per axis.
+fn eval_angle(
+    work: &ZoomWork,
+    angle_deg: f32,
+    u_span: (f32, f32),
+    v_span: (f32, f32),
+    ns: usize,
+) -> ([SideEdge; 4], f32) {
+    let cx0 = 0.5 * (work.w - 1) as f32;
+    let cy0 = 0.5 * (work.h - 1) as f32;
+    let (sin_a, cos_a) = angle_deg.to_radians().sin_cos();
+    let (ux, uy) = (cos_a, sin_a);
+    let (vx, vy) = (-sin_a, cos_a);
+
+    // 1. Horizontal edges (top & bottom): sweep v, average across central u_span.
+    let v_lim =
+        (0.5 * work.h as f32 * cos_a.abs() + 0.5 * work.w as f32 * sin_a.abs()).ceil() as i32;
+    let v_len = (2 * v_lim + 1) as usize;
+    let mut v_coords = Vec::with_capacity(v_len);
+    let mut v_g = Vec::with_capacity(v_len);
+    let mut v_p = Vec::with_capacity(v_len);
+    let mut v_valid = Vec::with_capacity(v_len);
+    let (ua, ub) = u_span;
+    for vi in -v_lim..=v_lim {
+        let vf = vi as f32;
+        v_coords.push(vf);
+        let mut g_sum = 0.0f32;
+        let mut p_cnt = 0usize;
+        let mut n_ok = 0usize;
+        for k in 0..ns {
+            let t = (k as f32 + 0.5) / ns as f32;
+            let uf = ua + (ub - ua) * t;
+            let x = cx0 + uf * ux + vf * vx;
+            let y = cy0 + uf * uy + vf * vy;
+            if let Some((gv, pv)) = work.sample(x, y) {
+                g_sum += gv;
+                if pv {
+                    p_cnt += 1;
+                }
+                n_ok += 1;
+            }
+        }
+        if n_ok * 10 >= ns * 9 {
+            v_g.push(g_sum / n_ok as f32);
+            v_p.push(p_cnt as f32 / n_ok as f32);
+            v_valid.push(true);
+        } else {
+            v_g.push(0.0);
+            v_p.push(0.0);
+            v_valid.push(false);
+        }
+    }
+    let top = find_profile_edge(&v_coords, &v_g, &v_p, &v_valid, true);
+    let bottom = find_profile_edge(&v_coords, &v_g, &v_p, &v_valid, false);
+
+    // 2. Vertical edges (left & right): sweep u, average across central v_span.
+    let u_lim =
+        (0.5 * work.w as f32 * cos_a.abs() + 0.5 * work.h as f32 * sin_a.abs()).ceil() as i32;
+    let u_len = (2 * u_lim + 1) as usize;
+    let mut u_coords = Vec::with_capacity(u_len);
+    let mut u_g = Vec::with_capacity(u_len);
+    let mut u_p = Vec::with_capacity(u_len);
+    let mut u_valid = Vec::with_capacity(u_len);
+    let (va, vb) = v_span;
+    for ui in -u_lim..=u_lim {
+        let uf = ui as f32;
+        u_coords.push(uf);
+        let mut g_sum = 0.0f32;
+        let mut p_cnt = 0usize;
+        let mut n_ok = 0usize;
+        for k in 0..ns {
+            let t = (k as f32 + 0.5) / ns as f32;
+            let vf = va + (vb - va) * t;
+            let x = cx0 + uf * ux + vf * vx;
+            let y = cy0 + uf * uy + vf * vy;
+            if let Some((gv, pv)) = work.sample(x, y) {
+                g_sum += gv;
+                if pv {
+                    p_cnt += 1;
+                }
+                n_ok += 1;
+            }
+        }
+        if n_ok * 10 >= ns * 9 {
+            u_g.push(g_sum / n_ok as f32);
+            u_p.push(p_cnt as f32 / n_ok as f32);
+            u_valid.push(true);
+        } else {
+            u_g.push(0.0);
+            u_p.push(0.0);
+            u_valid.push(false);
+        }
+    }
+    let left = find_profile_edge(&u_coords, &u_g, &u_p, &u_valid, true);
+    let right = find_profile_edge(&u_coords, &u_g, &u_p, &u_valid, false);
+
+    let edges = [left, right, top, bottom];
+    // Use mean sharpness across detected sides (when ≥ 2 sides are found) so a tilted angle
+    // that clips a corner cannot outscore the true angle just by picking up a weak extra edge.
+    let found_cnt = edges.iter().filter(|e| e.found).count();
+    let sum: f32 = edges.iter().filter(|e| e.found).map(|e| e.sharpness).sum();
+    let score = match found_cnt {
+        0 => 0.0,
+        1 => sum * 0.5,
+        n => sum / n as f32,
+    };
+    (edges, score)
+}
+
+/// Detect the four picture edges (top, bottom, left, right) and optimum tilt angle of a
+/// single frame inside a zoomed-in prescan or file crop (`research/frame-finding.md` §3e).
+///
+/// Returns `None` when the image is too small or no frame boundaries can be located.
+pub fn fit_zoomed_frame(img: &Image16, opts: &ZoomFitOptions) -> Option<FittedFrame> {
+    let work = ZoomWork::build(img, opts.polarity)?;
+    let max_deg = if opts.max_angle_deg.is_finite() {
+        opts.max_angle_deg.clamp(0.0, 20.0)
+    } else {
+        10.0
+    };
+
+    // Rough picture extent at 0° to set the central 70 % sampling bands (avoids corners and
+    // sprocket holes).
+    let cx0 = 0.5 * (work.w - 1) as f32;
+    let cy0 = 0.5 * (work.h - 1) as f32;
+    let mut row_lo = 0usize;
+    let mut row_hi = work.h - 1;
+    let mut col_lo = 0usize;
+    let mut col_hi = work.w - 1;
+    if let Some(y) = (0..work.h).find(|&y| {
+        let cnt = (0..work.w).filter(|&x| work.pic[y * work.w + x]).count();
+        cnt * 10 >= work.w * 3
+    }) {
+        row_lo = y;
+    }
+    if let Some(y) = (0..work.h).rev().find(|&y| {
+        let cnt = (0..work.w).filter(|&x| work.pic[y * work.w + x]).count();
+        cnt * 10 >= work.w * 3
+    }) {
+        row_hi = y;
+    }
+    if let Some(x) = (0..work.w).find(|&x| {
+        let cnt = (0..work.h).filter(|&y| work.pic[y * work.w + x]).count();
+        cnt * 10 >= work.h * 3
+    }) {
+        col_lo = x;
+    }
+    if let Some(x) = (0..work.w).rev().find(|&x| {
+        let cnt = (0..work.h).filter(|&y| work.pic[y * work.w + x]).count();
+        cnt * 10 >= work.h * 3
+    }) {
+        col_hi = x;
+    }
+    if col_hi <= col_lo + work.w / 4 || row_hi <= row_lo + work.h / 4 {
+        return None;
+    }
+    let rw = (col_hi - col_lo) as f32;
+    let rh = (row_hi - row_lo) as f32;
+    let u_span = (
+        col_lo as f32 + 0.15 * rw - cx0,
+        col_hi as f32 - 0.15 * rw - cx0,
+    );
+    let v_span = (
+        row_lo as f32 + 0.15 * rh - cy0,
+        row_hi as f32 - 0.15 * rh - cy0,
+    );
+
+    // 1. Coarse angle search over [-max_deg, +max_deg] in 0.5° steps.
+    let coarse_step = 0.5f32;
+    let coarse_n = ((max_deg / coarse_step).round() as i32).max(0);
+    let mut best_coarse_deg = 0.0f32;
+    let mut best_coarse_sc = f32::NEG_INFINITY;
+    for i in -coarse_n..=coarse_n {
+        let deg = i as f32 * coarse_step;
+        let (_, sc) = eval_angle(&work, deg, u_span, v_span, 40);
+        if sc > best_coarse_sc {
+            best_coarse_sc = sc;
+            best_coarse_deg = deg;
+        }
+    }
+
+    // 2. Fine angle search around best coarse angle in 0.05° steps + parabolic refinement.
+    let fine_step = 0.05f32;
+    let fine_half = 12i32; // ±0.60°
+    let mut fine_scores = Vec::with_capacity((2 * fine_half + 1) as usize);
+    let mut best_fi = 0usize;
+    let mut best_fine_sc = f32::NEG_INFINITY;
+    for (idx, k) in (-fine_half..=fine_half).enumerate() {
+        let deg = (best_coarse_deg + k as f32 * fine_step).clamp(-max_deg, max_deg);
+        let (_, sc) = eval_angle(&work, deg, u_span, v_span, 64);
+        fine_scores.push((deg, sc));
+        if sc > best_fine_sc {
+            best_fine_sc = sc;
+            best_fi = idx;
+        }
+    }
+
+    let mut best_deg = fine_scores[best_fi].0;
+    if best_fi > 0 && best_fi + 1 < fine_scores.len() {
+        let s_m = fine_scores[best_fi - 1].1;
+        let s_0 = fine_scores[best_fi].1;
+        let s_p = fine_scores[best_fi + 1].1;
+        let denom = s_m - 2.0 * s_0 + s_p;
+        if denom.abs() > 1e-6 {
+            let delta = (0.5 * (s_m - s_p) / denom).clamp(-0.5, 0.5);
+            best_deg = (best_deg + delta * fine_step).clamp(-max_deg, max_deg);
+        }
+    }
+    if best_deg.abs() < 0.05 {
+        best_deg = 0.0;
+    }
+
+    // 3. Final edge refinement at `best_deg` using the updated orthogonal interior bands.
+    let (edges1, _) = eval_angle(&work, best_deg, u_span, v_span, 72);
+    let w1 = (edges1[1].coord - edges1[0].coord).max(8.0);
+    let h1 = (edges1[3].coord - edges1[2].coord).max(8.0);
+    let u_span2 = (edges1[0].coord + 0.15 * w1, edges1[1].coord - 0.15 * w1);
+    let v_span2 = (edges1[2].coord + 0.15 * h1, edges1[3].coord - 0.15 * h1);
+    let (edges, _) = eval_angle(&work, best_deg, u_span2, v_span2, 96);
+
+    let edges_found = edges.iter().filter(|e| e.found).count() as u8;
+    if edges_found == 0 {
+        return None;
+    }
+
+    let mut u_left = edges[0].coord;
+    let mut u_right = edges[1].coord;
+    let mut v_top = edges[2].coord;
+    let mut v_bottom = edges[3].coord;
+    let fw0 = u_right - u_left;
+    let fh0 = v_bottom - v_top;
+    if fw0 < 0.25 * work.w as f32 || fh0 < 0.25 * work.h as f32 {
+        return None;
+    }
+
+    // Apply per-side inset (percentage of each axis, default 0.5 %).
+    let ins = if opts.inset_pct.is_finite() {
+        opts.inset_pct.clamp(0.0, 20.0) * 0.01
+    } else {
+        0.0
+    };
+    u_left += fw0 * ins;
+    u_right -= fw0 * ins;
+    v_top += fh0 * ins;
+    v_bottom -= fh0 * ins;
+
+    // Ensure all four rotated corners stay strictly inside the zoomed crop `[0, work.w - 1] ×
+    // [0, work.h - 1]` (important when the zoomed prescan cut off one or two sides of the frame).
+    let (sin_a, cos_a) = best_deg.to_radians().sin_cos();
+    let max_x = (work.w - 1) as f32;
+    let max_y = (work.h - 1) as f32;
+    let to_xy = |u: f32, v: f32| (cx0 + u * cos_a - v * sin_a, cy0 + u * sin_a + v * cos_a);
+    let in_bounds = |u: f32, v: f32| {
+        let (x, y) = to_xy(u, v);
+        x >= 0.0 && x <= max_x && y >= 0.0 && y <= max_y
+    };
+    for _ in 0..work.w.max(work.h) {
+        let corners = [
+            (u_left, v_top),
+            (u_right, v_top),
+            (u_left, v_bottom),
+            (u_right, v_bottom),
+        ];
+        if corners.iter().all(|&(u, v)| in_bounds(u, v)) {
+            break;
+        }
+        // Pull inward any side whose corner(s) fall outside the crop (preferring unfound
+        // sides first, then shrinking the violating side by 1 px per step).
+        let mut moved = false;
+        let step = 1.0f32;
+        if (!in_bounds(u_left, v_top) || !in_bounds(u_left, v_bottom))
+            && u_right - u_left > 8.0
+            && (!edges[0].found || (edges[2].found && edges[3].found))
+        {
+            u_left += step;
+            moved = true;
+        }
+        if (!in_bounds(u_right, v_top) || !in_bounds(u_right, v_bottom))
+            && u_right - u_left > 8.0
+            && (!edges[1].found || (edges[2].found && edges[3].found))
+        {
+            u_right -= step;
+            moved = true;
+        }
+        if (!in_bounds(u_left, v_top) || !in_bounds(u_right, v_top))
+            && v_bottom - v_top > 8.0
+            && (!edges[2].found || (edges[0].found && edges[1].found))
+        {
+            v_top += step;
+            moved = true;
+        }
+        if (!in_bounds(u_left, v_bottom) || !in_bounds(u_right, v_bottom))
+            && v_bottom - v_top > 8.0
+            && (!edges[3].found || (edges[0].found && edges[1].found))
+        {
+            v_bottom -= step;
+            moved = true;
+        }
+        if !moved {
+            // Fallback: shrink all violating sides together.
+            if (!in_bounds(u_left, v_top) || !in_bounds(u_left, v_bottom)) && u_right - u_left > 8.0
+            {
+                u_left += step;
+            }
+            if (!in_bounds(u_right, v_top) || !in_bounds(u_right, v_bottom))
+                && u_right - u_left > 8.0
+            {
+                u_right -= step;
+            }
+            if (!in_bounds(u_left, v_top) || !in_bounds(u_right, v_top)) && v_bottom - v_top > 8.0 {
+                v_top += step;
+            }
+            if (!in_bounds(u_left, v_bottom) || !in_bounds(u_right, v_bottom))
+                && v_bottom - v_top > 8.0
+            {
+                v_bottom -= step;
+            }
+        }
+    }
+
+    let fw = (u_right - u_left).max(4.0);
+    let fh = (v_bottom - v_top).max(4.0);
+
+    let cu = 0.5 * (u_left + u_right);
+    let cv = 0.5 * (v_top + v_bottom);
+    let cx_work = cx0 + cu * cos_a - cv * sin_a;
+    let cy_work = cy0 + cu * sin_a + cv * cos_a;
+
+    // Map working pixels back to full zoomed-image pixels.
+    let s = work.scale;
+    Some(FittedFrame {
+        cx: ((cx_work + 0.5) * s).clamp(0.0, img.width() as f32),
+        cy: ((cy_work + 0.5) * s).clamp(0.0, img.height() as f32),
+        w: (fw * s).clamp(4.0, img.width() as f32),
+        h: (fh * s).clamp(4.0, img.height() as f32),
+        angle_deg: best_deg,
+        edges_found,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2576,5 +3305,174 @@ mod tests {
         }];
         outset(&mut fr, f32::INFINITY, 32, 32);
         assert_eq!(fr[0].w, 16);
+    }
+
+    /// Synthesise a zoomed-in frame crop with a tilted picture rectangle `(cx, cy, w, h, deg)`
+    /// on a uniform surround (orange bare film base for Negative; dark mount for Positive).
+    fn synth_zoomed_frame(
+        img_size: (u32, u32),
+        center: (f32, f32),
+        frame_size: (f32, f32),
+        deg: f32,
+        polarity: Polarity,
+    ) -> Image16 {
+        let (img_w, img_h) = img_size;
+        let (cx, cy) = center;
+        let (fw, fh) = frame_size;
+        let mut im = Image16::new(img_w, img_h, 3);
+        let (sin_a, cos_a) = deg.to_radians().sin_cos();
+        let (hx, hy) = (0.5 * fw, 0.5 * fh);
+        for y in 0..img_h {
+            let row = im.row_mut(y);
+            for x in 0..img_w {
+                let dx = x as f32 - cx;
+                let dy = y as f32 - cy;
+                // Inverse rotation into frame-local (u, v)
+                let u = dx * cos_a + dy * sin_a;
+                let v = -dx * sin_a + dy * cos_a;
+                let inside = u.abs() <= hx && v.abs() <= hy;
+                let o = (x * 3) as usize;
+                match (polarity, inside) {
+                    (Polarity::Negative, false) => {
+                        // Orange bare film base
+                        row[o] = 32_000;
+                        row[o + 1] = 15_000;
+                        row[o + 2] = 7_500;
+                    }
+                    (Polarity::Negative, true) => {
+                        // Textured negative picture (darker than base)
+                        let tex = ((x * 17 + y * 31) % 3500) as u16;
+                        row[o] = 14_000 + tex;
+                        row[o + 1] = 6_500 + tex / 2;
+                        row[o + 2] = 3_000 + tex / 4;
+                    }
+                    (Polarity::Positive, false) => {
+                        // Opaque dark slide mount
+                        row[o] = 40;
+                        row[o + 1] = 40;
+                        row[o + 2] = 40;
+                    }
+                    (Polarity::Positive, true) => {
+                        // Textured slide picture (brighter than mount)
+                        let tex = ((x * 23 + y * 19) % 12_000) as u16;
+                        row[o] = 8_000 + tex;
+                        row[o + 1] = 9_500 + tex;
+                        row[o + 2] = 7_000 + tex;
+                    }
+                }
+            }
+        }
+        im
+    }
+
+    #[test]
+    fn fit_zoomed_frame_finds_tilted_negative_edges_and_angle() {
+        let im = synth_zoomed_frame(
+            (640, 480),
+            (325.0, 236.0),
+            (520.0, 350.0),
+            3.4,
+            Polarity::Negative,
+        );
+        let fit = fit_zoomed_frame(
+            &im,
+            &ZoomFitOptions {
+                polarity: Polarity::Negative,
+                inset_pct: 0.0,
+                max_angle_deg: 10.0,
+            },
+        )
+        .expect("should fit tilted negative");
+        assert_eq!(fit.edges_found, 4);
+        assert!((fit.angle_deg - 3.4).abs() < 0.25, "{fit:?}");
+        assert!((fit.cx - 325.0).abs() < 4.0, "{fit:?}");
+        assert!((fit.cy - 236.0).abs() < 4.0, "{fit:?}");
+        assert!((fit.w - 520.0).abs() < 6.0, "{fit:?}");
+        assert!((fit.h - 350.0).abs() < 6.0, "{fit:?}");
+    }
+
+    #[test]
+    fn fit_zoomed_frame_finds_tilted_positive_slide_and_applies_inset() {
+        let im = synth_zoomed_frame(
+            (600, 440),
+            (294.0, 224.0),
+            (480.0, 320.0),
+            -4.2,
+            Polarity::Positive,
+        );
+        let fit0 = fit_zoomed_frame(
+            &im,
+            &ZoomFitOptions {
+                polarity: Polarity::Positive,
+                inset_pct: 0.0,
+                max_angle_deg: 10.0,
+            },
+        )
+        .expect("should fit tilted slide");
+        assert_eq!(fit0.edges_found, 4);
+        assert!((fit0.angle_deg - (-4.2)).abs() < 0.25, "{fit0:?}");
+        assert!((fit0.cx - 294.0).abs() < 4.0, "{fit0:?}");
+        assert!((fit0.cy - 224.0).abs() < 4.0, "{fit0:?}");
+        assert!((fit0.w - 480.0).abs() < 6.0, "{fit0:?}");
+        assert!((fit0.h - 320.0).abs() < 6.0, "{fit0:?}");
+
+        // 0.5 % per-side inset shrinks width and height by 1 % while preserving center & angle.
+        let fit_in = fit_zoomed_frame(
+            &im,
+            &ZoomFitOptions {
+                polarity: Polarity::Positive,
+                inset_pct: 0.5,
+                max_angle_deg: 10.0,
+            },
+        )
+        .expect("should fit with inset");
+        assert!((fit_in.angle_deg - fit0.angle_deg).abs() < 1e-4);
+        assert!(
+            (fit_in.w - fit0.w * 0.99).abs() < 0.5,
+            "{fit_in:?} vs {fit0:?}"
+        );
+        assert!(
+            (fit_in.h - fit0.h * 0.99).abs() < 0.5,
+            "{fit_in:?} vs {fit0:?}"
+        );
+    }
+
+    #[test]
+    fn fit_zoomed_frame_returns_none_on_uniform_image() {
+        let im = Image16::from_vec(200, 200, 3, vec![20_000; 200 * 200 * 3]).unwrap();
+        assert!(fit_zoomed_frame(&im, &ZoomFitOptions::default()).is_none());
+    }
+
+    #[test]
+    fn fit_zoomed_frame_stays_inside_crop_when_top_right_is_cut_off() {
+        // Frame shifted up-right so the zoomed prescan cuts off its top and right edges.
+        let im = synth_zoomed_frame(
+            (600, 440),
+            (370.0, 175.0),
+            (540.0, 390.0),
+            2.5,
+            Polarity::Negative,
+        );
+        let fit = fit_zoomed_frame(
+            &im,
+            &ZoomFitOptions {
+                polarity: Polarity::Negative,
+                inset_pct: 0.5,
+                max_angle_deg: 10.0,
+            },
+        )
+        .expect("should fit partially clipped frame");
+        assert!((fit.angle_deg - 2.5).abs() < 0.6, "{fit:?}");
+        // Every rotated corner must stay inside the zoomed crop `[0, 600] × [0, 440]`.
+        let (sin_a, cos_a) = fit.angle_deg.to_radians().sin_cos();
+        let (hx, hy) = (0.5 * fit.w, 0.5 * fit.h);
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let x = fit.cx + sx * hx * cos_a - sy * hy * sin_a;
+            let y = fit.cy + sx * hx * sin_a + sy * hy * cos_a;
+            assert!(
+                (-2.0..=602.0).contains(&x) && (-2.0..=442.0).contains(&y),
+                "corner ({x:.1}, {y:.1}) outside crop: {fit:?}"
+            );
+        }
     }
 }

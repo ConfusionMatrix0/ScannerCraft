@@ -63,6 +63,8 @@ pub enum Icon {
     PickFilmBase,
     /// Film base on Auto: a strip with two frames and the bare film between them filled.
     FilmBaseAuto,
+    /// Auto Fit: frame corners with inward alignment ticks (zoomed frame edge & angle fit).
+    AutoFit,
 }
 
 /// The film-base accent in the base icons (an orange-mask color; any base color works).
@@ -429,6 +431,18 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
                 CornerRadius::ZERO,
                 c.gamma_multiply(0.35),
             );
+        }
+        Icon::AutoFit => {
+            // Inner straightened frame rectangle + four corner brackets snapping inward.
+            rect(6.5, 6.5, 17.5, 17.5);
+            for (a, b, d) in [
+                ((3.0, 7.0), (3.0, 3.0), (7.0, 3.0)),
+                ((17.0, 3.0), (21.0, 3.0), (21.0, 7.0)),
+                ((21.0, 17.0), (21.0, 21.0), (17.0, 21.0)),
+                ((7.0, 21.0), (3.0, 21.0), (3.0, 17.0)),
+            ] {
+                line(&[a, b, d]);
+            }
         }
     }
 }

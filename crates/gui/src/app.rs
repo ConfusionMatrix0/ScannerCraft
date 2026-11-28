@@ -105,6 +105,8 @@ enum Action {
     FindSlides,
     /// Find frames of the custom size from the Options window.
     FindCustom,
+    /// Fit and straighten the active frame from the zoomed-in prescan or crop.
+    AutoFitFrame,
     Options,
     FlipOrientation,
     ExpandDocks,
@@ -114,6 +116,18 @@ enum Action {
     Info,
     Undo,
     Redo,
+}
+
+/// Largest `(w', h')` with `w' / h' == target_ratio` inscribed inside `(w, h)`.
+fn inscribe_aspect(w: f32, h: f32, target_ratio: f32) -> (f32, f32) {
+    if w <= 0.0 || h <= 0.0 || !target_ratio.is_finite() || target_ratio <= 0.0 {
+        return (w, h);
+    }
+    if w / h > target_ratio {
+        (h * target_ratio, h)
+    } else {
+        (w, w / target_ratio)
+    }
 }
 
 /// Downscale an `egui::ColorImage` if either side exceeds the GPU's `max_texture_dimension_2d`,
@@ -752,13 +766,18 @@ impl App {
         app.dim_unit = prefs.dim_unit.min(3);
         app.ppi_unit_ppcm = prefs.dim_ppcm;
         app.find_prefs.sort = imgproc::frames::SortOrder::from_id(prefs.find_sort);
-        app.find_prefs.outset = if (-30.0..=30.0).contains(&prefs.find_outset) {
-            prefs.find_outset.round()
+        app.find_prefs.inset = if prefs.find_inset.is_finite() {
+            prefs.find_inset.clamp(0.0, 20.0)
         } else {
             0.0
         };
         app.find_prefs.custom_mm = prefs.find_custom_mm;
         app.find_prefs.aspect_tolerance = prefs.find_aspect_tolerance.clamp(0.0, 50.0);
+        app.find_prefs.zoom_fit_inset = if prefs.zoom_fit_inset.is_finite() {
+            prefs.zoom_fit_inset.clamp(0.0, 20.0)
+        } else {
+            imgproc::frames::DEFAULT_ZOOM_FIT_INSET
+        };
         app.densito_unit = prefs.densito_unit.min(3);
         app.densito_radius = prefs.densito_radius.min(2);
         app.touchscreen_mode = prefs.touchscreen_mode;
@@ -2427,6 +2446,7 @@ impl App {
                 };
                 self.find_frames(kind);
             }
+            Action::AutoFitFrame => self.auto_fit_active_frame(),
             Action::Options => self.show_options = true,
         }
     }
@@ -3055,6 +3075,9 @@ impl App {
                 );
             });
         });
+        ui.add_enabled_ui(self.auto_fit_available(), |ui| {
+            self.menu_item(ui, "Fit & Straighten Frame", Action::AutoFitFrame);
+        });
         self.menu_item(ui, "Select next frame", Action::NextFrame);
         self.menu_item(ui, "Select previous frame", Action::PrevFrame);
         ui.separator();
@@ -3405,6 +3428,24 @@ impl App {
             if self.icon_button(ui, Icon::Compare, "Compare", sw).clicked() {
                 self.compare_split = !self.compare_split;
             }
+            let can_fit = self.auto_fit_available();
+            let fit_resp = ui
+                .add_enabled_ui(can_fit, |ui| {
+                    self.icon_button(ui, Icon::AutoFit, "Auto Fit", sw)
+                })
+                .inner;
+            let fit_resp = if can_fit {
+                fit_resp.on_hover_text(
+                    "Detect the four picture edges and optimum angle in the zoomed view",
+                )
+            } else {
+                fit_resp.on_disabled_hover_text(
+                    "Zoom in on a frame first to detect its edges and optimum angle",
+                )
+            };
+            if fit_resp.clicked() {
+                self.auto_fit_active_frame();
+            }
             ui.separator();
             let tools = [
                 (Icon::Sharpen, "Sharpen", Tool::Usm),
@@ -3697,7 +3738,7 @@ impl App {
             self.status = "No frames found; draw them by hand or pick a film format.".into();
             return;
         }
-        let outset_adjusted = outset(&mut found, self.find_prefs.outset, p.width(), p.height());
+        let inset_adjusted = outset(&mut found, -self.find_prefs.inset, p.width(), p.height());
 
         // number in reading order on screen
         let (w, h) = (p.width() as f32, p.height() as f32);
@@ -3764,13 +3805,110 @@ impl App {
             "Found {} frames (numbered {}).{}",
             self.frames.len(),
             self.find_prefs.sort.label(),
-            if outset_adjusted {
-                " The outset made a frame leave the scan area, so it was reduced for that frame."
+            if inset_adjusted {
+                " The inset was too large for a frame, so it was skipped for that frame."
             } else {
                 ""
             }
         );
         self.dirty = true;
+    }
+
+    /// True when a zoomed-in prescan or file crop is ready for Auto Fit (`frames spec §3e`).
+    pub(super) fn auto_fit_available(&self) -> bool {
+        !self.busy && self.zoom_rect.is_some() && self.zoom_cache.is_some()
+    }
+
+    /// Detect the four picture boundaries and optimum tilt angle in the current zoomed view
+    /// and apply them to the active frame (`research/frame-finding.md` §3e).
+    pub(super) fn auto_fit_active_frame(&mut self) {
+        if !self.auto_fit_available() {
+            self.status = "Zoom in on a frame first to use Auto Fit.".into();
+            return;
+        }
+        let Some(zc) = self.zoom_cache.as_ref() else {
+            return;
+        };
+        let polarity = match self.frames[self.active].settings.image_type {
+            ImageType::Negative => imgproc::frames::Polarity::Negative,
+            ImageType::Positive => imgproc::frames::Polarity::Positive,
+        };
+        let opts = imgproc::frames::ZoomFitOptions {
+            polarity,
+            inset_pct: self.find_prefs.zoom_fit_inset,
+            ..Default::default()
+        };
+        let Some(fit) = imgproc::frames::fit_zoomed_frame(&zc.raw, &opts) else {
+            self.status = "Auto Fit: could not detect frame edges in the zoomed view.".into();
+            return;
+        };
+
+        // Map fitted pixel coordinates in `zc.raw` back into normalised full-source coordinates.
+        let [zx0, zy0, zx1, zy1] = zc.rect;
+        let zw = (zx1 - zx0).max(1e-6);
+        let zh = (zy1 - zy0).max(1e-6);
+        let rw = zc.raw.width().max(1) as f32;
+        let rh = zc.raw.height().max(1) as f32;
+
+        // Respect an active per-frame Aspect lock by inscribing the largest centered rectangle
+        // of the locked aspect ratio inside the detected picture area (frames spec §3e).
+        let lock = self.frames[self.active].settings.aspect_lock;
+        let locked_scanner_ratio = {
+            let (in_w_in, in_h_in) = self.active_frame_inches();
+            let cur_aspect = (in_w_in / in_h_in.max(1e-6)).max(1e-3);
+            let bed = self.source_inches();
+            let swaps = self.orientation.swaps();
+            let (disp_bed_w, disp_bed_h) = if swaps { (bed.1, bed.0) } else { bed };
+            let from_scanner = self.source.as_ref().is_some_and(|s| s.from_scanner);
+            let src_aspect = if from_scanner {
+                cur_aspect
+            } else {
+                (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3)
+            };
+            let frame_portrait = if (in_w_in - in_h_in).abs() < 1e-4 {
+                self.dim_portrait
+            } else {
+                in_h_in > in_w_in
+            };
+            lock.ratio(src_aspect, frame_portrait)
+                .map(|disp_r| if swaps { 1.0 / disp_r } else { disp_r })
+        };
+        let (fit_w, fit_h) = match locked_scanner_ratio {
+            Some(r) => inscribe_aspect(fit.w, fit.h, r),
+            None => (fit.w, fit.h),
+        };
+
+        let ncx = zx0 + (fit.cx / rw) * zw;
+        let ncy = zy0 + (fit.cy / rh) * zh;
+        let nw = (fit_w / rw) * zw;
+        let nh = (fit_h / rh) * zh;
+
+        let x0 = (ncx - 0.5 * nw).clamp(zx0, zx1);
+        let y0 = (ncy - 0.5 * nh).clamp(zy0, zy1);
+        let x1 = (ncx + 0.5 * nw).clamp(zx0, zx1);
+        let y1 = (ncy + 0.5 * nh).clamp(zy0, zy1);
+        if x1 - x0 < 1e-4 || y1 - y0 < 1e-4 {
+            self.status = "Auto Fit: detected frame was too small.".into();
+            return;
+        }
+
+        let f = &mut self.frames[self.active];
+        f.rect = [x0, y0, x1, y1];
+        f.angle = fit.angle_deg;
+        self.refresh_negative_levels();
+        self.dirty = true;
+        let aspect_note = if locked_scanner_ratio.is_some() {
+            format!(", aspect {}", lock.label())
+        } else {
+            String::new()
+        };
+        self.status = format!(
+            "Auto Fit: {} edge{} found, angle {:+.2}° (inset {:.1}%{aspect_note}).",
+            fit.edges_found,
+            if fit.edges_found == 1 { "" } else { "s" },
+            fit.angle_deg,
+            self.find_prefs.zoom_fit_inset,
+        );
     }
 
     /// Options window: Find Frames preferences (frame sorting, outset, custom size).
@@ -3798,17 +3936,36 @@ impl App {
                             }
                         });
                         ui.end_row();
-                        ui.label("Find Frames: Outset");
+                        ui.label("Find Frames: Inset");
                         ui.horizontal(|ui| {
                             typed_f32(
                                 ui,
-                                "opt_outset",
-                                &mut self.find_prefs.outset,
-                                -30.0..=30.0,
-                                0,
+                                "opt_inset",
+                                &mut self.find_prefs.inset,
+                                0.0..=20.0,
+                                1,
                                 52.0,
                             );
-                            ui.label("%");
+                            ui.label("%").on_hover_text(
+                                "Inset applied to automatically found frames, to keep film \
+                                 borders out of the scan.",
+                            );
+                        });
+                        ui.end_row();
+                        ui.label("Auto Fit inset");
+                        ui.horizontal(|ui| {
+                            typed_f32(
+                                ui,
+                                "opt_zoom_fit_inset",
+                                &mut self.find_prefs.zoom_fit_inset,
+                                0.0..=20.0,
+                                1,
+                                52.0,
+                            );
+                            ui.label("%").on_hover_text(
+                                "Per-side inset applied when Auto Fit detects a zoomed frame's \
+                                 edges, to keep fuzzy film borders out of the scan.",
+                            );
                         });
                         ui.end_row();
                         ui.label("Custom frame size");
@@ -4188,9 +4345,10 @@ impl App {
             dim_unit: self.dim_unit,
             dim_ppcm: self.ppi_unit_ppcm,
             find_sort: self.find_prefs.sort as u8,
-            find_outset: self.find_prefs.outset,
+            find_inset: self.find_prefs.inset,
             find_custom_mm: self.find_prefs.custom_mm,
             find_aspect_tolerance: self.find_prefs.aspect_tolerance,
+            zoom_fit_inset: self.find_prefs.zoom_fit_inset,
             densito_unit: self.densito_unit,
             densito_radius: self.densito_radius,
             touchscreen_mode: self.touchscreen_mode,
@@ -4918,5 +5076,21 @@ mod tests {
         let flipped = flip_frame_physical_in_bounds(frame, bed, zoom);
         assert!(flipped[0] >= zoom[0] - 1e-6 && flipped[2] <= zoom[2] + 1e-6);
         assert!(flipped[1] >= zoom[1] - 1e-6 && flipped[3] <= zoom[3] + 1e-6);
+    }
+
+    #[test]
+    fn inscribe_aspect_fits_limiting_side_and_preserves_ratio() {
+        // 3:2 frame (360 × 240) with 4:3 lock -> height-limited (320 × 240)
+        let (w, h) = inscribe_aspect(360.0, 240.0, 4.0 / 3.0);
+        assert!((w - 320.0).abs() < 1e-3 && (h - 240.0).abs() < 1e-3);
+        // 3:2 frame (360 × 240) with 16:9 lock -> width-limited (360 × 202.5)
+        let (w, h) = inscribe_aspect(360.0, 240.0, 16.0 / 9.0);
+        assert!((w - 360.0).abs() < 1e-3 && (h - 202.5).abs() < 1e-3);
+        // 3:2 frame (360 × 240) with 1:1 lock -> height-limited (240 × 240)
+        let (w, h) = inscribe_aspect(360.0, 240.0, 1.0);
+        assert!((w - 240.0).abs() < 1e-3 && (h - 240.0).abs() < 1e-3);
+        // Rotated scanner orientation (240 × 360) with swapped 16:9 (9/16) -> width-limited (202.5 × 360)
+        let (w, h) = inscribe_aspect(240.0, 360.0, 9.0 / 16.0);
+        assert!((w - 202.5).abs() < 1e-3 && (h - 360.0).abs() < 1e-3);
     }
 }
