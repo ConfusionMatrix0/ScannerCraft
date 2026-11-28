@@ -1,10 +1,73 @@
-# Session handoff (2026-11-28, synced after `slides.filmdb`, holder templates, and spec clean-ups)
+# Session handoff (2026-11-28, synced after the code audit, Batches A–D)
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest milestones (2026-11-27 – 2026-11-28)
+## Latest milestone: code audit, Batches A–D (`25884ee`, `93be43c`, `899f141`, `332e072`, on `main` and `origin/main`)
+
+Bug fixes and tidying across the workspace. None of it touched `research/`; the commits
+have titles only. Reviewed afterwards: fmt, clippy (`-D warnings`) and all **283**
+workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
+
+- **Batch A (GPU / GUI / CLI):**
+  - **GPU IR Dust moved the infrared plane the wrong way** (`irdust.wgsl` `ir_prep` read
+    `x - dx`; the CPU `dust::register::shift` reads `x + dx`). Only visible with a
+    non-zero offset, e.g. E100 at 2400 ppi `(+3, +1)`. New test
+    `gpu_irdust_matches_cpu_with_nonzero_offset`. The registration cache key now includes
+    the fixed offset.
+  - Multi-frame GPU detail pass copies the input texture first, so pixels outside the
+    frame stay valid; `pre_basic` no longer applies the base table twice on post-dust input.
+  - GPU Software Dust readbacks return `None` instead of panicking.
+  - Preview errors arrive as `Msg::PreviewError` and no longer clear the scanner `busy`
+    state; full-cover detection ignores rotated (OBB) frames.
+  - Mask / brush coordinates are right on rotated frames (`canvas.rs`, `loupe.rs`); black
+    and white point clamps can no longer cross (`app.rs`, `panels.rs`).
+  - CLI: a grey scan uses a gamma 2.2 grey working profile (`ProfileSource::GammaGray`)
+    instead of sRGB, and RAW output embeds linear grey / linear sRGB.
+- **Batch B (input checks):** overflow and bounds checks in `filein` (Linear DNG strips,
+  64 MiB tag cap, PPM size, plugin magic offsets, non-ASCII hex), 64 MiB cap on a scanner
+  data block (`scan-proto` session; spec keeps blocks ≤ 16 MB), `saturating_add` in
+  `total_blocks`, `nusb` drain limited to 60 s and restoring the previous read timeout,
+  `usbscan` passes null for empty IOCTL buffers and rejects a short device descriptor,
+  PNG writer `finish()`, raw-decoder flush, CMS rejects channel counts other than 1/3 and
+  supports grey proofing, and empty-image / zero-dpi / non-finite guards in `imgproc`
+  (`frames`, `geometry`, `local`, `basic`, `multiexp`, `negative::base`, `dust`) and
+  `pipeline`. The slide dye LUT cache is capped at 32 entries.
+- **Batch C:** `Image16::id()` (a counter, new on every construction and clone) replaces
+  `Arc` pointer addresses in every CPU and GPU cache key, so a reused address can no longer
+  show a stale image. Settings files are written to `*.ron.tmp` and renamed. Export names
+  replace characters Windows rejects and de-duplicate case-insensitively. Preset, frame set
+  and metadata preset errors are shown. The cancel flag is reset when a task is sent, not
+  when the worker picks it up. The Loupe "before" swatch runs on `ui_proxy`. Shifted
+  variance in `irdust.wgsl` (`ir_detect`, `is_flat`) avoids f32 cancellation; detail
+  filters clamp at the frame edge in multi-frame mode. File-size estimate uses
+  `effective_ppi()`.
+- **Batch D:** `crates/gpu/src/tests.rs` and `crates/gui/src/app/dialogs.rs` split out
+  (checked: pure moves), unused detail-filter bindings 3 and 5 removed, the old Shadows
+  tool panel body removed, `persist::list_ron_names` shared by the three list functions,
+  `readback_display_rgba8` reuses `readback_display_patch`.
+
+**Open from the audit:**
+- **Hardware smoke test of the transport changes** (one prescan through `usbscan` on
+  Windows, one through `nusb`): the short-descriptor check fails the connection outright
+  if the driver ever returns fewer than 8 bytes; the drain limit and null IOCTL buffers
+  are also untested on hardware.
+- **Re-check GPU IR Dust in the app** on a frame with a non-zero offset (E100 2400 ppi
+  `testdata/hw-2026-11-27/e100_frame4_2400.tif`): marks should now sit on the specks.
+- **Grey output profile differs between CLI and app.** The CLI embeds gamma 2.2 grey in a
+  processed grey file; the app embeds nothing (`gui/src/worker.rs` export, `s.depth.is_gray()`
+  → `None`). `research/file-output.md` §5d covers grey RAW only. Decide one rule, write it
+  into §5d, and make both match.
+- `geometry::Rotation::apply` uses `rem_euclid(360.0)`, which returns `360.0` for a
+  negative angle within ~3e-14 of zero; that angle then takes the fine-rotation path
+  instead of the copy. Map `360.0` to `0.0`.
+- `multiexp::channel_factors` now skips pixels whose long-pass value is 0; record it in
+  `research/multi-exposure.md` or revert.
+- With the Loupe "before" swatch on `ui_proxy`, Radius counts proxy pixels for "before"
+  and preview pixels for "after" on large files.
+
+## Earlier milestones (2026-11-27 – 2026-11-28)
 
 - **External `slides.filmdb`, Slide Profile Editor, and rotated-frame OBB clipping (`d434a4a`, on `main`):**
   - Replaced compiled-in `slidefilm_dyes.rs` with external `slides.filmdb` (`SLIDEDB 1` format) including Kodachrome 64, Ektachrome 100D, and Fujichrome profiles (Velvia, Provia, Astia, Sensia), plus an in-app **Slide Profile Editor** (`crates/imgproc/src/slidefilm.rs`, `crates/gui`, `crates/app`, `research/color-adjust.md`).
@@ -95,13 +158,13 @@ Delete or update it when the work below is done.
 
 ## Where things stand
 
-- Everything is on `main` (synced with `origin/main` at `8f0cfcc`, plus this handoff update).
-  Push only when the user says. **CI is manual-only**: builds run locally, and pushing does not
+- Everything is on `main` (synced with `origin/main` at `332e072`, Audit Batch D, plus
+  this handoff update). Push only when the user says. **CI is manual-only**: builds run locally, and pushing does not
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **276** workspace tests pass (7 ignored
-  diagnostics/benchmarks).
+- Format, clippy (0 warnings) and all **283** workspace tests pass (7 ignored
+  diagnostics/benchmarks), checked 2026-11-28 after the audit.
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),
   `spectral_film_lut/` (film source data for `tools/import_spectral_film_lut.py`, plus
