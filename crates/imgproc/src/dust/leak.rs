@@ -143,9 +143,14 @@ pub fn fit(rgb: &[u16], ir: &[u16], w: usize, h: usize) -> Option<LeakFit> {
     fit
 }
 
-/// Divide the fitted picture part out of the infrared: ir · 10^(coef · D), then scale so
+/// Divide the fitted picture part out of the infrared: `ir · 10^(coef · D)`, then scale so
 /// the infrared's clear level (99.5th percentile) is what it was. Rounded, 0..65535.
-pub fn correct(rgb: &[u16], ir: &[u16], fit: &LeakFit) -> Vec<u16> {
+///
+/// Also returns the per-pixel effective noise-amplification gain in Q8.8 fixed-point
+/// (`round(max(gain · k, 1.0) · 256)`, clamped to `256..=65535`) so §4 detection can raise
+/// its tolerance locally in deep shadows where the correction amplifies IR noise (dust
+/// spec §2a, Q2).
+pub fn correct_with_gain(rgb: &[u16], ir: &[u16], fit: &LeakFit) -> (Vec<u16>, Vec<u16>) {
     let gain: Vec<f64> = rgb
         .as_chunks::<3>()
         .0
@@ -169,9 +174,20 @@ pub fn correct(rgb: &[u16], ir: &[u16], fit: &LeakFit) -> Vec<u16> {
         .collect();
     let after = f64::from(percentile(&scaled, REF_PERCENTILE)) / 65535.0 * top;
     let k = if after > 0.0 { before / after } else { 1.0 };
-    raw.iter()
+    let corrected = raw
+        .iter()
         .map(|v| (v * k).round().clamp(0.0, 65535.0) as u16)
-        .collect()
+        .collect();
+    let gain_q8 = gain
+        .iter()
+        .map(|&g| ((g * k).max(1.0) * 256.0).round().clamp(256.0, 65535.0) as u16)
+        .collect();
+    (corrected, gain_q8)
+}
+
+/// Divide the fitted picture part out of the infrared (without returning the gain map).
+pub fn correct(rgb: &[u16], ir: &[u16], fit: &LeakFit) -> Vec<u16> {
+    correct_with_gain(rgb, ir, fit).0
 }
 
 #[cfg(test)]
@@ -204,7 +220,7 @@ mod tests {
         let f = fit(&rgb, &ir, w, h).expect("fit");
         assert!((f.coef[0] - 0.13).abs() < 0.01, "{f:?}");
         assert!(f.coef[1].abs() < 0.01 && f.coef[2].abs() < 0.01, "{f:?}");
-        let c = correct(&rgb, &ir, &f);
+        let (c, gain_q8) = correct_with_gain(&rgb, &ir, &f);
         let at = |x: usize, y: usize| f64::from(c[y * w + x]);
         // dark and light parts of the picture now read the same; the dust stays dark
         assert!(
@@ -214,5 +230,8 @@ mod tests {
             at(190, 110)
         );
         assert!(at(100, 60) < 0.6 * at(130, 60));
+        // Dark pixels receive a higher effective gain (>= 1.0x = 256) than bright pixels
+        assert!(gain_q8[5 * w + 5] > gain_q8[110 * w + 190]);
+        assert!(gain_q8.iter().all(|&g| g >= 256));
     }
 }

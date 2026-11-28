@@ -118,10 +118,10 @@ fn ir_box2(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x1 = min(x + 1, i32(p.fw) - 1);
     let y1 = min(y + 1, i32(p.fh) - 1);
 
-    let ir_s = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r
-        + textureLoad(ir_reg_in, vec2<i32>(x1, y), 0).r
-        + textureLoad(ir_reg_in, vec2<i32>(x, y1), 0).r
-        + textureLoad(ir_reg_in, vec2<i32>(x1, y1), 0).r;
+    let ir_s = (textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r & 0xffffu)
+        + (textureLoad(ir_reg_in, vec2<i32>(x1, y), 0).r & 0xffffu)
+        + (textureLoad(ir_reg_in, vec2<i32>(x, y1), 0).r & 0xffffu)
+        + (textureLoad(ir_reg_in, vec2<i32>(x1, y1), 0).r & 0xffffu);
     let g_s = textureLoad(lin_in, vec2<i32>(x, y), 0).g
         + textureLoad(lin_in, vec2<i32>(x1, y), 0).g
         + textureLoad(lin_in, vec2<i32>(x, y1), 0).g
@@ -138,7 +138,10 @@ fn ir_detect(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let x = i32(gid.x);
     let y = i32(gid.y);
-    let v = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r;
+    let raw_ir = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r;
+    let v = raw_ir & 0xffffu;
+    let scale_q8 = raw_ir >> 16u;
+    let local_tol = select(p.tol, (p.tol * scale_q8 + 128u) >> 8u, scale_q8 > 0u);
     let gl = textureLoad(lin_in, vec2<i32>(x, y), 0).g;
 
     if (v <= p.min_ir) {
@@ -166,7 +169,7 @@ fn ir_detect(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let n = b2.r;
                     samples += 1u;
                     let ad = select(v - n, n - v, n >= v);
-                    if (ad >= p.tol) {
+                    if (ad >= local_tol) {
                         differ += 1u;
                         if (n > v) {
                             bright += 1u;
@@ -281,7 +284,7 @@ fn ir_classify_gain(@builtin(global_invocation_id) gid: vec3<u32>) {
             cls = CLS_HANDLED;
             lbl = LBL_FLAT;
         }
-        let v = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r;
+        let v = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r & 0xffffu;
         if (ref_ir > v) {
             if (f32(sigma_g) >= p.min_sigma_g) {
                 let g_ir = f32(ref_ir) / f32(max(v, 1u));
@@ -338,7 +341,7 @@ fn ir_grow_lr(@builtin(global_invocation_id) gid: vec3<u32>) {
         let pack = textureLoad(cls_in, vec2<i32>(x, y), 0).r;
         var c = pack & 0xffu;
         var l = pack >> 8u;
-        let cur_ir = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r;
+        let cur_ir = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r & 0xffffu;
         if (x > 0 && c == CLS_HANDLED && (prev_c == CLS_INPAINT || prev_c == CLS_OPAQUE) && cur_ir <= prev_ir) {
             c = CLS_INPAINT;
             l = LBL_INPAINT;
@@ -362,7 +365,7 @@ fn ir_grow_rl(@builtin(global_invocation_id) gid: vec3<u32>) {
         let pack = textureLoad(cls_in, vec2<i32>(x, y), 0).r;
         var c = pack & 0xffu;
         var l = pack >> 8u;
-        let cur_ir = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r;
+        let cur_ir = textureLoad(ir_reg_in, vec2<i32>(x, y), 0).r & 0xffffu;
         if (x < last_x && c == CLS_HANDLED && (next_c == CLS_INPAINT || next_c == CLS_OPAQUE) && cur_ir <= next_ir) {
             c = CLS_INPAINT;
             l = LBL_INPAINT;

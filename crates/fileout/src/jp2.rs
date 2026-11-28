@@ -210,4 +210,19 @@ mod tests {
         let bytes = encode_jp2(&im, OutputDepth::Bits16, J2kMode::Lossless, Some(&icc)).unwrap();
         assert!(decode(&bytes).has_icc_profile());
     }
+
+    #[test]
+    fn quality_mode_is_monotonic_in_size() {
+        let im = sample(128, 128, 3);
+        let q30 = encode_jp2(&im, OutputDepth::Bits16, J2kMode::Quality(30), None).unwrap();
+        let q70 = encode_jp2(&im, OutputDepth::Bits16, J2kMode::Quality(70), None).unwrap();
+        let q100 = encode_jp2(&im, OutputDepth::Bits16, J2kMode::Quality(100), None).unwrap();
+        assert!(
+            q30.len() < q70.len() && q70.len() < q100.len(),
+            "sizes should grow with quality: {} < {} < {}",
+            q30.len(),
+            q70.len(),
+            q100.len()
+        );
+    }
 }

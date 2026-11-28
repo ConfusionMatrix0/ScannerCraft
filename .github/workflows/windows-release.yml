@@ -1,0 +1,60 @@
+name: Windows Release Build
+
+# Manual-only workflow (Actions ▸ Windows Release Build ▸ Run workflow).
+# Builds ScannerCraft.exe, scannercraft-cli.exe, and scannercraft-raw-decoder.exe
+# for Windows x86_64, packages a portable .zip archive and an Inno Setup installer
+# (.exe), and uploads both as workflow artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run cargo test --workspace before packaging"
+        type: boolean
+        default: true
+
+env:
+  CARGO_TERM_COLOR: always
+  LCMS2_STATIC: "1"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+jobs:
+  windows-x86_64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        if: ${{ inputs.run_tests }}
+        run: cargo test --workspace
+
+      - name: Build ScannerCraft, CLI, and RAW decoder (Windows x86_64 release)
+        run: cargo build --release -p gui -p app -p raw-decoder
+
+      - name: Package portable Windows zip
+        shell: pwsh
+        run: pwsh -File packaging/windows/package-zip.ps1
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = (Get-Content Cargo.toml | Select-String -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $stage = (Resolve-Path "target/windows/ScannerCraft-$ver-windows-x86_64").Path
+          iscc "/DAppVersion=$ver" "/DStageDir=$stage" packaging/windows/ScannerCraft.iss
+
+      - name: Upload Windows portable .zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScannerCraft-windows-x86_64-zip
+          path: target/windows/ScannerCraft-*-windows-x86_64.zip
+          if-no-files-found: error
+
+      - name: Upload Windows Inno Setup installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScannerCraft-windows-x86_64-setup
+          path: target/windows/ScannerCraft-*-windows-x86_64-setup.exe
+          if-no-files-found: error

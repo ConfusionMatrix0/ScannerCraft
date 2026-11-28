@@ -405,5 +405,10 @@ side-by-side comparison with the reference software on the same E100 frame has n
 - **Q8.** Mostly answered: the §2.8a values apply to slides as well (saved frames, §2.8a).
   Still open: whether they are the reference software's factory defaults for this scanner, and how our
   E100 output compares with the reference software's on the same frame.
-- **Q9.** Why three of the user's Auto slide frames kept red targets at 0 / 1 while green
-  and blue took 0.02 / 0.98 (§2.8a).
+- **Q9.** *Closed as a non-goal (2026-11-28):* in three of the user's four Auto slide frames,
+  the reference software's saved session had red targets at `0 / 1` while green and blue took
+  `0.02 / 0.98` (§2.8a). Applying asymmetric per-channel output targets introduces a red cast
+  in highlights (`1.00 / 0.98 / 0.98`) and a cyan cast in shadows (`0.00 / 0.02 / 0.02`),
+  likely a quirk when a channel's limits snap to `0 / 1` [I]. ScannerCraft deliberately
+  applies `AutoTargetBlack` / `AutoTargetWhite` uniformly to R, G and B (`imgproc::tone::auto`)
+  so neutral black and white remain neutral.

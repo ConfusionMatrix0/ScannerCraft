@@ -9,9 +9,9 @@
 
 <p align="center">
   <img alt="Pure Rust" src="https://img.shields.io/badge/pure-Rust-f2a516?style=flat-square&logo=rust&logoColor=white">
+  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-1f4e79?style=flat-square">
   <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-1f4e79?style=flat-square">
   <img alt="Scanner: Epson GT-X980 / Perfection V800 / V850" src="https://img.shields.io/badge/scanner-GT--X980%20%C2%B7%20V800%20%C2%B7%20V850-1f4e79?style=flat-square">
-  <img alt="Status: early, not yet released" src="https://img.shields.io/badge/status-early%20%C2%B7%20unreleased-f2a516?style=flat-square">
 </p>
 
 <p align="center">
@@ -184,10 +184,14 @@ Read [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) first. The short version:
 
 ## License and credits
 
-Copyright (c) 2026 the ScannerCraft contributors. Not yet released under an open-source license; the license will be
-chosen before the first release.
+Copyright (c) 2026 the ScannerCraft contributors.
 
-Third-party code keeps its own license; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+ScannerCraft is dual-licensed under the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE),
+at your option.
+
+The optional standalone camera RAW decoder (`scannercraft-raw-decoder`, invoked out-of-process) wraps `rawler` and is
+licensed under `LGPL-2.1-only`. Third-party code and data keep their own licenses; see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ScannerCraft is an independent project. It is not affiliated with, endorsed by or sponsored by Seiko Epson
 Corporation. Epson, Perfection and the other names mentioned are trademarks of their owners,

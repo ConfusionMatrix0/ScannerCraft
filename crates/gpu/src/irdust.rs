@@ -423,12 +423,21 @@ impl GpuIrDust {
         self.reg_offset = offset;
 
         if kodachrome {
-            let mut ir_reg = imgproc::dust::register::shift(ir_ref, offset.0, offset.1);
-            if let Some(fit) =
+            let ir_reg = imgproc::dust::register::shift(ir_ref, offset.0, offset.1);
+            // Pack `(gain_q8 << 16) | ir_v` into R32Uint so `ir_detect` scales tolerance
+            // locally by the Kodachrome noise-amplification gain (dust spec §2a, Q2).
+            let packed: Vec<u32> = if let Some(fit) =
                 imgproc::dust::leak::fit(raw_ref.data(), &ir_reg, fw as usize, fh as usize)
             {
-                ir_reg = imgproc::dust::leak::correct(raw_ref.data(), &ir_reg, &fit);
-            }
+                let (corr, gain_q8) =
+                    imgproc::dust::leak::correct_with_gain(raw_ref.data(), &ir_reg, &fit);
+                corr.into_iter()
+                    .zip(gain_q8)
+                    .map(|(v, g)| (u32::from(g) << 16) | u32::from(v))
+                    .collect()
+            } else {
+                ir_reg.into_iter().map(u32::from).collect()
+            };
             let tex = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("ir_koda_tex"),
                 size: wgpu::Extent3d {
@@ -439,16 +448,16 @@ impl GpuIrDust {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R16Uint,
+                format: wgpu::TextureFormat::R32Uint,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             self.ctx.queue.write_texture(
                 tex.as_image_copy(),
-                bytemuck::cast_slice(&ir_reg),
+                bytemuck::cast_slice(&packed),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(fw * 2),
+                    bytes_per_row: Some(fw * 4),
                     rows_per_image: Some(fh),
                 },
                 wgpu::Extent3d {

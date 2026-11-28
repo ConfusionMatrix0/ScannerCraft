@@ -69,9 +69,11 @@ cp "$ROOT_DIR/slides.filmdb" "$STAGE_DIR/slides.filmdb"
 if [[ -d "$ROOT_DIR/decoders" ]]; then
   cp -R "$ROOT_DIR/decoders" "$STAGE_DIR/decoders"
 fi
-if [[ -f "$ROOT_DIR/THIRD-PARTY-NOTICES.md" ]]; then
-  cp "$ROOT_DIR/THIRD-PARTY-NOTICES.md" "$STAGE_DIR/THIRD-PARTY-NOTICES.md"
-fi
+for doc in THIRD-PARTY-NOTICES.md LICENSE-MIT LICENSE-APACHE; do
+  if [[ -f "$ROOT_DIR/$doc" ]]; then
+    cp "$ROOT_DIR/$doc" "$STAGE_DIR/$doc"
+  fi
+done
 if [[ -f "$ROOT_DIR/packaging/linux/70-scannercraft-epson.rules" ]]; then
   cp "$ROOT_DIR/packaging/linux/70-scannercraft-epson.rules" "$STAGE_DIR/70-scannercraft-epson.rules"
 fi

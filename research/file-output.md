@@ -299,9 +299,17 @@ and then:
 - **JPEG 2000 (§5a):** `fileout::jp2`, over the `openjp2` crate (a Rust port of OpenJPEG,
   BSD-2-Clause) through its safe API. Lossless = reversible 5/3; lossy = irreversible 9/7
   by ratio, by target size (ratio = raw bytes / target), or by quality q as a PSNR target of
-  20 + 0.3·q dB [I: our mapping; the reference software's is not established]. RGB uses the codec's color
+  `20 + 0.3·q` dB [I: our mapping; the reference software's is not established]. RGB uses the codec's color
   transform; ICC profiles go in the JP2 color box; 1024 × 1024 tiles. Lossless output
   decodes bit-exact with the C OpenJPEG library at 8 and 16 bits.
+  - **Empirical check (2026-11-28, 1024 × 1024 crop of processed 2400 ppi Kodachrome slide):**
+    `20 + 0.3·q` dB tracks the target PSNR within ~0.3 dB at 16-bit (and ~0.5–2.5 dB at 8-bit)
+    with strictly monotonic file sizes. At the default `q = 100` (50.0 dB target), 16-bit achieves
+    50.27 dB at 12.0× compression (510 KB vs 3769 KB lossless) and 8-bit achieves 47.48 dB at
+    9.4× (327 KB vs 1156 KB lossless); `q = 90` (47.0 dB) gives 21.1× (16-bit) / 15.3× (8-bit);
+    `q = 75` (42.5 dB) gives 75.7× / 44.1×. On very dark linear-raw scans, 50 dB relative to
+    65535 is coarser in the shadows, so archival linear RAW exports should use Lossless (the
+    default).
 - **PDF (§5a):** `fileout::pdf`, our own writer (PDF 1.5 for 16 bits per component): one
   page per image sized by its resolution, Flate-compressed samples, `/ICCBased` color
   space when a profile is given, multi-page capable. Checked with qpdf and rendered by

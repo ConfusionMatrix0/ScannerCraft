@@ -155,27 +155,38 @@ is divided out of the registered infrared:
    scaled by ir_ref / P99.5(ir'), so the clear level is unchanged. Rounded, clamped to
    0..65535. P99.5(ir') comes from a 16-bit histogram of ir' scaled so its maximum is
    65535.
-5. Detection (§4 onwards) runs on ir' with the Kodachrome thresholds of §3–§4.
+5. **Local tolerance scaling [I / HW 2026-11-28].** Because step 4 multiplies each pixel's
+   infrared value by the effective gain `g_eff = k · 10^(a·D_R + b·D_G + c·D_B)`, dark
+   Kodachrome shadows have their IR sensor noise amplified by up to ~1.8×. Each pixel
+   records `gain_q8 = round(max(g_eff, 1.0) · 256)` (clamped to `256..=65535`), and
+   detection (§4) uses `tol_local = (tol · gain_q8 + 128) >> 8` in place of `tol`. Bright
+   areas (`g_eff ≤ 1.0`) keep the exact base tolerance; deep shadows raise it
+   proportionally to their amplified IR noise.
+6. Detection (§4 onwards) runs on ir' with the Kodachrome thresholds of §3–§4 and
+   `tol_local`.
 
-**Choices that were tested** [HW, 2026-11-22; Kodachrome 64 test slide, 2400 ppi, strength
+**Choices that were tested** [HW, 2026-11-22 & 2026-11-28; Kodachrome 64 test slide, 2400 ppi, strength
 10, size 5]:
 
 | Variant | Marked pixels: total | buildings and cars | dark shadow band |
 |---|---|---|---|
 | Infrared as scanned, Kodachrome thresholds | 360 427 | most outlines | — |
 | Fit as above, no density clamp | 25 107 | 2 213 | 2 716 |
-| Fit, clamp 3.0 (chosen) | 24 451 | 2 254 | 1 650 |
+| Fit, clamp 3.0, uniform tolerance | 24 451 | 2 254 | 1 650 |
+| Fit, clamp 3.0 + local tolerance (`tol · max(g_eff, 1)`) (chosen) | 9 362 candidates | — | −82 % in `g_eff ≥ 1.4` shadows (5 769 → 1 043) |
 | Fit, clamp 2.5 | 22 693 | 2 723 | 1 511 |
 | Fit, RGB blurred first (r = 2) | 90 969 | many outlines return | 6 148 |
 | Corrected infrared, slide thresholds | 404 580 | noisy | dense band |
 
-- Fitted on that slide: a = 0.1335, b = −0.0320, c = 0.0039, k = −0.0498. The residual
-  σ dropped from 0.040 (raw infrared) to 0.0044 density. As expected, the red (cyan dye)
-  term dominates.
+- Fitted on that slide: a = 0.1335, b = −0.0320, c = 0.0039, k = −0.0498 (`k_scale = 0.8445`,
+  `max g_eff = 1.78`). The residual σ dropped from 0.040 (raw infrared) to 0.0044 density. As
+  expected, the red (cyan dye) term dominates.
 - The infrared is as sharp as the color, so blurring the color before the fit brings
   edge marks back.
-- The deepest shadows keep a light scatter of marks. There, both the color and the
-  infrared are noisy, and the correction raises the infrared noise by up to about 2×.
+- Local tolerance scaling (`tol_local`) cuts deep-shadow (`g_eff ≥ 1.4`) false noise marks by
+  82 % at strength 10 (5 769 → 1 043) and 86 % at strength 12 (15 057 → 2 110), while leaving
+  opaque dust specks and clear-area detection intact. Implemented identically on CPU
+  (`imgproc::dust::detect`) and GPU (`crates/gpu/src/irdust.rs`, `irdust.wgsl`).
 
 ## 3. Parameters
 
@@ -466,7 +477,10 @@ if user_region: RGB[outside region] = RGB_original[outside region]
 
 - ~~**Q1.** How the inpainting mask is built.~~ Resolved (§5.4–5.5): label map, then disc
   dilation of label 4.
-- **Q2.** How the reference software estimates and applies its Kodachrome regression coefficients. We fit our own per frame (§2a). Open: whether the deep-shadow noise should also raise the detection tolerance locally (tolerance × the correction gain).
+- **Q2.** *Resolved for our implementation (§2a, 2026-11-28):* we fit our own per-frame
+  regression and scale §4 detection tolerance locally by `max(g_eff, 1.0)` (cutting
+  deep-shadow noise scatter by 82–86 % on the Kodachrome 64 test slide, on both CPU and
+  GPU). The reference software's exact regression estimation remains unestablished.
 - **Q3.** Whether the scanner-family-dependent `minIR` scaling applies to the GT-X980.
 - **Q4.** The default search range N, and the consensus clustering tolerance (§1).
 - **Q5.** The role of the per-scanner constant (0.07–0.25). The correction-method setting is

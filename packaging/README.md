@@ -1,4 +1,25 @@
-# Packaging ScannerCraft (Linux & macOS)
+# Packaging ScannerCraft (Windows, Linux & macOS)
+
+## Windows (Portable `.zip` & Inno Setup Installer)
+
+### 1. Building via GitHub Actions
+
+The workflow `.github/workflows/windows-release.yml` is manual-only (**Actions ▸ Windows Release Build ▸ Run workflow**). It runs on `windows-latest`, optionally runs `cargo test --workspace`, builds `ScannerCraft.exe`, `scannercraft-cli.exe`, and `scannercraft-raw-decoder.exe`, packages a portable `.zip` via `packaging/windows/package-zip.ps1` and an Inno Setup installer (`ScannerCraft-<version>-windows-x86_64-setup.exe`) via `packaging/windows/ScannerCraft.iss`, and uploads both as workflow artifacts.
+
+### 2. Building locally on Windows
+
+```powershell
+cargo build --release -p gui -p app -p raw-decoder
+pwsh -File packaging/windows/package-zip.ps1
+```
+
+The script stages `target\windows\ScannerCraft-<version>-windows-x86_64\` and creates `target\windows\ScannerCraft-<version>-windows-x86_64.zip` containing the binaries, `profiles.filmdb`, `slides.filmdb`, `decoders\`, `THIRD-PARTY-NOTICES.md`, `LICENSE-MIT`, `LICENSE-APACHE`, and `README-Windows.txt`.
+
+If [Inno Setup](https://jrsoftware.org/isinfo.php) (`iscc`) is installed, build the per-user installer from the staged folder:
+
+```powershell
+iscc /DAppVersion=0.1.0 /DStageDir=target\windows\ScannerCraft-0.1.0-windows-x86_64 packaging\windows\ScannerCraft.iss
+```
 
 ## Linux (Portable native `.tar.gz`)
 

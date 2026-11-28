@@ -1,10 +1,25 @@
-# Session handoff (2026-11-27, after Linux native build & `nusb` hardware test)
+# Session handoff (2026-11-28, synced after `slides.filmdb`, holder templates, and spec clean-ups)
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest milestone: Linux native x86_64 build, GPU storage-format fix, and first `nusb` hardware test
+## Latest milestones (2026-11-27 – 2026-11-28)
+
+- **External `slides.filmdb`, Slide Profile Editor, and rotated-frame OBB clipping (`d434a4a`, on `main`):**
+  - Replaced compiled-in `slidefilm_dyes.rs` with external `slides.filmdb` (`SLIDEDB 1` format) including Kodachrome 64, Ektachrome 100D, and Fujichrome profiles (Velvia, Provia, Astia, Sensia), plus an in-app **Slide Profile Editor** (`crates/imgproc/src/slidefilm.rs`, `crates/gui`, `crates/app`, `research/color-adjust.md`).
+  - Added rotated-frame oriented bounding box (OBB) clipping on the GPU fast path (`crates/gpu/src/lib.rs`, shaders) and bundled `slides.filmdb` in Linux, macOS, and Flatpak packaging.
+- **GT-X980 optical holder-ID hole detection, fiducial slot templates, and ME gain sweep (`845d49c`, `c32b17c`, on `main`):**
+  - Prescanned all four empty GT-X980 holders (35 mm strip, 35 mm slide, medium format, 4×5) and measured peg-hole play; implemented optical holder-ID hole detection and fiducial slot templates in `crates/imgproc/src/frames.rs` (`research/frame-finding.md` §3d) and wired into `gui` and `scannercraft-cli`.
+  - Recorded GT-X980 multi-exposure gain sweep and 2×/4× multi-sampling measurements.
+- **Spec clean-ups & Kodachrome local IR tolerance (branch `spec-cleanup-kodachrome-ir`):**
+  - **Kodachrome IR dust local tolerance (`research/infrared-dust-removal.md` §2a, Q2):** `leak::correct_with_gain` now returns per-pixel Q8.8 noise-amplification gain (`max(g_eff, 1.0)`); both CPU (`imgproc::dust::detect`) and GPU (`crates/gpu/src/irdust.rs`, `irdust.wgsl`, packed into the unused upper 16 bits of `ir_reg_tex`) scale §4 detection tolerance locally. Measured on `testdata/slide-2026-11-22/KC_IR_Test_1.tif`: deep-shadow (`g_eff ≥ 1.4`) false noise marks drop by **82 %** at `s=10` (5 769 → 1 043) and **86 %** at `s=12` (15 057 → 2 110) while preserving opaque dust and clear-area detection.
+  - **JPEG 2000 quality mapping (`research/file-output.md` §5b, `crates/fileout/src/jp2.rs`):** Empirically verified `20 + 0.3·q` dB on a real 2400 ppi processed slide (`KC_Test_1_SF`, 8-bit and 16-bit): exact PSNR tracking, strictly monotonic sizes, 12.0× (16-bit) / 9.4× (8-bit) at `q=100` (50 dB); added monotonicity unit test and documented Lossless recommendation for dark linear RAW scans.
+  - **Slide red-channel quirk (`research/tone-gamma.md` Q9):** Closed as a vendor quirk we deliberately do not reproduce (uniform `0.02 / 0.98` targets across R, G, B keep highlights and shadows neutral).
+  - **License (`MIT OR Apache-2.0`):** Added `LICENSE-MIT`, `LICENSE-APACHE`, updated workspace `Cargo.toml` (`license = "MIT OR Apache-2.0"`, keeping `crates/raw-decoder` at `LGPL-2.1-only` for `rawler`), updated `README.md` and `THIRD-PARTY-NOTICES.md` (`slides.filmdb`).
+  - **Windows release packaging & installer:** Added `packaging/windows/package-zip.ps1` (portable `.zip`), `packaging/windows/ScannerCraft.iss` (per-user Inno Setup `.exe`), manual GitHub Actions workflow `.github/workflows/windows-release.yml`, and updated `packaging/README.md`.
+
+## Previous milestone: Linux native x86_64 build, GPU storage-format fix, and first `nusb` hardware test
 
 - **Done (user-tested on WSL2 Ubuntu with a live GT-X980 over `usbipd` + `nusb`):**
   - Added portable native Linux packaging (`packaging/linux/package-tarball.sh`) and manual GitHub Actions workflow `.github/workflows/linux-release.yml` (`ubuntu-22.04` / glibc 2.35 for broad distro compatibility, `LCMS2_STATIC=1`, `ldd` check, bundles `ScannerCraft`, `scannercraft-cli`, `scannercraft-raw-decoder`, `profiles.filmdb`, `decoders/`, `70-scannercraft-epson.rules`, `THIRD-PARTY-NOTICES.md`, `README-Linux.txt`) and updated `packaging/README.md`.
@@ -140,12 +155,14 @@ Delete or update it when the work below is done.
   7b. ~~**GPU Spot Retouch (`clone_stamps`)**~~: **Done (2026-11-27)** (`crates/gpu/src/shaders/clone_stamp.wgsl`,
      `crates/gpu/src/lib.rs`, GPU-vs-CPU parity test `gpu_matches_cpu_spot_retouch` passes for
      unrotated and rotated frames). The entire preview pipeline now runs on GPU.
-  8. Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
-     quality mapping [I].
-  9. Not started (README status): holder slot templates (empty holder prescans), reflective
-     (flatbed) scanning, sheet film on glass, Linux and macOS hardware testing, Windows
-     installer / release builds (Flatpak manifest updated 2026-11-27 to include
-     `scannercraft-raw-decoder` + `decoders/rawler.ron`), other models, the licence.
+  8. ~~Spec questions without hardware: slide red-channel quirk (tone Q9); our JPEG 2000
+     quality mapping [I].~~ **Done (2026-11-28):** tone Q9 closed as a vendor quirk we do not
+     reproduce; JP2 `20 + 0.3·q` dB empirically verified (`research/file-output.md` §5b,
+     monotonicity test in `crates/fileout/src/jp2.rs`).
+  9. Remaining (README status): reflective (flatbed) scanning, sheet film on glass, Linux
+     native desktop & macOS hardware testing, Flatpak CI verification run, and other models.
+     (Holder slot templates, Fujichrome slide stocks, MIT/Apache-2.0 license, and Windows
+     release/installer workflow are done.)
   - Done since 2026-11-22: real color negative scan; slide automatics (ours kept, the reference software's judged worse); Exposure Merge per-channel gain; Touchscreen Mode built and
     reviewed; dust brush; infrared lock-up fixed (`FS S` / `ESC #` re-arm).
   - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
@@ -166,14 +183,13 @@ All merged to `main`. The user hand-tested the first two in the app.
 | Kodachrome infrared dust removal: per frame, infrared density fitted against color densities (clamped at 3.0) and the picture divided out before detection; registration and the fit use the scan before the color stage | infrared dust removal spec §2a, `imgproc::dust::leak`, `dust::remove_with_scan` | Done; checked with the CLI on `testdata/slide-2026-11-22`. **Not yet checked by the user in the app** |
 
 **Still open from this work:**
-- The user should look at the dust marks in the app on a Kodachrome frame with Kodachrome 64
-  chosen (the CLI result: outline marks gone, a light scatter left in the deepest shadows).
-  Optional next step, recorded as dust spec Q2: raise the detection tolerance locally by the
-  correction gain.
+- The user should visually inspect the dust marks in the app on a Kodachrome frame with
+  Kodachrome 64 chosen (with the 2026-11-28 local tolerance scaling, deep-shadow noise
+  scatter is reduced by 82–86 %; dust spec Q2 resolved for our implementation).
 - The scanner channel width of the dye model (70 nm) is [I], chosen on one Kodachrome slide
   (color adjust Q4). Ektachrome 100D has not been compared on a real E-6 slide.
-- More stocks from the same dataset (Velvia 50, Provia 100F, …) could be added through
-  `tools/import_slide_dyes.py` (color adjust Q5).
+- ~~More stocks from the same dataset (Velvia 50, Provia 100F, …)~~: done in `d434a4a`
+  (`slides.filmdb` + Slide Profile Editor).
 - ~~The CLI's `--film kodachrome`~~: removed 2026-11-26; use `--film slide --slide-film kodachrome64`.
 
 ## Hardware test on the GT-X980, 2026-11-21 (done, from the desktop app)

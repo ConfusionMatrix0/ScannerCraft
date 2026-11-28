@@ -99,6 +99,21 @@ pub fn detect_and_correct(
     p: &Params,
     curves: &Curves,
 ) -> Corrected {
+    detect_and_correct_with_tol_scale(rgb, ir, None, width, height, p, curves)
+}
+
+/// Run §4, §5, §5.3 with an optional per-pixel Q8.8 tolerance multiplier (`256 = 1.0×`).
+/// Used in Kodachrome mode (§2a, Q2) so deep shadows whose IR noise was amplified by the
+/// leak-correction gain use a proportionally higher detection tolerance.
+pub fn detect_and_correct_with_tol_scale(
+    rgb: &[u16],
+    ir: &[u16],
+    tol_scale_q8: Option<&[u16]>,
+    width: usize,
+    height: usize,
+    p: &Params,
+    curves: &Curves,
+) -> Corrected {
     let (w, h) = (width, height);
     let lin: Vec<u16> = rgb
         .par_chunks(3)
@@ -132,6 +147,10 @@ pub fn detect_and_correct(
                         level: 0,
                     };
                 }
+                let tol = match tol_scale_q8 {
+                    Some(scale) => (p.tol * u32::from(scale[i]) + 128) >> 8,
+                    None => p.tol,
+                };
                 let (mut samples, mut differ, mut bright) = (0u32, 0u32, 0u32);
                 let (mut s_ir, mut s_g, mut s_g2) = (0.0f64, 0.0f64, 0.0f64);
                 let mut oy = -win;
@@ -145,7 +164,7 @@ pub fn detect_and_correct(
                                 let j = sy as usize * w + sx as usize;
                                 let n = ir2[j];
                                 samples += 1;
-                                if u32::from(n.abs_diff(v)) >= p.tol {
+                                if u32::from(n.abs_diff(v)) >= tol {
                                     differ += 1;
                                     if n > v {
                                         bright += 1;
@@ -418,5 +437,42 @@ mod tests {
         assert_eq!(m[3 * w + 1], label::INPAINT); // distance 2
         assert_eq!(m[w + 1], label::NONE); // (2,2) → 8 > 4
         assert_eq!(m.iter().filter(|&&v| v == label::INPAINT).count(), 13);
+    }
+
+    #[test]
+    fn local_tol_scale_suppresses_shadow_noise_without_dropping_opaque_dust() {
+        let p = Params::derive(&Settings {
+            dpi: 300,
+            strength: 10,
+            mode: super::super::params::FilmMode::Kodachrome,
+            ..Settings::default()
+        });
+        let (w, h) = (16, 16);
+        let rgb = vec![30000u16; w * h * 3];
+        let mut ir = vec![45000u16; w * h];
+        // A borderline noise dip slightly larger than p.tol, plus a true opaque speck
+        let noise_idx = 4 * w + 4;
+        ir[noise_idx] = 45000 - (p.tol as u16 + 400);
+        let speck_idx = 11 * w + 11;
+        ir[speck_idx] = 5000;
+
+        let base = detect_and_correct(&rgb, &ir, w, h, &p, &Curves::identity());
+        assert_ne!(base.labels[noise_idx], label::NONE);
+        assert_eq!(base.labels[speck_idx], label::INPAINT);
+
+        // With 1.75x local tolerance scale (448 in Q8.8), the borderline noise dip is ignored
+        // while the opaque speck is still marked for inpainting.
+        let scale = vec![448u16; w * h];
+        let scaled = detect_and_correct_with_tol_scale(
+            &rgb,
+            &ir,
+            Some(&scale),
+            w,
+            h,
+            &p,
+            &Curves::identity(),
+        );
+        assert_eq!(scaled.labels[noise_idx], label::NONE);
+        assert_eq!(scaled.labels[speck_idx], label::INPAINT);
     }
 }

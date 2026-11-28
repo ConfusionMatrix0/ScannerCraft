@@ -132,6 +132,8 @@ pub fn remove_with_scan(
     let mut ir_reg = register::shift(ir, offset.0, offset.1);
 
     // §2a Kodachrome: divide the picture's own infrared absorption out of the infrared
+    // and scale §4 detection tolerance locally by the noise-amplification gain (Q2).
+    let mut tol_scale_q8: Option<Vec<u16>> = None;
     if kodachrome {
         match leak::fit(raw_rgb.data(), &ir_reg, w, h) {
             Some(f) => {
@@ -139,7 +141,9 @@ pub fn remove_with_scan(
                     "dust: Kodachrome infrared fit {:.4} {:.4} {:.4} (offset {:.4}, sigma {:.4})",
                     f.coef[0], f.coef[1], f.coef[2], f.offset, f.sigma
                 );
-                ir_reg = leak::correct(raw_rgb.data(), &ir_reg, &f);
+                let (corrected, gain_q8) = leak::correct_with_gain(raw_rgb.data(), &ir_reg, &f);
+                ir_reg = corrected;
+                tol_scale_q8 = Some(gain_q8);
             }
             None => info!("dust: Kodachrome infrared fit failed; infrared used as scanned"),
         }
@@ -153,7 +157,15 @@ pub fn remove_with_scan(
         2 * p.w + 1,
         p.tol
     );
-    let det = detect::detect_and_correct(rgb.data(), &ir_reg, w, h, &p, curves);
+    let det = detect::detect_and_correct_with_tol_scale(
+        rgb.data(),
+        &ir_reg,
+        tol_scale_q8.as_deref(),
+        w,
+        h,
+        &p,
+        curves,
+    );
     let defects = det.labels.iter().filter(|&&l| l == label::INPAINT).count();
 
     // §5.5 mask, §6 inpainting (or diagnostic red overlay for Repair::Mark)
