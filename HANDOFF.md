@@ -56,15 +56,15 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
     300 ppi, 1 inch) received both 540 000-byte passes in 23 s, the infrared pass passing
     the three-line check.
   - A prescan from the desktop app through `usbscan` worked (user-checked 2026-11-28).
-  - `nusb`: prescan and scan already worked on WSL2 Ubuntu over `usbipd` on 2026-11-27
+  - ~~`nusb`~~ **Done [HW 2026-11-28, user-checked]:** under WSL `Ubuntu` with the
+    Linux build of `5771ddd`, a prescan interrupted by closing the app mid-transfer was
+    recovered on the next start, and the following prescan completed. Background:
+    prescan and scan already worked on WSL2 Ubuntu over `usbipd` on 2026-11-27
     (see "Linux native x86_64 build" below), but that predates Batch B (`93be43c`), which
     changed only `UsbTransport::drain` (60 s limit, restores the previous read timeout).
     `drain` runs only in the recovery inside `scan_usb::open_scanner`, when the first
     status query fails because the scanner is still mid-transfer; a clean in-app cancel
-    does not reach it. **Still open:** under WSL with current `main`, start a prescan,
-    close the app (or kill the process) mid-transfer, start it again and prescan to
-    completion; the log should show "scanner busy with an old transfer; recovering" and
-    "scanner recovered after …".
+    does not reach it. That path is what the check above exercised.
 - ~~Re-check GPU IR Dust in the app~~ **Done (2026-11-28, user-checked):** on a frame with a non-zero offset (E100 2400 ppi
   `testdata/hw-2026-11-27/e100_frame4_2400.tif`): marks should now sit on the specks.
   - First try (2026-11-28) showed an almost solid red mask. Cause: the app took
@@ -146,8 +146,8 @@ on `main` (`5771ddd`, run 46177961003, tests skipped), unpacked in the WSL distr
    with `sudo cp …/70-scannercraft-epson.rules /etc/udev/rules.d/`, reload and trigger,
    and re-attach if the node keeps its old mode.
 
-With these, the scanner works from WSL `Ubuntu` over `nusb` (user-checked 2026-11-28).
-The `nusb` recovery check from the audit (above) is still to do.
+With these, the scanner works from WSL `Ubuntu` over `nusb`, including recovery after an
+interrupted prescan (both user-checked 2026-11-28; audit item above closed).
 
 ## Previous milestone: 35 mm half-frame support, Find Frames & zoom/aspect fixes, and Frame Naming (`half-frame-format`, fast-forwarded to `main`)
 
