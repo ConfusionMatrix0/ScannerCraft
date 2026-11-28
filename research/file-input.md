@@ -83,12 +83,56 @@ header (`II*\0` or `MM\0*`).
 - Parses classic TIFF little-endian and big-endian IFDs to locate `DNGVersion` (50706) and
   `SubIFDs` (330), selecting the full-resolution `LinearRaw` (`PhotometricInterpretation = 34892`,
   `NewSubfileType = 0`, `SamplesPerPixel` 1 or 3, `BitsPerSample = 16`) directory.
-- Supports `Compression = 1` (Uncompressed, chunky 16-bit strips) directly in pure Rust.
-- For `Compression = 7` (Lossless JPEG Linear DNG, as written by `fileout::dng::DngCompression::LosslessJpeg`),
-  returns `ProbeConfidence::None` when not handled internally so `scannercraft-raw-decoder`
-  (which includes a full lossless JPEG decoder) decodes it seamlessly, OR decodes uncompressed
-  Linear DNGs directly with zero external process overhead.
+- Supports `Compression = 1` (Uncompressed, chunky 16-bit strips) and `Compression = 7`
+  (Lossless JPEG, §3.2a) in pure Rust, in-process. Uncompressed data must be in strips;
+  Lossless JPEG may be in strips or tiles.
+- A DNG whose full-resolution image is not `LinearRaw` (a Bayer/CFA mosaic,
+  `PhotometricInterpretation = 32803`) returns `ProbeConfidence::None`, so
+  `scannercraft-raw-decoder` handles it. `LinearRaw` previews (`NewSubfileType ≠ 0`) are
+  never taken for the image.
 - Reads DPI (`XResolution`/`ResolutionUnit`) and camera `Make`/`Model` from IFD0.
+
+### 3.2a Lossless JPEG in Linear DNG (`filein::ljpeg`) [V]
+
+Added 2026-11-28 (user decision, Q1). Each strip or tile is one complete ITU-T T.81
+lossless JPEG stream (process 14: `SOF3`, Huffman coding).
+
+- **Segments.** Tiles use `TileWidth` × `TileLength` (322/323) with `TileOffsets` /
+  `TileByteCounts` (324/325), in row-major tile order. Strips are the image width ×
+  `RowsPerStrip` (278; default: the image height). A segment's decoded samples fill its
+  region **row by row**, `SamplesPerPixel` samples per pixel, regardless of the JPEG frame's
+  own width and component count. DNG writers often code a 256 × 256 tile of a 1-channel
+  mosaic as a 128 × 256 frame with 2 components; the sample stream is the same. Parts of
+  edge tiles beyond the image are discarded. The last strip may hold fewer rows.
+- **Stream.** `SOI`, then any order of `DHT` (class 0, tables 0–3), `DRI`, `APPn` / `COM`
+  (skipped) and one `SOF3`, then `SOS`. Other frame types (`SOF0`–`SOF2`, `SOF5`–`SOF15`
+  except `DHT`/`DAC`) are rejected. Precision 2–16 bits; 1–4 components, each 1 × 1
+  sampling, all interleaved in one scan; each component may use its own table.
+- **Decoding (T.81 H.1.2).** Per sample: decode the category `SSSS` (0–16) with the
+  component's table; read `SSSS` extra bits `v` (none for 0 and 16); the difference is
+  `v` if `v ≥ 2^(SSSS−1)`, else `v − (2^SSSS − 1)`; category 16 is 32768.
+  `Rx = (Px + diff) mod 2^16`. Output = `Rx << Pt` (point transform, `Al` of `SOS`).
+- **Prediction.** The first pixel of the scan, and of each restart interval: `2^(P − Pt − 1)`.
+  The rest of that first line: `Ra` (left). The first pixel of every later line: `Rb`
+  (above). Elsewhere the `SOS` predictor: 1 `Ra`, 2 `Rb`, 3 `Rc`, 4 `Ra + Rb − Rc`,
+  5 `Ra + ((Rb − Rc) >> 1)`, 6 `Rb + ((Ra − Rc) >> 1)`, 7 `(Ra + Rb) >> 1`, in signed
+  32-bit integers (`>>` arithmetic), result taken mod 2^16.
+- **Restart intervals.** With `DRI` = n > 0, after every n pixels the reader drops the
+  remaining bits of the current byte and steps over the next `RSTm` marker; prediction
+  restarts as above.
+- **Errors, not guesses.** A missing table, a code no table contains, a stream that runs
+  out (more than 16 zero bytes supplied past its end or a marker), or a segment with fewer
+  samples than its region gives an error, and the file does not open.
+- **Bit reader.** `FF 00` in the entropy-coded data is a data byte `FF`; any other `FF xx`
+  is a marker, where reading stops.
+- **Verified:**
+  - Every predictor, 1 and 3 components, precision 12 and 16, and restart intervals of 1, 5,
+    one line and two lines round-trip through a test encoder.
+  - ScannerCraft's own Lossless JPEG DNGs (256 × 256 tiles, padded edges), RGB and grey,
+    decode bit for bit.
+  - The Lossless JPEG tiles of a third-party camera DNG (14-bit mosaic, 128 × 256 × 2 per
+    256 × 256 tile) decode without error to plausible sensor values. No reference decode
+    was compared.
 
 ## 4. Zero-rebuild extensibility [I]
 
@@ -151,6 +195,58 @@ decoder.
   4. Color calibration matrix (`Cam -> XYZ -> Linear sRGB`), **without** sRGB gamma encoding.
   5. Quantize linear `[0.0, 1.0]` floats to `u16` (`(v.clamp(0.0, 1.0) * 65535.0).round() as u16`)
      and write a 16-bit uncompressed RGB TIFF (preserving `Make` and `Model` tags).
+- **White balance choice (desktop app, 2026-11-28, Q2).** Options ▸ File Input ▸ **Camera RAW
+  white balance**: *As Shot* (default) or *None (Unity)*. Stored in `prefs.ron` as
+  `raw_white_balance` (missing key: As Shot). The value goes with each open request to the
+  decoder registry and reaches a plugin manifest's `{wb}` argument as `as-shot` / `unity`.
+  It applies to files opened after it is changed; an open image is not re-developed. Built-in
+  TIFF and Linear DNG decoding ignore it. The CLI passes As Shot.
+
+## 5a. Embedded input profile (ours, 2026-11-28, Q3)
+
+User decisions: the embedded profile replaces the positive gamma's role, and it is used by
+default.
+
+- **Reading.** The TIFF decoder reads tag 34675 (`IccProfile`) of the main image. The
+  Linear DNG decoder reads tag 34675 from IFD0. Camera RAW files developed by the
+  companion decoder carry none. `LoadedImage.icc` holds the bytes.
+- **Accepted** only for a 3-channel image, and only if LittleCMS opens it as an RGB profile
+  and can build a transform from it to linear sRGB. Grey, CMYK and damaged profiles are
+  ignored, as is any profile on a 1-channel file (grey files are expanded to RGB on
+  opening).
+- **ScannerCraft's own linear sRGB profile** (what our RAW positives embed, file output
+  spec §5d) is recognised byte for byte and treated as "nothing to convert". The file is
+  then processed exactly as before.
+- **Where it acts.** It takes the film color stage's place (order: after multi-exposure
+  merge, before tone input). The file's RGB, as 16-bit values, is converted to **linear
+  sRGB** (D65, gamma 1.0), relative colorimetric, by LittleCMS without its 16-bit
+  optimisation (`NO_OPTIMIZE`), so the result is the profile's own pipeline rounded to
+  16 bits. The positive's usual gamma tone input (1.0 → 2.2) then encodes it, as it does
+  for linear scanner data.
+  - The profile thus does the work the gamma alone did before: a linear RAW file and a
+    gamma-encoded file both come out right. An sRGB file at mid-grey (0.5) stays at
+    0.4964 instead of being lifted to 0.73.
+- **When it is used:**
+  - only for **Positive** frames;
+  - not when a **Slide Film** profile is chosen, because the dye model converts scanner
+    RGB itself and needs the unconverted data;
+  - only while the preference is on.
+- **Status bar ▸ Input Profile.** With a usable profile, the box becomes a menu:
+  "Embedded: ⟨description⟩" or "Scanner RGB (ignore embedded)". The choice is stored as
+  `use_embedded_profile` in `prefs.ron` (default on) and applies to every file. Otherwise
+  the box shows the read-only text as before.
+- **Everything before gradation sees the same data:** the preview, auto levels, the
+  pipettes and the Input Histogram all include the conversion. The Loupe's "before"
+  reading (ui spec §4.2b) does not; it leaves out the film color stage, as it does for
+  Slide Film.
+- **GPU preview.** The conversion runs on the CPU once per image and is cached with the
+  dust-cleaned intermediate image; the GPU continues from it in real time. Several frames
+  at once use the CPU preview. 27.1 MP converts in about 0.25 s (release build).
+- **RAW output** of such a file embeds the file's own profile, because the data is
+  unchanged. The RAW preview converts through it to sRGB for display.
+- **Info** lists the profile with "used", "not used" or "linear sRGB, nothing to convert".
+- [I] Gamma 2.2 rather than the sRGB curve after the conversion is ScannerCraft's
+  positive working encoding, unchanged by this feature.
 
 ## Open questions
 
@@ -159,12 +255,12 @@ above.
 
 - **Q1 → decided: yes.** Linear DNG `Compression = 7` (Lossless JPEG) gets a pure-Rust decoder
   in `crates/filein/src/dng.rs`, so compressed Linear DNGs (including the ones `fileout`
-  writes) open in-process without `scannercraft-raw-decoder`. Uncompressed Linear DNG
-  already decodes in-process. *Not implemented yet.*
-- **Q2 → decided: yes.** The camera RAW white-balance mode (`as-shot` or `unity`) becomes a
-  setting in the GUI's Options dialog, passed to the companion decoder; the manifest value
-  is the default. *Not implemented yet.*
+  writes) open in-process without `scannercraft-raw-decoder`. **Implemented 2026-11-28**
+  (§3.2a).
+- **Q2 → decided: yes.** The camera RAW white-balance mode (`as-shot` or `unity`) is a setting
+  in the GUI's Options dialog, passed to the companion decoder. **Implemented 2026-11-28**
+  (§5 "White balance choice").
 - **Q3 → decided: yes.** An ICC profile embedded in an opened file is kept with the loaded
   image and offered as the input profile for color management, like the reference software's "use
   embedded profile" (CMS spec §4.1 step 1). Camera RAW color matrices are covered only if
-  the companion decoder emits a profile. *Not implemented yet.*
+  the companion decoder emits a profile. **Implemented 2026-11-28** (§5a).

@@ -113,8 +113,29 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
   JobMonitor, descreening, edition differences, settings and preview-cache import, the
   legacy IR layout and model ids are tagged "Not needed by ScannerCraft (…); open for full
   coverage", not closed.
-- **Next:** B (file input Q1–Q3, asked 2026-11-28); then the remaining A/C/D questions
-  spec by spec.
+- **B, file input (user decisions 2026-11-28):**
+  - **Q1 done:** compressed Linear DNGs open in-process. `filein::ljpeg` is a general T.81
+    lossless JPEG decoder (predictors 1–7, multiple tables, restarts, point transform), and
+    `filein::dng` reads strips or tiles in parallel (file input spec §3.2a). Our own Lossless
+    JPEG DNGs round-trip bit for bit. Camera-DNG tiles decode cleanly, but no reference
+    comparison was made.
+  - **Q2 done:** Options ▸ File Input ▸ Camera RAW white balance (As Shot / None (Unity)),
+    `prefs.ron` `raw_white_balance`, sent with each open (§5). Not checked by hand in the
+    app.
+  - **Q3 done:** the user chose "the profile replaces gamma" and "on by default". An opened
+    file's embedded RGB profile converts the file to linear sRGB exactly (LittleCMS, no
+    optimisation, about 0.25 s for 27 MP) at the film color stage of Positive frames, then
+    the usual positive gamma encodes it (file input spec §5a). Negatives and Slide Film
+    ignore it, and our own linear-sRGB RAW profile counts as "nothing to convert".
+    - The GPU continues from the CPU-converted cached image (`gpu::supports_chain` declines
+      such a chain otherwise).
+    - Status bar Input Profile menu, `prefs.ron` `use_embedded_profile`.
+    - The Input Histogram now includes the film color stage, as auto levels do, which also
+      fixes the same mismatch with Slide Film.
+    - A table-on-GPU approach was measured first and dropped: up to 27 levels off on Adobe
+      RGB.
+    - **Not checked by hand in the app.**
+- **Next:** the remaining A/C/D questions spec by spec.
 
 ## Earlier milestones (2026-11-27 – 2026-11-28)
 
@@ -244,7 +265,7 @@ interrupted prescan (both user-checked 2026-11-28; audit item above closed).
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **288** workspace tests pass (7 ignored
+- Format, clippy (0 warnings) and all **295** workspace tests pass (7 ignored
   diagnostics/benchmarks), checked 2026-11-28 after the audit.
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),

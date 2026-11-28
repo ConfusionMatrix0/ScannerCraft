@@ -139,6 +139,10 @@ pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
     let dpi = read_dpi(&mut dec);
     let camera_make = read_ascii_tag(&mut dec, Tag::Make);
     let camera_model = read_ascii_tag(&mut dec, Tag::Model);
+    let icc = dec
+        .get_tag_u8_vec(Tag::IccProfile)
+        .ok()
+        .filter(|b| !b.is_empty());
     let image = decode_current(&mut dec)?;
     let mut infrared = None;
     while dec.more_images() {
@@ -158,6 +162,7 @@ pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
         image,
         infrared,
         dpi,
+        icc,
         info: SourceInfo {
             format_name: "TIFF".into(),
             decoder_id: "builtin-tiff".into(),

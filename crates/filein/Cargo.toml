@@ -11,6 +11,7 @@ imgproc.workspace = true
 tiff.workspace = true
 thiserror.workspace = true
 log.workspace = true
+rayon.workspace = true
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 

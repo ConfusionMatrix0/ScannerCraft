@@ -371,14 +371,22 @@ pub fn film_color(
     s: &FrameSettings,
     slide_db: &SlideProfileDb,
 ) -> Option<pipeline::chain::FilmColor> {
-    if s.image_type == ImageType::Negative || s.slide_film_strength <= 0.0 {
+    if s.image_type == ImageType::Negative {
         return None;
     }
-    let profile = slide_profile(slide_db, s)?;
-    Some(pipeline::chain::FilmColor::from_profile(
-        profile,
-        (s.slide_film_strength / 100.0).min(1.0),
-    ))
+    if s.slide_film_strength > 0.0
+        && let Some(profile) = slide_profile(slide_db, s)
+    {
+        return Some(pipeline::chain::FilmColor::from_profile(
+            profile,
+            (s.slide_film_strength / 100.0).min(1.0),
+        ));
+    }
+    // file input spec §5a: an embedded input profile takes this stage when no Slide Film
+    // is chosen (the dye model converts scanner RGB itself)
+    s.input_profile
+        .clone()
+        .map(pipeline::chain::FilmColor::from_embedded)
 }
 
 pub fn chain(
@@ -617,6 +625,12 @@ pub fn raw_profile(s: &FrameSettings) -> Option<Vec<u8>> {
     if s.image_type == ImageType::Negative {
         return None;
     }
+    // file input spec §5a: RAW data is unchanged, so it keeps the profile it came with
+    if !s.depth.is_gray()
+        && let Some(p) = &s.input_profile
+    {
+        return Some(p.icc.to_vec());
+    }
     let p = if s.depth.is_gray() {
         ProfileSource::LinearGray
     } else {
@@ -631,7 +645,13 @@ pub fn raw_profile(s: &FrameSettings) -> Option<Vec<u8>> {
 /// file without a profile. Display only; the saved RAW data is not changed.
 pub fn raw_display_cms(s: &FrameSettings) -> Option<CmsSettings> {
     (s.image_type != ImageType::Negative).then(|| CmsSettings {
-        input: ProfileSource::LinearSrgb,
+        // the file's own embedded profile when it is in use (file input spec §5a)
+        input: s
+            .input_profile
+            .as_ref()
+            .map_or(ProfileSource::LinearSrgb, |p| {
+                ProfileSource::Icc(p.icc.to_vec())
+            }),
         output: ProfileSource::Srgb,
         ..Default::default()
     })
@@ -720,6 +740,56 @@ mod tests {
             ..Default::default()
         };
         assert!(raw_profile(&neg).is_none());
+    }
+
+    #[test]
+    fn embedded_input_profile_takes_the_film_color_stage_for_positives() {
+        // file input spec §5a
+        let srgb = ProfileSource::Srgb.icc_bytes().unwrap();
+        let ep = pipeline::chain::EmbeddedProfile::new(srgb.clone());
+        let sdb = SlideProfileDb::new();
+        let pos = FrameSettings {
+            image_type: ImageType::Positive,
+            depth: Depth::Raw48,
+            input_profile: Some(ep.clone()),
+            ..Default::default()
+        };
+        let fc = film_color(&pos, &sdb).expect("positive uses the embedded profile");
+        assert_eq!(fc.input_profile.as_ref(), Some(&ep));
+        // RAW data is unchanged, so it keeps the profile it came with
+        assert_eq!(raw_profile(&pos).unwrap(), srgb);
+        // negatives ignore it
+        let neg = FrameSettings {
+            image_type: ImageType::Negative,
+            ..pos.clone()
+        };
+        assert!(film_color(&neg, &sdb).is_none());
+
+        // An sRGB-encoded file is no longer gamma-encoded twice: through its profile and
+        // the positive gamma, mid-grey stays mid-grey (within 1 %), where the plain gamma
+        // alone lifts it to about 73 %.
+        let img = Image16::from_vec(1, 1, 3, vec![32768; 3]).unwrap();
+        let run = |fc: Option<pipeline::chain::FilmColor>| {
+            Chain {
+                film_color: fc,
+                tone_input: ToneInput::Gamma {
+                    gamma_in: 1.0,
+                    gamma_out: 2.2,
+                },
+                ..Default::default()
+            }
+            .run(&img, None)
+            .unwrap()
+            .0
+            .data()[1]
+        };
+        let with = run(Some(pipeline::chain::FilmColor::from_embedded(ep)));
+        assert!(
+            (f64::from(with) / 32768.0 - 1.0).abs() < 0.01,
+            "with profile: {with}"
+        );
+        let without = run(None);
+        assert!(without > 46000, "plain gamma: {without}");
     }
 
     #[test]

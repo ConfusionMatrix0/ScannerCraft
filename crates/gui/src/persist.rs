@@ -53,6 +53,10 @@ pub struct Prefs {
     pub frame_number_corners: FrameNumberCorners,
     /// Auto-generated frame filename pattern (Options ▸ Frame Naming).
     pub frame_naming: FrameNaming,
+    /// White balance for camera RAW files (Options ▸ File Input).
+    pub raw_white_balance: crate::state::RawWhiteBalance,
+    /// Use an opened file's embedded input profile (status bar Input Profile menu).
+    pub use_embedded_profile: bool,
 }
 
 impl Default for Prefs {
@@ -78,6 +82,8 @@ impl Default for Prefs {
             loupe_on: false,
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: FrameNumberCorners::default(),
+            raw_white_balance: crate::state::RawWhiteBalance::default(),
+            use_embedded_profile: true,
             frame_naming: FrameNaming::default(),
         }
     }
@@ -503,12 +509,24 @@ mod tests {
             dim_ppcm: true,
             find_outset: 3.5,
             densito_radius: 2,
+            raw_white_balance: crate::state::RawWhiteBalance::Unity,
             ..Default::default()
         };
         save_prefs_in(&root, &p).unwrap();
         let got = load_prefs_in(&root);
         assert_eq!(got, p);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prefs_without_raw_white_balance_default_to_as_shot() {
+        // file input spec §5: older prefs.ron files have no key; they keep As Shot
+        let p: Prefs = ron::from_str("(dim_unit: 1)").unwrap();
+        assert_eq!(p.raw_white_balance, crate::state::RawWhiteBalance::AsShot);
+        assert_eq!(
+            crate::state::RawWhiteBalance::Unity.to_filein(),
+            filein::WhiteBalanceMode::Unity
+        );
     }
 
     #[test]

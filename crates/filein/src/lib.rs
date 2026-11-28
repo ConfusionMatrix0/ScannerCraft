@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use imgproc::Image16;
 
 pub mod dng;
+pub mod ljpeg;
 pub mod plugin;
 pub mod tiff;
 
@@ -81,6 +82,8 @@ pub struct LoadedImage {
     pub infrared: Option<Image16>,
     /// Resolution in pixels per inch, if recorded.
     pub dpi: Option<u32>,
+    /// ICC profile embedded in the file (tag 34675), if any (file input spec §5a).
+    pub icc: Option<Vec<u8>>,
     /// Source format and camera metadata.
     pub info: SourceInfo,
 }
@@ -283,6 +286,16 @@ impl DecoderRegistry {
         self.load(path, &opts)
     }
 
+    /// Decode `path` with the given camera RAW white-balance mode and the registry's
+    /// camera overrides folder (file input spec §5).
+    pub fn load_with_wb(&self, path: &Path, wb: WhiteBalanceMode) -> Result<LoadedImage, Error> {
+        let opts = DecodeOptions {
+            wb,
+            cameras_dir: self.cameras_dir.clone(),
+        };
+        self.load(path, &opts)
+    }
+
     /// Decode `path` using the highest-confidence matching decoder.
     pub fn load(&self, path: &Path, opts: &DecodeOptions) -> Result<LoadedImage, Error> {
         let mut header = vec![0u8; PROBE_BYTES];
@@ -368,8 +381,10 @@ mod tests {
         )
         .unwrap();
         let ir = Image16::from_vec(2, 2, 1, vec![60000, 50000, 40000, 30000]).unwrap();
+        let icc = vec![9u8; 300];
         let opts = fileout::TiffOptions {
             infrared: Some(&ir),
+            icc: Some(&icc),
             ..fileout::TiffOptions::new(2400)
         };
         fileout::save(&path, &rgb, &opts).unwrap();
@@ -378,6 +393,7 @@ mod tests {
         let loaded = reg.load_default(&path).unwrap();
         assert_eq!(loaded.image, rgb);
         assert_eq!(loaded.infrared, Some(ir));
+        assert_eq!(loaded.icc.as_deref(), Some(icc.as_slice()));
         assert_eq!(loaded.dpi, Some(2400));
         assert_eq!(loaded.info.decoder_id, "builtin-tiff");
 
@@ -419,6 +435,52 @@ mod tests {
         assert_eq!(loaded.dpi, Some(2400));
         assert_eq!(loaded.info.camera_model.as_deref(), Some("Epson GT-X980"));
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn lossless_jpeg_linear_dng_decodes_in_process() {
+        // file input spec §3.2a: our own Lossless JPEG DNGs (256×256 tiles, edge tiles
+        // padded) open with the built-in decoder, bit for bit, in RGB and grey.
+        let dir = std::env::temp_dir().join(format!("filein-ljpeg-dng-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (ch, (w, h)) in [(3u8, (300u32, 520u32)), (1, (257, 129))] {
+            let mut s = 7u32;
+            let pixels: Vec<u16> = (0..w * h * u32::from(ch))
+                .map(|i| {
+                    s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((i * 53) as u16).wrapping_add((s >> 22) as u16)
+                })
+                .collect();
+            let img = Image16::from_vec(w, h, ch, pixels).unwrap();
+            let path = dir.join(format!("ljpeg{ch}.dng"));
+            let icc = vec![7u8; 200];
+            let opts = fileout::dng::DngOptions {
+                dpi: 2400,
+                model: "Epson GT-X980",
+                software: "ScannerCraft Test",
+                icc: Some(&icc),
+                is_srgb: false,
+                compression: fileout::dng::DngCompression::LosslessJpeg,
+            };
+            fileout::dng::save_linear_dng(&path, &img, &opts).unwrap();
+
+            let reg = DecoderRegistry::new_builtin();
+            let loaded = reg.load_default(&path).unwrap();
+            assert_eq!(loaded.info.decoder_id, "builtin-linear-dng");
+            assert_eq!(
+                (loaded.image.width(), loaded.image.height()),
+                (w, h),
+                "{ch} channels"
+            );
+            assert!(
+                loaded.image == img,
+                "{ch}-channel image differs after decoding"
+            );
+            assert_eq!(loaded.dpi, Some(2400));
+            // file input spec §5a: the embedded profile comes back with the image
+            assert_eq!(loaded.icc.as_deref(), Some(icc.as_slice()));
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

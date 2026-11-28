@@ -560,6 +560,10 @@ pub struct App {
     frame_number_corners: crate::state::FrameNumberCorners,
     /// Auto-generated frame filename pattern (Options ▸ Frame Naming).
     frame_naming: crate::state::FrameNaming,
+    /// White balance for camera RAW files (Options ▸ File Input).
+    raw_white_balance: crate::state::RawWhiteBalance,
+    /// Use an opened file's embedded input profile (file input spec §5a).
+    use_embedded_profile: bool,
     /// Tools ▸ Scanner ▸ Holder Focus Tuning, while open (focus tuning spec).
     focus_tune: Option<focus_tune::FocusTune>,
     /// Currently focused tool panel (highlighted with an accent border and toggled by Ctrl+T).
@@ -734,6 +738,8 @@ impl App {
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: crate::state::FrameNumberCorners::default(),
             frame_naming: crate::state::FrameNaming::default(),
+            raw_white_balance: crate::state::RawWhiteBalance::default(),
+            use_embedded_profile: true,
             focus_tune: None,
             active_tool: None,
             decoders,
@@ -764,6 +770,8 @@ impl App {
         app.auto_soft_dust_correct_on_scan = prefs.auto_soft_dust_correct_on_scan;
         app.frame_number_corners = prefs.frame_number_corners;
         app.frame_naming = prefs.frame_naming;
+        app.raw_white_balance = prefs.raw_white_balance;
+        app.use_embedded_profile = prefs.use_embedded_profile;
 
         if let Some(st) = cc.storage {
             let get = |k: &str| st.get_string(k);
@@ -790,7 +798,10 @@ impl App {
             .skip(1)
             .find(|a| !a.to_str().is_some_and(|s| s.starts_with('-')))
         {
-            app.start_task(Task::Load(path.into()), "Loading");
+            app.start_task(
+                Task::Load(path.into(), app.raw_white_balance.to_filein()),
+                "Loading",
+            );
         } else {
             // Automatically reload the last cached prescan and its frames for this scan mode.
             app.load_cached_prescan_for_holder();
@@ -891,6 +902,28 @@ impl App {
             self.zoom_out();
         }
         self.dirty = true;
+    }
+
+    /// Give every frame the opened file's embedded input profile while it is in use, and
+    /// take it away otherwise (file input spec §5a). Run once per UI frame; it only marks
+    /// the preview dirty when something changed.
+    pub(super) fn sync_input_profile(&mut self) {
+        let want = self
+            .source
+            .as_ref()
+            .and_then(|s| s.embedded.as_ref())
+            .filter(|e| self.use_embedded_profile && !e.identity)
+            .map(|e| e.profile.clone());
+        let mut changed = false;
+        for f in &mut self.frames {
+            if f.settings.input_profile != want {
+                f.settings.input_profile = want.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
     }
 
     /// Feed the history once per UI frame (see `history.rs` for what makes a step).
@@ -1283,7 +1316,14 @@ impl App {
             let mut gpu_rendered: Option<(bool, u32, u32)> = None;
             if frames.len() == 1 {
                 let f0 = &frames[0];
-                let needs_post_dust = f0.chain.multi_exposure.is_some();
+                // an embedded input profile is converted on the CPU first (file input
+                // spec §5a); the GPU continues from that image
+                let needs_post_dust = f0.chain.multi_exposure.is_some()
+                    || f0
+                        .chain
+                        .film_color
+                        .as_ref()
+                        .is_some_and(|fc| fc.input_profile.is_some());
                 let post_dust_img = if needs_post_dust {
                     let pd_key = worker::post_dust_key(
                         &raw_img,
@@ -1987,7 +2027,7 @@ impl App {
                     dialog = dialog.add_filter(label, &refs);
                 }
                 if let Some(p) = dialog.pick_file() {
-                    self.start_task(Task::Load(p), "Loading");
+                    self.start_task(Task::Load(p, self.raw_white_balance.to_filein()), "Loading");
                 }
             }
             Action::LoadIr => {
@@ -3987,6 +4027,35 @@ impl App {
                     });
                 ui.add_space(8.0);
                 ui.separator();
+                ui.heading("File Input");
+                egui::Grid::new("opt_input")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Camera RAW white balance");
+                        egui::ComboBox::from_id_salt("opt_raw_wb")
+                            .selected_text(self.raw_white_balance.label())
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for m in crate::state::RawWhiteBalance::ALL {
+                                    if ui
+                                        .selectable_value(&mut self.raw_white_balance, m, m.label())
+                                        .changed()
+                                    {
+                                        prefs_changed = true;
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(
+                                "How camera RAW files are developed when opened. As Shot uses \
+                                 the white balance the camera recorded; None keeps the sensor's \
+                                 own channel levels, useful for film negatives you balance \
+                                 later. Takes effect for files opened after the change.",
+                            );
+                        ui.end_row();
+                    });
+                ui.separator();
                 ui.heading("File Output Compression");
                 egui::Grid::new("opt_comp")
                     .num_columns(2)
@@ -4130,6 +4199,8 @@ impl App {
             auto_soft_dust_correct_on_scan: self.auto_soft_dust_correct_on_scan,
             frame_number_corners: self.frame_number_corners,
             frame_naming: self.frame_naming.clone(),
+            raw_white_balance: self.raw_white_balance,
+            use_embedded_profile: self.use_embedded_profile,
             ..Default::default()
         }
     }

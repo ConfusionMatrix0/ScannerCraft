@@ -213,6 +213,10 @@ raw/HDR scan modes.
 
 **Output profile:** `Internal RGB` (for RGB/RGBA) or `Internal Gray` (for Gray).
 
+**Ours (2026-11-28):** rule 1 (the bitmap's embedded profile) is followed for opened files,
+for Positive frames only, at the film color stage, converting to linear sRGB before the
+positive gamma (file input spec §5a). Rules 2–4 are as before.
+
 ### 4.2 Stage 2: `Internal -> Monitor` (preview only) [V]
 
 When `Internal -> Monitor == LittleCMS` (`1`) and both the `Internal` profile and the OS

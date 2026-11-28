@@ -728,6 +728,10 @@ pub struct FrameSettings {
     pub slide_iso: String,
     /// Its strength in percent (0..100).
     pub slide_film_strength: f32,
+    /// The opened file's embedded input profile while it is in use (file input spec §5a).
+    /// Run-time only: set from the source and the Input Profile menu, never saved.
+    #[serde(skip)]
+    pub input_profile: Option<pipeline::chain::EmbeddedProfile>,
     // midtone curve shape for the Histogram midtone (N normal / L logarithmic);
     // saturation (−100..100 centered at 0, A adaptive / C classic)
     pub midtone_log: bool,
@@ -859,6 +863,7 @@ impl Default for FrameSettings {
             slide_type: String::new(),
             slide_iso: String::new(),
             slide_film_strength: 100.0,
+            input_profile: None,
             neg_tolerance: 16.0,
             neg_ccr: true,
             neg_auto: true,
@@ -1410,6 +1415,40 @@ pub struct Source {
     /// Shares `preview` on scanner prescans.
     pub ui_proxy: Arc<Image16>,
     pub ui_proxy_scale: f32,
+    /// The ICC profile embedded in the opened file, if it is a usable RGB input profile
+    /// (file input spec §5a).
+    pub embedded: Option<EmbeddedInfo>,
+}
+
+/// An opened file's embedded RGB input profile (file input spec §5a).
+#[derive(Debug, Clone)]
+pub struct EmbeddedInfo {
+    pub profile: pipeline::chain::EmbeddedProfile,
+    /// The profile's description, for the Input Profile menu.
+    pub description: String,
+    /// The profile is ScannerCraft's own linear sRGB (our RAW files): converting through it
+    /// changes nothing, so the stage is skipped.
+    pub identity: bool,
+}
+
+impl EmbeddedInfo {
+    /// Check `icc` and describe it; `None` for a profile that is not a usable RGB input
+    /// profile (grey, CMYK, damaged).
+    pub fn from_icc(icc: Vec<u8>) -> Option<Self> {
+        use colormgmt::ProfileSource;
+        let probe = Image16::from_vec(1, 1, 3, vec![32768; 3])?;
+        ProfileSource::to_linear_srgb(&icc, &probe).ok()?;
+        let identity = ProfileSource::LinearSrgb
+            .icc_bytes()
+            .is_ok_and(|b| b == icc);
+        let description =
+            ProfileSource::description(&icc).unwrap_or_else(|| "Embedded profile".into());
+        Some(Self {
+            profile: pipeline::chain::EmbeddedProfile::new(icc),
+            description,
+            identity,
+        })
+    }
 }
 
 pub const PREVIEW_SIDE: u32 = 1400;
@@ -1477,6 +1516,7 @@ impl Source {
             preview_scale: s,
             ui_proxy,
             ui_proxy_scale,
+            embedded: None,
         }
     }
 
@@ -1558,6 +1598,32 @@ impl DngCompPref {
         match self {
             DngCompPref::LosslessJpeg => fileout::dng::DngCompression::LosslessJpeg,
             DngCompPref::Uncompressed => fileout::dng::DngCompression::Uncompressed,
+        }
+    }
+}
+
+/// White balance used when developing a camera RAW file (Options ▸ File Input, file input
+/// spec §5): the camera's recorded As-Shot multipliers, or none (unity). Applies to files
+/// opened after it is changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RawWhiteBalance {
+    #[default]
+    AsShot,
+    Unity,
+}
+
+impl RawWhiteBalance {
+    pub const ALL: [RawWhiteBalance; 2] = [RawWhiteBalance::AsShot, RawWhiteBalance::Unity];
+    pub fn label(self) -> &'static str {
+        match self {
+            RawWhiteBalance::AsShot => "As Shot",
+            RawWhiteBalance::Unity => "None (Unity)",
+        }
+    }
+    pub fn to_filein(self) -> filein::WhiteBalanceMode {
+        match self {
+            RawWhiteBalance::AsShot => filein::WhiteBalanceMode::AsShot,
+            RawWhiteBalance::Unity => filein::WhiteBalanceMode::Unity,
         }
     }
 }

@@ -2128,8 +2128,11 @@ impl App {
         let src = self.source.as_ref()?;
         let f = &self.frames[self.active];
         let s = &f.settings;
+        // the stages before gradation, as auto levels and the pipettes see them: film color
+        // (Slide Film, or an embedded input profile, file input spec §5a) and tone input
+        let film = build::film_color(s, &self.slide_db);
         let key = format!(
-            "{:x}|{:?}|{:?}|{}|{}|{}|{:?}|{:.3}",
+            "{:x}|{:?}|{:?}|{}|{}|{}|{:?}|{:.3}|{:?}",
             src.ui_proxy.id(),
             f.rect,
             s.image_type,
@@ -2137,7 +2140,9 @@ impl App {
             s.neg_type,
             s.neg_iso,
             s.neg_levels,
-            s.neg_exposure
+            s.neg_exposure,
+            film.as_ref()
+                .map(|fc| (fc.cache_key(), fc.strength.to_bits()))
         );
         if let Some((cached_key, hist)) = &self.input_hist_cache
             && *cached_key == key
@@ -2147,6 +2152,7 @@ impl App {
         let (x, y, w, h) = f.pixels(src.ui_proxy.width(), src.ui_proxy.height());
         let crop = src.ui_proxy.crop(x, y, w, h);
         let tone_chain = pipeline::chain::Chain {
+            film_color: film,
             tone_input: build::tone_input(s, &self.film_db),
             ..Default::default()
         };
@@ -2642,25 +2648,61 @@ impl App {
             ui.label(format!("{:.0}%", self.zoom_percent(ui.ctx())));
             ui.separator();
             let neg = self.settings().image_type == ImageType::Negative;
-            ui.add_enabled_ui(!neg, |ui| {
+            let embedded = self
+                .source
+                .as_ref()
+                .and_then(|s| s.embedded.clone())
+                .filter(|e| !e.identity);
+            let slide_film = self.settings().slide_film_strength > 0.0
+                && build::slide_profile(&self.slide_db, self.settings()).is_some();
+            if let Some(e) = embedded.filter(|_| !neg && !slide_film) {
+                // file input spec §5a: the opened file's own profile, on by default
                 ui.label("Input Profile:");
-                // the same rule the chain uses: grey output has no color conversion
-                let mut p = if !neg {
-                    String::from("Scanner RGB")
-                } else if build::cms_in(self.settings(), &self.film_db).is_some() {
-                    String::from("Adobe RGB (1998) — negative")
-                } else {
-                    String::from("None (grey output)")
+                let label = |on: bool| {
+                    if on {
+                        format!("Embedded: {}", e.description)
+                    } else {
+                        String::from("Scanner RGB (ignore embedded)")
+                    }
                 };
-                ui.add(
-                    egui::TextEdit::singleline(&mut p)
-                        .desired_width(175.0)
-                        .interactive(false),
-                )
-                .on_disabled_hover_text(
-                    "Ignored in Negative mode: negative inversion uses Adobe RGB (1998) input (CMS spec §4.1)",
-                );
-            });
+                let mut on = self.use_embedded_profile;
+                egui::ComboBox::from_id_salt("status_input_profile")
+                    .selected_text(label(on))
+                    .width(175.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut on, true, label(true));
+                        ui.selectable_value(&mut on, false, label(false));
+                    })
+                    .response
+                    .on_hover_text(
+                        "The file carries its own color profile. When used, it converts the \
+                         file's colors to the working space before any other adjustment.",
+                    );
+                if on != self.use_embedded_profile {
+                    self.use_embedded_profile = on;
+                    self.save_all_state();
+                }
+            } else {
+                ui.add_enabled_ui(!neg, |ui| {
+                    ui.label("Input Profile:");
+                    // the same rule the chain uses: grey output has no color conversion
+                    let mut p = if !neg {
+                        String::from("Scanner RGB")
+                    } else if build::cms_in(self.settings(), &self.film_db).is_some() {
+                        String::from("Adobe RGB (1998) — negative")
+                    } else {
+                        String::from("None (grey output)")
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p)
+                            .desired_width(175.0)
+                            .interactive(false),
+                    )
+                    .on_disabled_hover_text(
+                        "Ignored in Negative mode: negative inversion uses Adobe RGB (1998) input (CMS spec §4.1)",
+                    );
+                });
+            }
             ui.separator();
             ui.label(format!(
                 "Frame {} of {}  ·  {}  ·  {}",
@@ -2701,6 +2743,20 @@ impl App {
                     "  Infrared: {}",
                     if src.ir.is_some() { "yes" } else { "no" }
                 );
+                if let Some(e) = &src.embedded {
+                    let _ = writeln!(
+                        r,
+                        "  Embedded profile: {} ({})",
+                        e.description,
+                        if e.identity {
+                            "linear sRGB, nothing to convert"
+                        } else if s.input_profile.is_some() {
+                            "used"
+                        } else {
+                            "not used"
+                        }
+                    );
+                }
             }
             None => {
                 let _ = writeln!(r, "  No image loaded");
@@ -3285,6 +3341,7 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.handle_shortcuts(&ctx);
         self.sync_gray_output();
+        self.sync_input_profile();
         if self.dirty {
             self.request_preview();
         }

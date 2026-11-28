@@ -135,6 +135,54 @@ impl ProfileSource {
         }
     }
 
+    /// Convert a 3-channel 16-bit image from an embedded RGB input profile to linear sRGB
+    /// (D65, gamma 1.0), relative colorimetric (file input spec §5a). LittleCMS runs without
+    /// its 16-bit optimisation, so the result is the profile's exact pipeline rounded to
+    /// 16 bits; rows run in parallel. Errors for a grey or non-RGB profile or a grey image.
+    pub fn to_linear_srgb(icc: &[u8], img: &Image16) -> Result<Image16, Error> {
+        use rayon::prelude::*;
+        if img.channels() != 3 {
+            return Err(Error::Transform(
+                "embedded input profile needs an RGB image".into(),
+            ));
+        }
+        let pin = Profile::new_icc(icc).map_err(|e| Error::Profile(e.to_string()))?;
+        if pin.color_space() != lcms2::ColorSpaceSignature::RgbData {
+            return Err(Error::Profile("not an RGB profile".into()));
+        }
+        let pout = ProfileSource::LinearSrgb.open()?;
+        let t: Transform<[u16; 3], [u16; 3], lcms2::GlobalContext, lcms2::DisallowCache> =
+            Transform::new_flags_context(
+                lcms2::GlobalContext::new(),
+                &pin,
+                PixelFormat::RGB_16,
+                &pout,
+                PixelFormat::RGB_16,
+                Intent::RelativeColorimetric,
+                Flags::NO_CACHE | Flags::NO_OPTIMIZE,
+            )
+            .map_err(|e| Error::Transform(e.to_string()))?;
+        let mut out = img.clone();
+        let w = img.width().max(1) as usize * 3;
+        out.data_mut()
+            .par_chunks_mut(w)
+            .zip(img.data().par_chunks(w))
+            .for_each(|(dst, src)| {
+                let (s3, _) = src.as_chunks::<3>();
+                let (d3, _) = dst.as_chunks_mut::<3>();
+                t.transform_pixels(s3, d3);
+            });
+        Ok(out)
+    }
+
+    /// The profile's description text, if it has one.
+    pub fn description(icc: &[u8]) -> Option<String> {
+        let p = Profile::new_icc(icc).ok()?;
+        p.info(lcms2::InfoType::Description, lcms2::Locale::none())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     /// True when the profile describes grey data (needed for a one-channel image; CMS spec
     /// §2.1 converts grey16 → grey16 only).
     pub fn is_gray(&self) -> Result<bool, Error> {
@@ -293,6 +341,40 @@ impl CmsSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_input_profiles_convert_to_linear_srgb() {
+        // file input spec §5a: linear sRGB in is the identity; an sRGB-encoded file is
+        // decoded to linear light; Adobe RGB primaries are mapped; grey is refused.
+        let px = |v: [u16; 3]| Image16::from_vec(1, 1, 3, v.to_vec()).unwrap();
+        let conv = |p: ProfileSource, v: [u16; 3]| {
+            let o = ProfileSource::to_linear_srgb(&p.icc_bytes().unwrap(), &px(v)).unwrap();
+            [o.data()[0], o.data()[1], o.data()[2]]
+        };
+        for v in [0u16, 1, 300, 6553, 32768, 65535] {
+            let o = conv(ProfileSource::LinearSrgb, [v, v, v]);
+            for c in o {
+                assert!(c.abs_diff(v) <= 2, "linear {v}: {o:?}");
+            }
+        }
+        // sRGB 0.5 → linear 0.21404
+        let o = conv(ProfileSource::Srgb, [32768, 32768, 32768]);
+        for c in o {
+            assert!(
+                (f64::from(c) / 65535.0 - 0.21404).abs() < 0.0005,
+                "sRGB mid: {o:?}"
+            );
+        }
+        // Adobe RGB pure green lies outside sRGB: red and blue go to 0 (clipped)
+        let o = conv(ProfileSource::AdobeRgb1998, [0, 65535, 0]);
+        assert!(
+            o[1] > 60000 && o[0] < 200 && o[2] < 3000,
+            "Adobe green: {o:?}"
+        );
+        let grey = ProfileSource::LinearGray.icc_bytes().unwrap();
+        assert!(ProfileSource::to_linear_srgb(&grey, &px([1, 2, 3])).is_err());
+        assert!(ProfileSource::description(&ProfileSource::Srgb.icc_bytes().unwrap()).is_some());
+    }
 
     #[test]
     fn grey_and_rgb_profiles_are_told_apart() {

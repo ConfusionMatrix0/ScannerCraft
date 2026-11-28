@@ -356,6 +356,8 @@ reflective) embeds a linear-light RGB profile:
 Other cases:
 - A grey RAW file (16 Bit RAW) of a positive embeds a linear grey profile (D65 white,
   gamma 1.0).
+- A color RAW file of a positive made from an opened file whose own embedded profile is in
+  use (file input spec §5a) embeds that profile instead, since its data is unchanged.
 - A RAW negative embeds nothing, as in the original (CMS spec §4.4 rule 3); it is not a
   viewable image.
 - A RAW DNG embeds no profile; DNG describes its data with its own tags.

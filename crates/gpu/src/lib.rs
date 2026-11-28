@@ -209,6 +209,16 @@ pub fn supports_chain(chain: &Chain, has_post_dust_input: bool) -> bool {
     if !has_post_dust_input && chain.multi_exposure.is_some() {
         return false;
     }
+    // An embedded input profile is converted exactly on the CPU (file input spec §5a); the
+    // GPU only continues from that converted, post-dust image.
+    if !has_post_dust_input
+        && chain
+            .film_color
+            .as_ref()
+            .is_some_and(|fc| fc.input_profile.is_some())
+    {
+        return false;
+    }
     if let Some(cms) = &chain.cms_in {
         use colormgmt::ProfileSource;
         if !(matches!(cms.input, ProfileSource::AdobeRgb1998)
@@ -837,7 +847,7 @@ impl GpuPreview {
         if self.film_lut_key == Some(key) {
             return;
         }
-        let lut = imgproc::slidefilm::DyeLut::cached(&fc.dyes, fc.channel_fwhm_nm);
+        let lut = fc.lut();
         let mut padded = Vec::with_capacity(lut.data().len() * 4);
         for &[r, g, b] in lut.data() {
             padded.extend_from_slice(&[r, g, b, 0.0]);

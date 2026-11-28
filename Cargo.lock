@@ -542,6 +542,7 @@ version = "0.1.0"
 dependencies = [
  "imgproc",
  "lcms2",
+ "rayon",
  "thiserror 2.0.21",
 ]
 
@@ -991,6 +992,7 @@ dependencies = [
  "fileout",
  "imgproc",
  "log",
+ "rayon",
  "ron",
  "serde",
  "thiserror 2.0.21",

@@ -50,7 +50,8 @@ pub struct PreviewJob {
 }
 
 pub enum Task {
-    Load(PathBuf),
+    /// Open a file; camera RAW files are developed with the given white balance.
+    Load(PathBuf, filein::WhiteBalanceMode),
     /// Prescan the whole scan area at `dpi`; `settings` + `film_db` apply the active
     /// filters live as strips arrive.
     Prescan {
@@ -627,6 +628,10 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
             && (f.chain.dust.is_some()
                 || f.chain.multi_exposure.is_some()
                 || f.chain
+                    .film_color
+                    .as_ref()
+                    .is_some_and(|fc| fc.input_profile.is_some())
+                || f.chain
                     .soft_dust
                     .is_some_and(|sd| sd.mode == imgproc::softdust::Mode::Correct))
             && f.chain.scale_to.is_none()
@@ -879,7 +884,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
     std::thread::spawn(move || {
         while let Ok(task) = task_rx.recv() {
             let r = match task {
-                Task::Load(p) => load(&p, &decoders).map(|s| Msg::Loaded(Box::new(s))),
+                Task::Load(p, wb) => load(&p, &decoders, wb).map(|s| Msg::Loaded(Box::new(s))),
                 Task::Prescan {
                     holder,
                     dpi,
@@ -1142,7 +1147,11 @@ fn sibling_ir(candidates: &[PathBuf]) -> Option<Image16> {
 /// Load a raw scan, Linear DNG, or camera RAW file via the modular `filein::DecoderRegistry`,
 /// along with its infrared (embedded or sibling `_ir`/`-ir`) and long exposure (`-long`) in
 /// parallel. 1-channel greyscale inputs are expanded to 3-channel RGB for the preview pipeline.
-fn load(path: &std::path::Path, decoders: &filein::DecoderRegistry) -> Result<Source> {
+fn load(
+    path: &std::path::Path,
+    decoders: &filein::DecoderRegistry,
+    wb: filein::WhiteBalanceMode,
+) -> Result<Source> {
     // Discover sibling _ir / -long files up front so they decode in parallel with `path`.
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut ir_candidates = vec![
@@ -1155,7 +1164,7 @@ fn load(path: &std::path::Path, decoders: &filein::DecoderRegistry) -> Result<So
     let long_sibling = Some(sibling(path, "-long")).filter(|p| p.exists());
 
     let (main_res, (sib_ir, long)) = rayon::join(
-        || decoders.load_default(path),
+        || decoders.load_with_wb(path, wb),
         || {
             rayon::join(
                 || sibling_ir(&ir_candidates),
@@ -1170,6 +1179,11 @@ fn load(path: &std::path::Path, decoders: &filein::DecoderRegistry) -> Result<So
 
     let loaded = main_res.with_context(|| format!("reading {}", path.display()))?;
     let (full, embedded_ir, dpi) = (loaded.image, loaded.infrared, loaded.dpi);
+    // an embedded RGB input profile describes 3-channel data only (file input spec §5a)
+    let embedded = loaded
+        .icc
+        .filter(|_| full.channels() == 3)
+        .and_then(crate::state::EmbeddedInfo::from_icc);
     let full = match full.channels() {
         3 => full,
         1 => {
@@ -1192,14 +1206,9 @@ fn load(path: &std::path::Path, decoders: &filein::DecoderRegistry) -> Result<So
     let ir = ir.filter(same);
     let long = long.filter(same);
     let dpi = dpi.unwrap_or(2400);
-    Ok(Source::new(
-        full,
-        ir,
-        long,
-        dpi,
-        Some(path.to_path_buf()),
-        false,
-    ))
+    let mut src = Source::new(full, ir, long, dpi, Some(path.to_path_buf()), false);
+    src.embedded = embedded;
+    Ok(src)
 }
 
 #[allow(clippy::too_many_arguments)]

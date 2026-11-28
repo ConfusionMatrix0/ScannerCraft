@@ -130,6 +130,41 @@ pub struct FilmColor {
     pub strength: f32,
     /// Width of the modelled scanner channels in nm.
     pub channel_fwhm_nm: f64,
+    /// An embedded input profile used instead of the dye model: the file's RGB is converted
+    /// exactly to linear sRGB at this stage (file input spec §5a).
+    pub input_profile: Option<EmbeddedProfile>,
+}
+
+/// The ICC profile embedded in an opened file, with a content hash for cache keys (its
+/// `Debug` prints only the hash, so chain keys stay short).
+#[derive(Clone)]
+pub struct EmbeddedProfile {
+    pub key: u64,
+    pub icc: std::sync::Arc<Vec<u8>>,
+}
+
+impl EmbeddedProfile {
+    pub fn new(icc: Vec<u8>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        icc.hash(&mut h);
+        Self {
+            key: h.finish(),
+            icc: std::sync::Arc::new(icc),
+        }
+    }
+}
+
+impl std::fmt::Debug for EmbeddedProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EmbeddedProfile({:016x})", self.key)
+    }
+}
+
+impl PartialEq for EmbeddedProfile {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
 }
 
 impl FilmColor {
@@ -138,11 +173,30 @@ impl FilmColor {
             dyes: profile.dyes,
             strength,
             channel_fwhm_nm: profile.channel_fwhm_nm,
+            input_profile: None,
+        }
+    }
+
+    /// The film color stage converting through an embedded input profile instead.
+    pub fn from_embedded(p: EmbeddedProfile) -> Self {
+        Self {
+            dyes: [[0.0; imgproc::slidefilm::N]; 3],
+            strength: 1.0,
+            channel_fwhm_nm: 0.0,
+            input_profile: Some(p),
         }
     }
 
     pub fn cache_key(&self) -> u64 {
-        imgproc::slidefilm::dye_cache_key(&self.dyes, self.channel_fwhm_nm)
+        match &self.input_profile {
+            Some(p) => p.key,
+            None => imgproc::slidefilm::dye_cache_key(&self.dyes, self.channel_fwhm_nm),
+        }
+    }
+
+    /// The dye model's table (not used when an embedded profile takes this stage).
+    pub fn lut(&self) -> std::sync::Arc<imgproc::slidefilm::DyeLut> {
+        imgproc::slidefilm::DyeLut::cached(&self.dyes, self.channel_fwhm_nm)
     }
 }
 
@@ -296,8 +350,15 @@ impl Chain {
         let raw = match &self.film_color {
             Some(fc) => {
                 film_colored = timed(&mut rep, "film color", || {
-                    imgproc::slidefilm::DyeLut::cached(&fc.dyes, fc.channel_fwhm_nm)
-                        .apply(raw, fc.strength)
+                    match &fc.input_profile {
+                        // file input spec §5a: exact conversion to linear sRGB
+                        Some(p) => colormgmt::ProfileSource::to_linear_srgb(&p.icc, raw)
+                            .unwrap_or_else(|e| {
+                                log::warn!("embedded input profile not applied: {e}");
+                                raw.clone()
+                            }),
+                        None => fc.lut().apply(raw, fc.strength),
+                    }
                 });
                 &film_colored
             }
