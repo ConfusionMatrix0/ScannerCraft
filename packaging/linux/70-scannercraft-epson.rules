@@ -2,10 +2,16 @@
 # Gives the logged-in user access to the scanner (systemd-logind "uaccess"), so ScannerCraft
 # can open it without root and without making the device writable by every user.
 #
+# "uaccess" only works for a user logged in at a local seat. Sessions without one (WSL 2,
+# SSH, some minimal installs) get no access from it, so the device also goes to the
+# "plugdev" group, mode 0660. Add yourself with `sudo usermod -aG plugdev $USER` if needed.
+# On systems without a plugdev group (e.g. Fedora) udev logs that the group is unknown and
+# ignores it; uaccess still applies.
+#
 # The file name must sort before 73-seat-late.rules, which applies the uaccess tag; a rule
 # numbered 73 or higher tags the device too late and has no effect.
 #
 # Install:
 #   sudo cp 70-scannercraft-epson.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
-SUBSYSTEM=="usb", ATTR{idVendor}=="04b8", ATTR{idProduct}=="0151", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="04b8", ATTR{idProduct}=="0151", TAG+="uaccess", GROUP="plugdev", MODE="0660"
