@@ -120,8 +120,7 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
     JPEG DNGs round-trip bit for bit. Camera-DNG tiles decode cleanly, but no reference
     comparison was made.
   - **Q2 done:** Options ▸ File Input ▸ Camera RAW white balance (As Shot / None (Unity)),
-    `prefs.ron` `raw_white_balance`, sent with each open (§5). Not checked by hand in the
-    app.
+    `prefs.ron` `raw_white_balance`, sent with each open (§5). User-checked.
   - **Q3 done:** the user chose "the profile replaces gamma" and "on by default". An opened
     file's embedded RGB profile converts the file to linear sRGB exactly (LittleCMS, no
     optimisation, about 0.25 s for 27 MP) at the film color stage of Positive frames, then
@@ -134,7 +133,8 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
       fixes the same mismatch with Slide Film.
     - A table-on-GPU approach was measured first and dropped: up to 27 levels off on Adobe
       RGB.
-    - **Not checked by hand in the app.**
+    - User-checked in the app (2026-11-28), together with Q1 and Q2: all three work as
+      described.
 - **Next:** the remaining A/C/D questions spec by spec.
 
 ## Earlier milestones (2026-11-27 – 2026-11-28)
