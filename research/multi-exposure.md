@@ -153,7 +153,12 @@ programs (`Desktop\Slide Test\E100_ME_Test_1_SC.tif` / `_SF.tif`).
 - After the offset is found (§3), each channel's factor is measured on the **aligned**
   passes. It is the median of long ÷ normal over samples where:
   - the normal pass is at least 1024, above the noise floor;
-  - the long pass is below the saturation threshold `T_sat`.
+  - the long pass is below the saturation threshold `T_sat`;
+  - the long pass is above 0 (added 2026-11-28). With the normal pass at 1024 or more, a
+    long-pass 0 cannot be a real reading, since the long pass is about 4× brighter, and a
+    ratio of 0 would pull the median down. [I] Such samples have not been seen on
+    hardware, so the measured factors above are expected to stay the same; not
+    re-measured.
 - Every third sample is used on a scan; every sample on a small image.
 - Each channel of the long pass is divided by its own factor in §2. The saturation
   threshold still comes from the nominal factor.

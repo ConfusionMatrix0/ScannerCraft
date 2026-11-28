@@ -63,8 +63,8 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
 - ~~`geometry::Rotation::apply` 360° wrap~~ **Done (2026-11-28):** a wrapped angle of
   exactly `360.0` (from `rem_euclid` on a negative angle within ~3e-14 of zero) now maps
   to `0.0` and takes the exact copy path; test `tiny_negative_angle_wraps_to_zero_not_360`.
-- `multiexp::channel_factors` now skips pixels whose long-pass value is 0; record it in
-  `research/multi-exposure.md` or revert.
+- ~~`multiexp::channel_factors` long-pass 0 samples~~ **Done (2026-11-28):** recorded as a
+  sample rule in `research/multi-exposure.md` §4b (marked [I], not re-measured on hardware).
 - With the Loupe "before" swatch on `ui_proxy`, Radius counts proxy pixels for "before"
   and preview pixels for "after" on large files.
 

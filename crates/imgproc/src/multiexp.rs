@@ -180,7 +180,8 @@ impl MultiExposure {
 
 /// The exposure factor of each channel, measured on the aligned passes (ME spec §4b, our
 /// addition): per channel, the median of long ÷ normal over samples where the normal pass
-/// is above the noise floor and the long pass is below the saturation threshold. A grey
+/// is above the noise floor and the long pass is above 0 and below the saturation
+/// threshold (a long-pass 0 there is a dropout, not a reading [I]). A grey
 /// image repeats its one factor. `None` when a channel has too few samples.
 pub fn channel_factors(
     normal: &Image16,
