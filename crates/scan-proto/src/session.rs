@@ -28,10 +28,6 @@ pub enum BlockFlow {
     Cancel,
 }
 
-/// An open command session with the scanner.
-///
-/// The caller is responsible for exclusive access to the device for the whole pass
-/// (the USB layer claims the interface).
 /// What the scanner is doing before a pass's data arrives (for progress display).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -41,6 +37,10 @@ pub enum Phase {
     Calibrating,
 }
 
+/// An open command session with the scanner.
+///
+/// The caller is responsible for exclusive access to the device for the whole pass
+/// (the USB layer claims the interface).
 pub struct Session<T, D> {
     io: T,
     delay: D,

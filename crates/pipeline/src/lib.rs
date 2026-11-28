@@ -22,7 +22,11 @@ pub enum Error {
     /// An infrared pass whose three sensor lines disagree: the scanner sent visible color
     /// instead of infrared (protocol spec §6.4).
     #[error(
-        "the scanner sent a color pass instead of infrared (its three sensor lines read          {0:.0} %, {1:.0} % and {2:.0} %, where infrared reads nearly the same on all three).          Another program was probably using the scanner: close other scanning software          and scan again. If it keeps happening, one scan with infrared cleaning in the          scanner maker's own software clears it"
+        "the scanner sent a color pass instead of infrared (its three sensor lines read \
+{0:.0} %, {1:.0} % and {2:.0} %, where infrared reads nearly the same on all three). \
+Another program was probably using the scanner: close other scanning software \
+and scan again. If it keeps happening, one scan with infrared cleaning in the \
+scanner maker's own software clears it"
     )]
     NotInfrared(f64, f64, f64),
 }

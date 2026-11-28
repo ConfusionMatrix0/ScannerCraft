@@ -223,19 +223,17 @@ pub fn save_prefs(prefs: &Prefs) -> Result<()> {
     save_prefs_in(&config_dir(), prefs)
 }
 
-// ---------------------------------------------------------------------------
-// Frame presets
-// ---------------------------------------------------------------------------
-
-pub fn list_presets_in(root: &Path) -> Vec<String> {
-    let dir = root.join("presets");
+fn list_ron_names<T: for<'de> Deserialize<'de>>(
+    dir: &Path,
+    name_of: impl Fn(T) -> String,
+) -> Vec<String> {
     let mut names = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
             let p = entry.path();
             if p.extension().and_then(|e| e.to_str()) == Some("ron") {
-                if let Ok(pf) = read_ron::<PresetFile>(&p) {
-                    names.push(pf.name);
+                if let Ok(item) = read_ron::<T>(&p) {
+                    names.push(name_of(item));
                 } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                     names.push(stem.to_string());
                 }
@@ -244,6 +242,14 @@ pub fn list_presets_in(root: &Path) -> Vec<String> {
     }
     names.sort_by_key(|s| s.to_lowercase());
     names
+}
+
+// ---------------------------------------------------------------------------
+// Frame presets
+// ---------------------------------------------------------------------------
+
+pub fn list_presets_in(root: &Path) -> Vec<String> {
+    list_ron_names::<PresetFile>(&root.join("presets"), |pf| pf.name)
 }
 
 pub fn save_preset_in(root: &Path, name: &str, settings: &FrameSettings) -> Result<()> {
@@ -300,22 +306,7 @@ pub fn delete_preset(name: &str) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn list_framesets_in(root: &Path) -> Vec<String> {
-    let dir = root.join("framesets");
-    let mut names = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("ron") {
-                if let Ok(fs) = read_ron::<FrameSetFile>(&p) {
-                    names.push(fs.name);
-                } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                    names.push(stem.to_string());
-                }
-            }
-        }
-    }
-    names.sort_by_key(|s| s.to_lowercase());
-    names
+    list_ron_names::<FrameSetFile>(&root.join("framesets"), |fs| fs.name)
 }
 
 pub fn save_frameset_in(root: &Path, set: &FrameSetFile) -> Result<()> {
@@ -449,22 +440,7 @@ pub struct MetaPresetFile {
 }
 
 pub fn list_meta_presets() -> Vec<String> {
-    let dir = config_dir().join("meta_presets");
-    let mut names = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("ron") {
-                if let Ok(mp) = read_ron::<MetaPresetFile>(&p) {
-                    names.push(mp.name);
-                } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                    names.push(stem.to_string());
-                }
-            }
-        }
-    }
-    names.sort_by_key(|s| s.to_lowercase());
-    names
+    list_ron_names::<MetaPresetFile>(&config_dir().join("meta_presets"), |mp| mp.name)
 }
 
 pub fn save_meta_preset(name: &str, metadata: &MetadataFields) -> Result<()> {

@@ -48,9 +48,7 @@ fn in_obb_detail(x: u32, y: u32, obb_c: vec4<f32>, obb_r: vec4<f32>) -> bool {
 @group(0) @binding(0) var<uniform> dp: DetailParams;
 @group(0) @binding(1) var<storage, read> kernel: array<f32>;
 @group(0) @binding(2) var img_in: texture_2d<u32>;
-@group(0) @binding(3) var blur_tmp_in: texture_2d<f32>;
 @group(0) @binding(4) var blur_out: texture_storage_2d<r32float, write>;
-@group(0) @binding(5) var mm_tmp_in: texture_2d<f32>;
 @group(0) @binding(6) var mm_out: texture_storage_2d<rgba32float, write>;
 
 fn luma_u16(px: vec4<u32>) -> f32 {

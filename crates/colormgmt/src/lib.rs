@@ -122,13 +122,13 @@ impl ProfileSource {
         }
     }
 
-    /// The profile as ICC bytes, for embedding in the output file.
     /// True when the profile describes grey data (needed for a one-channel image; CMS spec
     /// §2.1 converts grey16 → grey16 only).
     pub fn is_gray(&self) -> Result<bool, Error> {
         Ok(self.open()?.color_space() == lcms2::ColorSpaceSignature::GrayData)
     }
 
+    /// The profile as ICC bytes, for embedding in the output file.
     pub fn icc_bytes(&self) -> Result<Vec<u8>, Error> {
         match self {
             ProfileSource::Icc(b) => Ok(b.clone()),

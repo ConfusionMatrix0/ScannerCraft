@@ -2061,16 +2061,7 @@ impl App {
                     self.settings_mut().clone_strokes.clear();
                 }
             }
-            Tool::Shadows => {
-                self.edit_settings(|s| {
-                    let mut st = f32::from(s.shadows_strength);
-                    slider_row_def(ui, "Strength", &mut st, 0.0..=100.0, 50.0, 0, None);
-                    s.shadows_strength = st.round().clamp(0.0, 100.0) as u8;
-                    let mut wd = f32::from(s.shadows_width);
-                    slider_row_def(ui, "Width", &mut wd, 0.0..=100.0, 25.0, 0, None);
-                    s.shadows_width = wd.round().clamp(0.0, 100.0) as u8;
-                });
-            }
+            Tool::Shadows => {}
             Tool::Grain => {
                 self.edit_settings(|s| {
                     slider_row_def(ui, "Power", &mut s.grain_power, 0.0..=100.0, 19.0, 0, None);

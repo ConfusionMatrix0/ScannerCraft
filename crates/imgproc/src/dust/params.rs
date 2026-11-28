@@ -8,8 +8,8 @@ pub enum FilmMode {
     /// Color negative.
     #[default]
     Negative,
-    /// Kodachrome (dyes absorb IR). The IR regression of §2 is not implemented (spec Q2),
-    /// so results in this mode are approximate.
+    /// Kodachrome (dyes absorb IR). Per-frame IR regression and local tolerance scaling
+    /// are applied before detection (dust spec §2a, Q2).
     Kodachrome,
 }
 

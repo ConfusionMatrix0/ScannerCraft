@@ -146,12 +146,9 @@ impl Gradation {
             p.brightness = 0.0;
             p.contrast = 0.0;
             p.midtone = 0.0;
-            p.curve = None;
-        }
-        // highlight and shadow live in the tone group; with it on, nothing is zeroed
-        if !self.tone_on {
             p.highlight = 0.0;
             p.shadow = 0.0;
+            p.curve = None;
         }
         if !self.levels_on {
             (p.black_limit, p.white_limit) = (0.0, 1.0);
