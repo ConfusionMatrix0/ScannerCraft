@@ -49,10 +49,15 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   `readback_display_rgba8` reuses `readback_display_patch`.
 
 **Open from the audit:**
-- **Hardware smoke test of the transport changes** (one prescan through `usbscan` on
-  Windows, one through `nusb`): the short-descriptor check fails the connection outright
-  if the driver ever returns fewer than 8 bytes; the drain limit and null IOCTL buffers
-  are also untested on hardware.
+- **Hardware smoke test of the transport changes.**
+  - ~~`usbscan` (Windows)~~ **Done [HW 2026-11-28]** with the release CLI on the GT-X980:
+    `list` and `info` open the still-image driver (device-descriptor check and null IOCTL
+    buffers pass; lamp not busy, both TPUs, 16-bit), and `scan --infrared` (film area 1,
+    300 ppi, 1 inch) received both 540 000-byte passes in 23 s, the infrared pass passing
+    the three-line check.
+  - **Still open:** the same through `nusb` on Linux or macOS (drain limit and restored
+    read timeout). A prescan from the desktop app through `usbscan` worked (user-checked
+    2026-11-28).
 - ~~Re-check GPU IR Dust in the app~~ **Done (2026-11-28, user-checked):** on a frame with a non-zero offset (E100 2400 ppi
   `testdata/hw-2026-11-27/e100_frame4_2400.tif`): marks should now sit on the specks.
   - First try (2026-11-28) showed an almost solid red mask. Cause: the app took
@@ -66,7 +71,9 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   gamma 2.2 grey (D65) in processed grey files and sRGB in color ones, through
   `ProfileSource::working(grey)` (`colormgmt`), used by the CLI and `build::output_profile`.
   Rule in `research/file-output.md` §5e; test
-  `processed_grey_embeds_the_same_grey_profile_as_the_cli`.
+  `processed_grey_embeds_the_same_grey_profile_as_the_cli`. Checked end to end through
+  the app's export code (2026-11-28): 16 Bit and 16 → 8 Bit TIFF and 16 → 8 Bit JPEG
+  carry the 348-byte gamma 2.2 grey profile; 48 Bit TIFF carries sRGB.
 - ~~`geometry::Rotation::apply` 360° wrap~~ **Done (2026-11-28):** a wrapped angle of
   exactly `360.0` (from `rem_euclid` on a negative angle within ~3e-14 of zero) now maps
   to `0.0` and takes the exact copy path; test `tiny_negative_angle_wraps_to_zero_not_360`.
