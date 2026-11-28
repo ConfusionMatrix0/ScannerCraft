@@ -1,10 +1,23 @@
-# Session handoff (2026-11-28, synced after the code audit, Batches A–D)
+# Session handoff (2026-11-28, synced after zoom-frame-fit and macOS USB hardware test)
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest milestone: code audit, Batches A–D (`25884ee`, `93be43c`, `899f141`, `332e072`, on `main` and `origin/main`)
+## Latest milestone: Zoomed-frame Auto Fit, ±5% format tolerance, Find Frames Inset & macOS USB hardware fix (`zoom-frame-fit`, fast-forwarded to `main`)
+
+- **Zoomed-in frame edge & angle detection (`imgproc::frames::fit_zoomed_frame`, `research/frame-finding.md` §3e):**
+  - Detects all four picture boundaries (top, bottom, left, right) and solves for the shared optimum tilt angle ($\pm 10^\circ$, coarse-to-fine with step-normalized $\pm 1$ px directional log-luminance sharpness) on any zoomed-in view (scanner zoom prescan or zoomed-in opened file).
+  - Applies configurable per-side **Auto Fit inset** (default `0.5 %`, persisted in `prefs.ron` under **Options ▸ Automatic**), clamps all rotated corners inside the zoomed crop when an edge is clipped, and respects active per-frame **Aspect** locks by inscribing the largest centered rectangle of the locked ratio inside the detected picture area.
+  - Wired into the left tool strip (**Auto Fit**) and **Frame ▸ Fit & Straighten Frame**. User-tested on Windows.
+- **±5 % film format tolerance (`crates/gui/src/app/panels.rs` `match_format_preset`):**
+  - Replaced the fixed `±0.6 mm` check in **Scan Dimensions ▸ Format** with a ±5 % relative tolerance picking the closest standard preset (direct or bed-fitted) before falling back to `Custom`.
+- **Find Frames: Inset (`crates/gui/src/state.rs`, `persist.rs`, `app.rs`):**
+  - Switched **Options ▸ Automatic ▸ Find Frames: Outset** (integer) to **Find Frames: Inset** (float `0.0–20.0 %`, 1 decimal place) for consistency with **Auto Fit inset**.
+- **macOS USB hardware fix [HW 2026-11-28] (`crates/scan-usb/src/lib.rs`):**
+  - On macOS, IOKit leaves vendor-specific USB scanners unconfigured (`configuration == 0`), causing `active_configuration()` to fail with `"device is not configured"`. `UsbTransport::open_locked` now explicitly selects the first USB configuration via `device.set_configuration(val)` when unconfigured. Verified on real Apple Silicon macOS hardware with a connected Epson scanner.
+
+## Previous milestone: code audit, Batches A–D (`25884ee`, `93be43c`, `899f141`, `332e072`, on `main` and `origin/main`)
 
 Bug fixes and tidying across the workspace. None of it touched `research/`; the commits
 have titles only. Reviewed afterwards: fmt, clippy (`-D warnings`) and all **283**
