@@ -108,6 +108,31 @@ ScannerCraft for Linux (Portable Native Build)
    ScannerCraft supports both Wayland and X11 and uses Vulkan via wgpu when
    available. If you hit a GPU driver issue, you can force OpenGL/EGL with:
      WGPU_BACKEND=gl ./ScannerCraft
+
+4. System packages:
+   The window, keyboard and GPU libraries below are loaded when ScannerCraft
+   starts, so "ldd ./ScannerCraft" does not list them. A missing one stops
+   the app at start-up with "Library ... could not be loaded". Most desktop
+   installs already have them; minimal installs and WSL often do not.
+
+   Debian / Ubuntu:
+     sudo apt install libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 \
+       libwayland-cursor0 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxcb1 \
+       libvulkan1 mesa-vulkan-drivers libegl1
+
+   Fedora:
+     sudo dnf install libxkbcommon libxkbcommon-x11 libwayland-client \
+       libwayland-cursor libX11 libX11-xcb libXcursor libXi libxcb \
+       vulkan-loader mesa-vulkan-drivers mesa-libEGL
+
+   X11 sessions need the X11 and libxkbcommon-x11 libraries; Wayland
+   sessions need the Wayland ones and libxkbcommon. Open and Save dialogs
+   use the desktop's file chooser portal (xdg-desktop-portal with a GTK or
+   KDE backend) and fall back to zenity when no portal is running.
+
+   WSL 2 (WSLg): starting with WAYLAND_DISPLAY= set to empty runs on X11,
+   which avoids a WSLg crash when the window is resized but needs
+   libxkbcommon-x11-0.
 EOF
 
 mkdir -p "$(dirname "$OUT_TARBALL")"

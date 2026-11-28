@@ -36,6 +36,12 @@ bash packaging/linux/package-tarball.sh target/release/ScannerCraft
 
 The script writes `target/linux/ScannerCraft-<version>-linux-<arch>.tar.gz` containing the binaries, `profiles.filmdb`, `decoders/`, `70-scannercraft-epson.rules`, `THIRD-PARTY-NOTICES.md`, and `README-Linux.txt`. Extract anywhere and run `./ScannerCraft`.
 
+The release workflow's `ldd` check covers only libraries linked into the binary. The window,
+keyboard and GPU libraries (`libxkbcommon`, `libxkbcommon-x11`, `libwayland-client`, the X11
+libraries, Vulkan, EGL) are loaded at start-up and are not checked; `README-Linux.txt`
+section 4 lists the packages. Found on 2026-11-28: WSL `Ubuntu` (26.04) lacked
+`libxkbcommon-x11-0`, so the app stopped at start-up when run on X11.
+
 ## Linux (Flatpak — distro-agnostic)
 
 ScannerCraft packages for Linux as a **Flatpak** (`io.github.confusionmatrix0.ScannerCraft`) on
