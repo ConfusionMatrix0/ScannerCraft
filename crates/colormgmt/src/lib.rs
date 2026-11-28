@@ -214,6 +214,12 @@ impl CmsSettings {
     /// Convert an RGB or grey 16-bit image (CMS spec §2.1: RGB16 → RGB16, grey16 → grey16).
     /// Identical input and output profiles give a copy.
     pub fn apply(&self, img: &Image16) -> Result<Image16, Error> {
+        if img.channels() != 3 && img.channels() != 1 {
+            return Err(Error::Transform(format!(
+                "unsupported channel count {} (expected 1 or 3)",
+                img.channels()
+            )));
+        }
         if self.input == self.output && self.proofing.is_none() {
             return Ok(img.clone());
         }
@@ -248,9 +254,23 @@ impl CmsSettings {
             let (dst, _) = out.data_mut().as_chunks_mut::<3>();
             t.transform_pixels(src, dst);
         } else {
-            let t: Transform<u16, u16> =
-                Transform::new_flags(&pin, fmt, &pout, fmt, intent(self.intent), self.flags())
-                    .map_err(terr)?;
+            let t: Transform<u16, u16> = match &self.proofing {
+                Some(p) => Transform::new_proofing(
+                    &pin,
+                    fmt,
+                    &pout,
+                    fmt,
+                    &p.open()?,
+                    intent(self.intent),
+                    Intent::RelativeColorimetric,
+                    self.flags(),
+                )
+                .map_err(terr)?,
+                None => {
+                    Transform::new_flags(&pin, fmt, &pout, fmt, intent(self.intent), self.flags())
+                        .map_err(terr)?
+                }
+            };
             t.transform_pixels(img.data(), out.data_mut());
         }
         Ok(out)

@@ -66,6 +66,9 @@ fn normalise(it: impl Iterator<Item = f64>) -> Vec<f32> {
 
 /// Separable convolution of a single-channel image, float32 accumulation, rounded half up.
 pub fn blur(src: &[u16], w: usize, h: usize, k: &[f32]) -> Vec<u16> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
     let r = (k.len() / 2) as isize;
     let clampx = |x: isize| x.clamp(0, w as isize - 1) as usize;
     let clampy = |y: isize| y.clamp(0, h as isize - 1) as usize;
@@ -96,6 +99,9 @@ pub fn blur(src: &[u16], w: usize, h: usize, k: &[f32]) -> Vec<u16> {
 /// Local minimum and maximum of a single-channel image over a square
 /// `(2R + 1) × (2R + 1)` window, computed rows first, then columns [V].
 pub fn min_max(src: &[u16], w: usize, h: usize, radius: u32) -> (Vec<u16>, Vec<u16>) {
+    if w == 0 || h == 0 {
+        return (Vec::new(), Vec::new());
+    }
     let r = radius as isize;
     let clampx = |x: isize| x.clamp(0, w as isize - 1) as usize;
     let clampy = |y: isize| y.clamp(0, h as isize - 1) as usize;

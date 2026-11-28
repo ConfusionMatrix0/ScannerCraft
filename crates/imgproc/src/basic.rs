@@ -149,6 +149,9 @@ fn box_blur3(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 }
 
 fn box_h(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
+    if w == 0 || h == 0 {
+        return;
+    }
     let n = (2 * r + 1) as f32;
     for y in 0..h {
         let row = &src[y * w..(y + 1) * w];
@@ -162,6 +165,9 @@ fn box_h(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
 }
 
 fn box_v(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
+    if w == 0 || h == 0 {
+        return;
+    }
     let n = (2 * r + 1) as f32;
     for x in 0..w {
         let at = |i: isize| src[i.clamp(0, h as isize - 1) as usize * w + x];

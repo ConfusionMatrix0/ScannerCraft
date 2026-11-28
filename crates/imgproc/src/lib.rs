@@ -107,8 +107,11 @@ pub fn narrow_trunc(v: u16) -> u8 {
 impl Image16 {
     /// Copy of the rectangle `x, y, w, h`, limited to the image.
     pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Image16 {
-        let x = x.min(self.width.saturating_sub(1));
-        let y = y.min(self.height.saturating_sub(1));
+        if self.width == 0 || self.height == 0 {
+            return self.clone();
+        }
+        let x = x.min(self.width - 1);
+        let y = y.min(self.height - 1);
         let w = w.clamp(1, self.width - x);
         let h = h.clamp(1, self.height - y);
         let ch = self.channels as usize;

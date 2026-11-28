@@ -424,6 +424,9 @@ pub fn find_frames(img: &Image16, o: &FindOptions) -> Vec<FoundFrame> {
 /// is judged on its own (step 3a), so a holder with negatives and slides side by side
 /// gets the right search per strip; `o.polarity` only breaks ties.
 pub fn find_frames_typed(img: &Image16, o: &FindOptions) -> Vec<(FoundFrame, Polarity)> {
+    if o.dpi == 0 || img.width() == 0 || img.height() == 0 {
+        return Vec::new();
+    }
     let work = Work::new(img, o.dpi);
     if work.w < 8 || work.h < 8 {
         return Vec::new();
@@ -943,9 +946,12 @@ impl Strip<'_> {
         type Best = (i32, Vec<(f32, f32)>, f32);
         let mut best: Option<Best> = None;
         for &l_mm in &lengths {
+            if !l_mm.is_finite() || l_mm <= 0.0 {
+                continue;
+            }
             let len = l_mm * mm;
             let tol = (GATE_TOLERANCE_MM * mm).max(GATE_TOLERANCE_REL * len);
-            if len >= n {
+            if len <= 0.0 || len >= n {
                 continue;
             }
             for &start in &runs {
@@ -1091,6 +1097,9 @@ fn along_reference(found: &[Rect], format_px: Option<f32>) -> Option<f32> {
 }
 
 fn across_reference(found: &[Rect], format_px: Option<f32>, tol: f32) -> Option<(f32, f32)> {
+    if found.is_empty() {
+        return None;
+    }
     let median = |mut v: Vec<f32>| {
         v.sort_by(f32::total_cmp);
         v[v.len() / 2]
@@ -1639,7 +1648,11 @@ pub fn outset(frames: &mut [FoundFrame], percent: f32, img_w: u32, img_h: u32) -
             let (a, b, c, e) = (x0 - d, y0 - d, x1 + d, y1 + d);
             a >= 0.0 && b >= 0.0 && c <= aw && e <= ah && c - a >= 1.0 && e - b >= 1.0
         };
-        let mut f = f64::from(percent) * 0.01;
+        let mut f = if percent.is_finite() {
+            f64::from(percent.clamp(-50.0, 50.0)) * 0.01
+        } else {
+            0.0
+        };
         let mut first = true;
         let chosen = if f > 0.0 {
             loop {
@@ -2542,5 +2555,26 @@ mod tests {
             assert!((det.offset_mm.1 - dy).abs() < 0.25, "{det:?}");
             assert_eq!(det.slots_mm.len(), kind.nominal_slots_mm().len());
         }
+    }
+
+    #[test]
+    fn empty_and_zero_dpi_inputs_do_not_panic_or_hang() {
+        let img = Image16::new(32, 32, 3);
+        let opts = FindOptions {
+            dpi: 0,
+            nominal_mm: Some(0.0),
+            across_mm: Some(24.0),
+            ..Default::default()
+        };
+        assert!(find_frames_typed(&img, &opts).is_empty());
+        assert!(across_reference(&[], Some(24.0), 0.05).is_none());
+        let mut fr = vec![FoundFrame {
+            x: 4,
+            y: 4,
+            w: 16,
+            h: 16,
+        }];
+        outset(&mut fr, f32::INFINITY, 32, 32);
+        assert_eq!(fr[0].w, 16);
     }
 }

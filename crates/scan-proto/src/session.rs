@@ -303,10 +303,18 @@ impl<T: Transport, D: Delay> Session<T, D> {
     where
         F: FnMut(u32, &[u8]) -> BlockFlow,
     {
+        // Sanity cap on a single scanner block (64 MiB; GT-X980 blocks are ≤ 16 MiB).
+        const MAX_BLOCK_BYTES: usize = 64 * 1024 * 1024;
         let mut buf = Vec::new();
         for index in 0..start.total_blocks() {
             let n = start.bytes_in_block(index) as usize;
-            buf.resize(n + 1, 0);
+            let Some(alloc) = n.checked_add(1).filter(|&a| a <= MAX_BLOCK_BYTES) else {
+                return Err(Error::Transport(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("scanner reported oversized block {index} ({n} bytes)"),
+                )));
+            };
+            buf.resize(alloc, 0);
             self.io.read_exact(&mut buf)?;
             let flag = buf[n];
             if flag != 0 {

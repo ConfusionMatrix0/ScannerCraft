@@ -212,7 +212,12 @@ fn weights(src: usize, dst: usize, k: Kernel) -> Vec<(usize, Vec<f32>)> {
 /// Resample to `w × h` (geometry spec §1.3): horizontal pass into float32, then vertical,
 /// rounded to nearest and clamped at the end. Same size → copy.
 pub fn scale(img: &Image16, w: u32, h: u32, k: Kernel) -> Image16 {
-    if (w, h) == (img.width(), img.height()) || w == 0 || h == 0 {
+    if (w, h) == (img.width(), img.height())
+        || w == 0
+        || h == 0
+        || img.width() == 0
+        || img.height() == 0
+    {
         return img.clone();
     }
     let (sw, sh) = (img.width() as usize, img.height() as usize);
@@ -344,13 +349,15 @@ impl Rotation {
     /// exact; others use the fine renderer with an output the same size as the input
     /// [I: geometry Q4]. Then the flips.
     pub fn apply(&self, img: &Image16) -> Image16 {
-        let mut a = f64::from(self.quarter_turns) * 90.0 + self.fine_degrees;
-        while a < 0.0 {
-            a += 360.0;
+        if img.width() == 0 || img.height() == 0 {
+            return img.clone();
         }
-        while a >= 360.0 {
-            a -= 360.0;
-        }
+        let raw_a = f64::from(self.quarter_turns) * 90.0 + self.fine_degrees;
+        let a = if raw_a.is_finite() {
+            raw_a.rem_euclid(360.0)
+        } else {
+            0.0
+        };
         let (mut fh, mut fv) = (self.flip_h, self.flip_v);
         let mut out = if a == 0.0 {
             img.clone()

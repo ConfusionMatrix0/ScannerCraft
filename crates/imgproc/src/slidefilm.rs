@@ -753,6 +753,11 @@ impl DyeLut {
         }
         let l = Arc::new(DyeLut::build(dyes, fwhm_nm));
         if let Ok(mut c) = cache.lock() {
+            // Bound global cache (~431 KB per 33³ LUT) so interactive curve/FWHM editing
+            // cannot grow memory without limit.
+            if c.len() >= 32 {
+                c.clear();
+            }
             c.insert(key, l.clone());
         }
         l

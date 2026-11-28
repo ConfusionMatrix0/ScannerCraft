@@ -117,7 +117,8 @@ impl StartReply {
     /// 19 200 bytes and a last block of 2 400 bytes, and delivered 28 + 1 blocks
     /// (540 000 bytes = 300 × 300 × 3 × 2).
     pub fn total_blocks(&self) -> u32 {
-        self.block_count + u32::from(self.last_block_bytes != 0)
+        self.block_count
+            .saturating_add(u32::from(self.last_block_bytes != 0))
     }
 
     /// Payload length of block `index` (0-based).

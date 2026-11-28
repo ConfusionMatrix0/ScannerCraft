@@ -92,11 +92,24 @@ impl InputDecoder for LinearDngDecoder {
     fn decode(&self, path: &Path, _opts: &DecodeOptions) -> Result<LoadedImage, Error> {
         let info = inspect_linear_dng(path)?
             .ok_or_else(|| Error::Unsupported("not an uncompressed 16-bit Linear DNG".into()))?;
-        let mut f = BufReader::with_capacity(1 << 20, File::open(path)?);
-        let px_count = info.width as usize * info.height as usize * info.channels as usize;
+        let file = File::open(path)?;
+        let file_len = file.metadata()?.len();
+        let mut f = BufReader::with_capacity(1 << 20, file);
+        let px_count = (info.width as usize)
+            .checked_mul(info.height as usize)
+            .and_then(|n| n.checked_mul(usize::from(info.channels)))
+            .ok_or_else(|| Error::Unsupported("Linear DNG dimensions overflow".into()))?;
         let mut data = Vec::with_capacity(px_count);
 
         for (&off, &cnt) in info.strip_offsets.iter().zip(info.strip_byte_counts.iter()) {
+            let end = u64::from(off)
+                .checked_add(u64::from(cnt))
+                .ok_or_else(|| Error::Unsupported("Linear DNG strip offset overflow".into()))?;
+            if end > file_len {
+                return Err(Error::Unsupported(
+                    "Linear DNG strip extends past end of file".into(),
+                ));
+            }
             f.seek(SeekFrom::Start(u64::from(off)))?;
             let mut raw = vec![0u8; cnt as usize];
             f.read_exact(&mut raw)?;
@@ -198,7 +211,13 @@ fn entry_u32s<R: Read + Seek>(r: &mut R, le: bool, e: IfdEntry) -> Result<Vec<u3
         4 | 13 => 4, // LONG or IFD
         _ => return Ok(Vec::new()),
     };
-    let total = elem_size * e.count as usize;
+    let total = elem_size
+        .checked_mul(e.count as usize)
+        .ok_or_else(|| Error::Unsupported("DNG tag size overflow".into()))?;
+    // Cap IFD array tags to 64 MiB to prevent OOM on corrupt/malformed files.
+    if total > 64 * 1024 * 1024 {
+        return Err(Error::Unsupported("DNG tag array exceeds 64 MiB".into()));
+    }
     let buf = if total <= 4 {
         e.val_bytes[..total].to_vec()
     } else {
@@ -229,6 +248,9 @@ fn entry_ascii<R: Read + Seek>(r: &mut R, le: bool, e: IfdEntry) -> Result<Optio
         return Ok(None);
     }
     let total = e.count as usize;
+    if total > 1024 * 1024 {
+        return Err(Error::Unsupported("DNG ASCII tag exceeds 1 MiB".into()));
+    }
     let buf = if total <= 4 {
         e.val_bytes[..total].to_vec()
     } else {

@@ -42,18 +42,18 @@ pub fn save_png(
     if let Some(profile) = icc {
         info.icc_profile = Some(std::borrow::Cow::Borrowed(profile));
     }
-    let enc = png::Encoder::with_info(w, info)
-        .map_err(|_| Error::Unsupported("failed to initialize PNG encoder"))?;
+    let enc =
+        png::Encoder::with_info(w, info).map_err(|e| Error::Encode(format!("PNG init: {e}")))?;
     let mut writer = enc
         .write_header()
-        .map_err(|_| Error::Unsupported("failed to write PNG header"))?;
+        .map_err(|e| Error::Encode(format!("PNG header: {e}")))?;
     match depth {
         OutputDepth::Bits8 => {
             // the 24-bit reduction, trunc(v·255/65535) (file output spec §1.1)
             let bytes: Vec<u8> = image.to_8bit();
             writer
                 .write_image_data(&bytes)
-                .map_err(|_| Error::Unsupported("failed to write PNG data"))?;
+                .map_err(|e| Error::Encode(format!("PNG data: {e}")))?;
         }
         OutputDepth::Bits16 => {
             // PNG 16-bit samples are big-endian.
@@ -63,9 +63,12 @@ pub fn save_png(
             }
             writer
                 .write_image_data(&bytes)
-                .map_err(|_| Error::Unsupported("failed to write PNG data"))?;
+                .map_err(|e| Error::Encode(format!("PNG data: {e}")))?;
         }
     }
+    writer
+        .finish()
+        .map_err(|e| Error::Encode(format!("PNG finish: {e}")))?;
     Ok(())
 }
 

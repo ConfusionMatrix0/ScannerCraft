@@ -9,7 +9,7 @@
 //! 2. `rawler` (LGPL-2.1) is not statically linked into `ScannerCraft`.
 
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -132,5 +132,7 @@ fn main() -> Result<()> {
         _ => unreachable!(),
     }
 
+    out.flush()
+        .with_context(|| format!("flushing {}", cli.output.display()))?;
     Ok(())
 }

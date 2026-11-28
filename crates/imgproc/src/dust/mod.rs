@@ -95,6 +95,14 @@ pub fn remove_with_scan(
         return Err(Error::Shape);
     }
     let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+    if w == 0 || h == 0 {
+        return Ok(Cleaned {
+            image: rgb.clone(),
+            labels: Vec::new(),
+            offset: set.offset.unwrap_or((0, 0)),
+            defects: 0,
+        });
+    }
     if let Some(r) = &region
         && r.inside.len() != w * h
     {

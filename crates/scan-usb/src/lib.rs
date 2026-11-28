@@ -198,6 +198,7 @@ enum Inner {
     Nusb {
         writer: EndpointWrite<Bulk>,
         reader: EndpointRead<Bulk>,
+        read_timeout: Duration,
     },
     /// Windows still-image driver.
     #[cfg(windows)]
@@ -279,7 +280,11 @@ impl UsbTransport {
             .reader(TRANSFER_SIZE)
             .with_read_timeout(IO_TIMEOUT);
         Ok(Self {
-            inner: Inner::Nusb { writer, reader },
+            inner: Inner::Nusb {
+                writer,
+                reader,
+                read_timeout: IO_TIMEOUT,
+            },
             _lock: lock,
         })
     }
@@ -288,7 +293,14 @@ impl UsbTransport {
     /// still-image driver).
     pub fn set_read_timeout(&mut self, timeout: Duration) {
         match &mut self.inner {
-            Inner::Nusb { reader, .. } => reader.set_read_timeout(timeout),
+            Inner::Nusb {
+                reader,
+                read_timeout,
+                ..
+            } => {
+                *read_timeout = timeout;
+                reader.set_read_timeout(timeout);
+            }
             #[cfg(windows)]
             Inner::StillImage(t) => t.set_read_timeout(timeout),
         }
@@ -309,17 +321,23 @@ impl UsbTransport {
     /// transfer (protocol spec Q6).
     pub fn drain(&mut self, quiet: Duration) -> usize {
         match &mut self.inner {
-            Inner::Nusb { reader, .. } => {
+            Inner::Nusb {
+                reader,
+                read_timeout,
+                ..
+            } => {
+                let prev = *read_timeout;
                 reader.set_read_timeout(quiet);
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
                 let mut buf = vec![0u8; TRANSFER_SIZE];
                 let mut total = 0;
-                while let Ok(n) = reader.read(&mut buf) {
-                    if n == 0 {
-                        break;
+                while std::time::Instant::now() < deadline {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => total += n,
                     }
-                    total += n;
                 }
-                reader.set_read_timeout(IO_TIMEOUT);
+                reader.set_read_timeout(prev);
                 total
             }
             #[cfg(windows)]

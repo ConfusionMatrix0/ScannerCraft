@@ -417,6 +417,9 @@ pub fn pick_area(
     open: [f64; 3],
     clear_end: Option<[f64; 3]>,
 ) -> Option<PickArea> {
+    if !px_per_mm.is_finite() || px_per_mm <= 0.0 || !x.is_finite() || !y.is_finite() {
+        return None;
+    }
     let size = px(PICK_MM, px_per_mm);
     let sq = sample(img, x, y, size)?;
     let square = classify(&sq, open, clear_end);

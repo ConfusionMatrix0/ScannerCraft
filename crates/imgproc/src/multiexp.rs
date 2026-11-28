@@ -82,10 +82,11 @@ impl MultiExposure {
         out.data_mut().par_chunks_mut(ch).for_each(|px| {
             for (c, v) in px.iter_mut().enumerate() {
                 let f = factors[c.min(2)];
+                let f = if f.is_finite() && f > 0.0 { f } else { 1.0 };
                 *v = if *v >= t {
                     SATURATED
                 } else {
-                    (f64::from(*v) / f) as u16
+                    (f64::from(*v) / f).clamp(0.0, 65535.0) as u16
                 };
             }
         });
@@ -95,8 +96,10 @@ impl MultiExposure {
     /// Merge (ME spec §3–§4). `normal` and `long` are raw scans of the same size and
     /// channel count.
     pub fn merge(&self, normal: &Image16, long: &Image16) -> Option<Merged> {
-        if (normal.width(), normal.height(), normal.channels())
-            != (long.width(), long.height(), long.channels())
+        if normal.width() == 0
+            || normal.height() == 0
+            || (normal.width(), normal.height(), normal.channels())
+                != (long.width(), long.height(), long.channels())
         {
             return None;
         }
@@ -185,6 +188,13 @@ pub fn channel_factors(
     offset: (i32, i32),
     t_sat: u16,
 ) -> Option<[f64; 3]> {
+    if normal.width() == 0
+        || normal.height() == 0
+        || (normal.width(), normal.height(), normal.channels())
+            != (long.width(), long.height(), long.channels())
+    {
+        return None;
+    }
     let (w, h) = (i64::from(normal.width()), i64::from(normal.height()));
     let ch = usize::from(normal.channels());
     let (dx, dy) = (i64::from(offset.0), i64::from(offset.1));
@@ -206,7 +216,7 @@ pub fn channel_factors(
             for (c, rc) in r.iter_mut().enumerate() {
                 let n = nrow[x as usize * ch + c];
                 let l = lrow[sx as usize * ch + c];
-                if n >= 1024 && l < t_sat {
+                if n >= 1024 && l > 0 && l < t_sat {
                     rc.push(f32::from(l) / f32::from(n));
                 }
             }

@@ -402,6 +402,9 @@ pub fn save_linear_dng(path: &Path, image: &Image16, o: &DngOptions<'_>) -> Resu
         ));
     }
     let (w, h) = (image.width(), image.height());
+    if w == 0 || h == 0 {
+        return Err(Error::Unsupported("empty image"));
+    }
 
     // Linearise sRGB-encoded processed images into linear light for Photometric 34892.
     let linear_buf: Vec<u16>;

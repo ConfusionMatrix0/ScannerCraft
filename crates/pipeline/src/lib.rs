@@ -205,6 +205,9 @@ fn check_infrared(stream: &[u16], width: usize) -> Result<(), Error> {
 
 /// Average the three lines of each row into one line, rounding to nearest.
 fn mean_of_lines(stream: &[u16], width: usize) -> Vec<u16> {
+    if width == 0 {
+        return Vec::new();
+    }
     let mut out = Vec::with_capacity(stream.len() / 3);
     for row in stream.chunks_exact(3 * width) {
         let (a, rest) = row.split_at(width);
@@ -220,6 +223,9 @@ fn mean_of_lines(stream: &[u16], width: usize) -> Vec<u16> {
 
 /// Reorder rows of `[R line][G line][B line]` into `R G B` per pixel.
 fn line_to_pixel(stream: &[u16], width: usize) -> Vec<u16> {
+    if width == 0 {
+        return Vec::new();
+    }
     let mut out = vec![0u16; stream.len()];
     for (src, dst) in stream
         .chunks_exact(3 * width)

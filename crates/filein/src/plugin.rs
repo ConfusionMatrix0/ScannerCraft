@@ -189,8 +189,9 @@ impl InputDecoder for ExternalDecoder {
 
     fn probe(&self, path: &Path, header: &[u8]) -> ProbeConfidence {
         let magic_ok = self.magic.iter().any(|m| {
-            header
-                .get(m.offset..m.offset + m.bytes.len())
+            m.offset
+                .checked_add(m.bytes.len())
+                .and_then(|end| header.get(m.offset..end))
                 .is_some_and(|slice| slice == m.bytes.as_slice())
         });
         if magic_ok {
@@ -433,7 +434,7 @@ fn existing_exe(candidate: &Path) -> Option<PathBuf> {
 
 fn decode_hex(s: &str) -> Option<Vec<u8>> {
     let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-    if !clean.len().is_multiple_of(2) || clean.is_empty() {
+    if !clean.is_ascii() || !clean.len().is_multiple_of(2) || clean.is_empty() {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 2);
@@ -496,9 +497,18 @@ pub fn parse_ppm16(bytes: &[u8]) -> Result<Image16, Error> {
         pos += 1;
     }
 
-    let sample_count = w as usize * h as usize * channels as usize;
+    let sample_count = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(usize::from(channels)))
+        .ok_or_else(|| Error::Unsupported("PPM dimensions overflow".into()))?;
+    let byte_len = sample_count
+        .checked_mul(2)
+        .ok_or_else(|| Error::Unsupported("PPM payload size overflow".into()))?;
+    let end = pos
+        .checked_add(byte_len)
+        .ok_or_else(|| Error::Unsupported("PPM payload offset overflow".into()))?;
     let payload = bytes
-        .get(pos..pos + sample_count * 2)
+        .get(pos..end)
         .ok_or_else(|| Error::Unsupported("truncated 16-bit PPM payload".into()))?;
     let data: Vec<u16> = payload
         .as_chunks::<2>()
@@ -581,5 +591,15 @@ mod tests {
         assert_eq!(loaded.info.decoder_id, "test-custom-raw");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_hex_rejects_non_ascii_and_ppm_rejects_overflow() {
+        assert!(decode_hex("€a").is_none());
+        assert_eq!(
+            decode_hex("49 49 2a 00"),
+            Some(vec![0x49, 0x49, 0x2a, 0x00])
+        );
+        assert!(parse_ppm16(b"P6\n4294967295 4294967295\n65535\n").is_err());
     }
 }

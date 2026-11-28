@@ -247,14 +247,25 @@ impl StiTransport {
 
     fn ioctl(&self, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<u32> {
         let mut returned = 0u32;
-        // SAFETY: buffers are valid for their lengths; synchronous call (no OVERLAPPED).
+        let in_ptr = if input.is_empty() {
+            std::ptr::null()
+        } else {
+            input.as_ptr().cast::<c_void>()
+        };
+        let out_ptr = if output.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            output.as_mut_ptr().cast::<c_void>()
+        };
+        // SAFETY: non-empty buffers are valid for their lengths; empty slices pass null;
+        // synchronous call (no OVERLAPPED).
         let ok = unsafe {
             DeviceIoControl(
                 self.handle,
                 code,
-                input.as_ptr().cast::<c_void>(),
+                in_ptr,
                 input.len() as u32,
-                output.as_mut_ptr().cast::<c_void>(),
+                out_ptr,
                 output.len() as u32,
                 &mut returned,
                 std::ptr::null_mut(),
@@ -268,7 +279,13 @@ impl StiTransport {
 
     fn device_descriptor(&self) -> io::Result<DeviceDescriptor> {
         let mut out = [0u8; 8];
-        self.ioctl(IOCTL_GET_DEVICE_DESCRIPTOR, &[], &mut out)?;
+        let returned = self.ioctl(IOCTL_GET_DEVICE_DESCRIPTOR, &[], &mut out)?;
+        if returned < 8 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("short USB device descriptor ({returned} < 8 bytes)"),
+            ));
+        }
         Ok(DeviceDescriptor {
             vendor_id: u16::from_le_bytes([out[0], out[1]]),
             product_id: u16::from_le_bytes([out[2], out[3]]),
