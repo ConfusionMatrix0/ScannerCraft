@@ -74,7 +74,7 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   sample rule in `research/multi-exposure.md` §4b (marked [I], not re-measured on hardware).
 - ~~Loupe Radius mismatch~~ **Done (2026-11-28):** Radius counts "after" pixels, and the
   "before" window (on `ui_proxy`) covers the same picture area (`canvas.rs`
-  `mean_in_box`, ui spec §4.2b "Radius window"). Not yet checked by hand in the app.
+  `mean_in_box`, ui spec §4.2b "Radius window"). User-checked in the app 2026-11-28.
 
 ## Earlier milestones (2026-11-27 – 2026-11-28)
 
