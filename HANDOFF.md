@@ -55,9 +55,16 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
     buffers pass; lamp not busy, both TPUs, 16-bit), and `scan --infrared` (film area 1,
     300 ppi, 1 inch) received both 540 000-byte passes in 23 s, the infrared pass passing
     the three-line check.
-  - **Still open:** the same through `nusb` on Linux or macOS (drain limit and restored
-    read timeout). A prescan from the desktop app through `usbscan` worked (user-checked
-    2026-11-28).
+  - A prescan from the desktop app through `usbscan` worked (user-checked 2026-11-28).
+  - `nusb`: prescan and scan already worked on WSL2 Ubuntu over `usbipd` on 2026-11-27
+    (see "Linux native x86_64 build" below), but that predates Batch B (`93be43c`), which
+    changed only `UsbTransport::drain` (60 s limit, restores the previous read timeout).
+    `drain` runs only in the recovery inside `scan_usb::open_scanner`, when the first
+    status query fails because the scanner is still mid-transfer; a clean in-app cancel
+    does not reach it. **Still open:** under WSL with current `main`, start a prescan,
+    close the app (or kill the process) mid-transfer, start it again and prescan to
+    completion; the log should show "scanner busy with an old transfer; recovering" and
+    "scanner recovered after …".
 - ~~Re-check GPU IR Dust in the app~~ **Done (2026-11-28, user-checked):** on a frame with a non-zero offset (E100 2400 ppi
   `testdata/hw-2026-11-27/e100_frame4_2400.tif`): marks should now sit on the specks.
   - First try (2026-11-28) showed an almost solid red mask. Cause: the app took
