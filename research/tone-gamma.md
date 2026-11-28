@@ -418,8 +418,20 @@ side-by-side comparison with the reference software on the same E100 frame has n
 - **Q7.** The application's default gamma preference (1.8 or 2.2?) and the 11-character key
   name.
 - **Q8.** Mostly answered: the §2.8a values apply to slides as well (saved frames, §2.8a).
-  Still open: whether they are the reference software's factory defaults for this scanner, and how our
-  E100 output compares with the reference software's on the same frame.
+  **Compared [2026-11-28]:** our chain (Positive, Auto, no detail tools) on the reference software's
+  own raw of the E100 frame (`Desktop\Slide Test\Archive\E100_Test_1_RAW_SF.tif`,
+  3363 × 2211), measured against its processed output (`E100_Test_1_SF.tif`, same pixels):
+  - Ours keeps deep blacks: luminance at the 1st / 50th / 99th percentile is 21 / 50 / 229
+    (8-bit), against the reference software's 51 / 77 / 236. Its shadows and mid-tones are lifted
+    (its darkest 1 % sits at 20 % grey).
+  - Per fifth of the reference software's tonal range, ours is 12.6–15.2 L* darker and 6–11 a* less
+    red (CIELab, sRGB D65). b* is within 1 in the upper two fifths and up to 6.4 lower in
+    the shadows.
+  - Neither clips (0 %). Our auto white levels were about 0.49 / 0.45 / 0.46, black about 0.
+  - The user had already judged our slide automatics better than the reference software's
+    (2026-11-22), so this records the difference and changes nothing.
+  - Still open: whether the §2.8a values are the reference software's factory defaults for this
+    scanner.
 - **Q9.** *Closed as a non-goal (2026-11-28):* in three of the user's four Auto slide frames,
   the reference software's saved session had red targets at `0 / 1` while green and blue took
   `0.02 / 0.98` (§2.8a). Applying asymmetric per-channel output targets introduces a red cast

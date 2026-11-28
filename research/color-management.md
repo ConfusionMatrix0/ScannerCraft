@@ -214,8 +214,10 @@ raw/HDR scan modes.
 **Output profile:** `Internal RGB` (for RGB/RGBA) or `Internal Gray` (for Gray).
 
 **Ours (2026-11-28):** rule 1 (the bitmap's embedded profile) is followed for opened files,
-for Positive frames only, at the film color stage, converting to linear sRGB before the
-positive gamma (file input spec §5a). Rules 2–4 are as before.
+for Positive frames only, at the film color stage, converting to linear sRGB (file input
+spec §5a). A scanner-class (`scnr`) profile is applied after the positive gamma, where the
+original applies its scanner profile; display and color-space profiles replace the gamma's
+role. Rules 2–4 are as before.
 
 ### 4.2 Stage 2: `Internal -> Monitor` (preview only) [V]
 

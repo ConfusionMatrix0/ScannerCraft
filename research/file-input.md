@@ -226,6 +226,18 @@ default.
   - The profile thus does the work the gamma alone did before: a linear RAW file and a
     gamma-encoded file both come out right. An sRGB file at mid-grey (0.5) stays at
     0.4964 instead of being lifted to 0.73.
+- **Scanner-class profiles (ICC device class `scnr`, user decision 2026-11-28)** go *after*
+  the positive gamma instead, because that is where the original applies its scanner input
+  profile (CMS spec §4.1). The film color stage first applies the same gamma table
+  (1.0 → 2.2, tone spec §1.2), then converts through the profile to linear sRGB; the tone
+  input gamma then encodes as usual. The result equals gamma → profile → working space.
+  - Display (`mntr`) and color-space (`spac`) profiles, such as sRGB, Adobe RGB and ours,
+    keep the rule above: they describe the file's own encoding.
+  - Why [HW, 2026-11-28]: the reference software's RAW files carry its scanner profile ("EPSON
+    GT-X980 - reflective", class `scnr`, even on film scans). Applied to the linear data,
+    it turned the E100 test frame's red façade orange-brown, cream yellow and the sky cyan.
+    After the gamma, the colors match the reference software's own output, apart from our deeper
+    blacks (tone spec Q8). The deep shadows lean slightly blue with that profile.
 - **When it is used:**
   - only for **Positive** frames;
   - not when a **Slide Film** profile is chosen, because the dye model converts scanner

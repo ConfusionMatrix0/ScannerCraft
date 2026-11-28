@@ -133,6 +133,9 @@ pub struct FilmColor {
     /// An embedded input profile used instead of the dye model: the file's RGB is converted
     /// exactly to linear sRGB at this stage (file input spec §5a).
     pub input_profile: Option<EmbeddedProfile>,
+    /// For a scanner-class input profile: the positive gamma `(in, out)` applied before the
+    /// conversion, because such profiles describe the scan after the gamma (§5a).
+    pub pre_gamma: Option<(f64, f64)>,
 }
 
 /// The ICC profile embedded in an opened file, with a content hash for cache keys (its
@@ -141,6 +144,8 @@ pub struct FilmColor {
 pub struct EmbeddedProfile {
     pub key: u64,
     pub icc: std::sync::Arc<Vec<u8>>,
+    /// ICC device class `scnr` (an input-device profile, such as a scanner's).
+    pub scanner_class: bool,
 }
 
 impl EmbeddedProfile {
@@ -148,9 +153,11 @@ impl EmbeddedProfile {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         icc.hash(&mut h);
+        let scanner_class = icc.get(12..16) == Some(b"scnr".as_slice());
         Self {
             key: h.finish(),
             icc: std::sync::Arc::new(icc),
+            scanner_class,
         }
     }
 }
@@ -174,16 +181,19 @@ impl FilmColor {
             strength,
             channel_fwhm_nm: profile.channel_fwhm_nm,
             input_profile: None,
+            pre_gamma: None,
         }
     }
 
     /// The film color stage converting through an embedded input profile instead.
-    pub fn from_embedded(p: EmbeddedProfile) -> Self {
+    /// `pre_gamma`: the positive gamma to apply first, for a scanner-class profile.
+    pub fn from_embedded(p: EmbeddedProfile, pre_gamma: Option<(f64, f64)>) -> Self {
         Self {
             dyes: [[0.0; imgproc::slidefilm::N]; 3],
             strength: 1.0,
             channel_fwhm_nm: 0.0,
             input_profile: Some(p),
+            pre_gamma,
         }
     }
 
@@ -352,11 +362,21 @@ impl Chain {
                 film_colored = timed(&mut rep, "film color", || {
                     match &fc.input_profile {
                         // file input spec §5a: exact conversion to linear sRGB
-                        Some(p) => colormgmt::ProfileSource::to_linear_srgb(&p.icc, raw)
+                        Some(p) => {
+                            // a scanner-class profile describes the scan after the gamma
+                            let encoded = fc
+                                .pre_gamma
+                                .and_then(|(gi, go)| tone::gamma_table(gi, go))
+                                .map(|t| tone::apply_table(raw, &t));
+                            colormgmt::ProfileSource::to_linear_srgb(
+                                &p.icc,
+                                encoded.as_ref().unwrap_or(raw),
+                            )
                             .unwrap_or_else(|e| {
                                 log::warn!("embedded input profile not applied: {e}");
                                 raw.clone()
-                            }),
+                            })
+                        }
                         None => fc.lut().apply(raw, fc.strength),
                     }
                 });

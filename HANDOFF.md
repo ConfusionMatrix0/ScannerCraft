@@ -135,7 +135,17 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
       RGB.
     - User-checked in the app (2026-11-28), together with Q1 and Q2: all three work as
       described.
-- **Next:** the remaining A/C/D questions spec by spec.
+- **Tone Q8 compared (2026-11-28):** on the reference software's own E100 raw, our chain keeps deep
+  blacks (luminance p1/p50/p99 21/50/229 against its 51/77/236) and is 13–15 L* darker,
+  6–11 a* less red. The user already preferred ours, so nothing changes (tone spec Q8).
+- **Embedded profile fix from that test:** the reference software's RAW files carry its scanner
+  profile (class `scnr`, "EPSON GT-X980 - reflective"). Applied before the gamma, it ruined
+  colors (red façade orange-brown). On the user's decision, scanner-class profiles now go
+  after the positive gamma, as the reference software applies them; display and color-space profiles
+  keep the before-gamma rule (file input spec §5a). Checked on the E100 raw: colors match
+  the reference software's output again. **Not yet checked by hand in the app.**
+- **Next:** negative Q9 (the reference software's more saturated blues), then the remaining A/C/D
+  questions spec by spec.
 
 ## Earlier milestones (2026-11-27 – 2026-11-28)
 

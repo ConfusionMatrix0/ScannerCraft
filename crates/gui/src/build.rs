@@ -341,11 +341,14 @@ pub fn tone_input(s: &FrameSettings, db: &FilmProfileDb) -> ToneInput {
             }
         }
         ImageType::Positive => ToneInput::Gamma {
-            gamma_in: 1.0,
-            gamma_out: 2.2,
+            gamma_in: POSITIVE_GAMMA.0,
+            gamma_out: POSITIVE_GAMMA.1,
         },
     }
 }
+
+/// The positive tone input's gamma `(in, out)` (tone spec §1).
+pub const POSITIVE_GAMMA: (f64, f64) = (1.0, 2.2);
 
 /// True for a B&W negative: negative mode with a monochrome film profile.
 fn is_bw_negative(s: &FrameSettings, db: &FilmProfileDb) -> bool {
@@ -384,9 +387,13 @@ pub fn film_color(
     }
     // file input spec §5a: an embedded input profile takes this stage when no Slide Film
     // is chosen (the dye model converts scanner RGB itself)
-    s.input_profile
-        .clone()
-        .map(pipeline::chain::FilmColor::from_embedded)
+    // a scanner-class profile (ICC class `scnr`) describes the scan after the gamma;
+    // display and color-space profiles describe the
+    // file's own encoding
+    s.input_profile.clone().map(|p| {
+        let pre = p.scanner_class.then_some(POSITIVE_GAMMA);
+        pipeline::chain::FilmColor::from_embedded(p, pre)
+    })
 }
 
 pub fn chain(
@@ -783,13 +790,35 @@ mod tests {
             .0
             .data()[1]
         };
-        let with = run(Some(pipeline::chain::FilmColor::from_embedded(ep)));
+        let with = run(Some(pipeline::chain::FilmColor::from_embedded(
+            ep.clone(),
+            None,
+        )));
         assert!(
             (f64::from(with) / 32768.0 - 1.0).abs() < 0.01,
             "with profile: {with}"
         );
         let without = run(None);
         assert!(without > 46000, "plain gamma: {without}");
+
+        // A scanner-class profile (ICC class `scnr`) goes after the gamma: the same sRGB curve marked as a scanner profile
+        // leaves the plain gamma result nearly as it is.
+        assert!(!ep.scanner_class);
+        let mut scnr = srgb.clone();
+        scnr[12..16].copy_from_slice(b"scnr");
+        let sp = pipeline::chain::EmbeddedProfile::new(scnr);
+        assert!(sp.scanner_class);
+        let pos_scnr = FrameSettings {
+            input_profile: Some(sp),
+            ..pos.clone()
+        };
+        let fc = film_color(&pos_scnr, &sdb).unwrap();
+        assert_eq!(fc.pre_gamma, Some(POSITIVE_GAMMA));
+        let after = run(Some(fc));
+        assert!(
+            (i32::from(after) - i32::from(without)).abs() < 700,
+            "scanner profile after gamma: {after}, plain gamma: {without}"
+        );
     }
 
     #[test]

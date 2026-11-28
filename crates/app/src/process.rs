@@ -371,6 +371,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
                 .unwrap_or(profile.channel_fwhm_nm)
                 .clamp(10.0, 200.0),
             input_profile: None,
+            pre_gamma: None,
         });
     let chain = Chain {
         film_color,
