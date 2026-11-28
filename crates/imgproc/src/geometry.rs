@@ -353,8 +353,11 @@ impl Rotation {
             return img.clone();
         }
         let raw_a = f64::from(self.quarter_turns) * 90.0 + self.fine_degrees;
+        // `rem_euclid` can round a tiny negative angle (|a| < ~3e-14) up to exactly 360.0;
+        // that is a whole turn, so it maps to 0 and takes the exact copy path.
         let a = if raw_a.is_finite() {
-            raw_a.rem_euclid(360.0)
+            let w = raw_a.rem_euclid(360.0);
+            if w >= 360.0 { 0.0 } else { w }
         } else {
             0.0
         };
@@ -500,6 +503,25 @@ mod tests {
     fn numbered(w: u32, h: u32, ch: u8) -> Image16 {
         let n = (w * h * u32::from(ch)) as u16;
         Image16::from_vec(w, h, ch, (0..n).collect()).unwrap()
+    }
+
+    #[test]
+    fn tiny_negative_angle_wraps_to_zero_not_360() {
+        // geometry spec §2.2: the total angle is wrapped into [0, 360)
+        assert_eq!((-1e-15f64).rem_euclid(360.0), 360.0);
+        let img = numbered(7, 5, 3);
+        for (quarter_turns, fine_degrees) in [(0, -1e-15), (4, -1e-15), (-4, -1e-15)] {
+            let r = Rotation {
+                quarter_turns,
+                fine_degrees,
+                ..Default::default()
+            };
+            assert_eq!(
+                r.apply(&img),
+                img,
+                "{quarter_turns} turns + {fine_degrees}°"
+            );
+        }
     }
 
     #[test]

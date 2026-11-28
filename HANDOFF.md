@@ -60,9 +60,9 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   `ProfileSource::working(grey)` (`colormgmt`), used by the CLI and `build::output_profile`.
   Rule in `research/file-output.md` §5e; test
   `processed_grey_embeds_the_same_grey_profile_as_the_cli`.
-- `geometry::Rotation::apply` uses `rem_euclid(360.0)`, which returns `360.0` for a
-  negative angle within ~3e-14 of zero; that angle then takes the fine-rotation path
-  instead of the copy. Map `360.0` to `0.0`.
+- ~~`geometry::Rotation::apply` 360° wrap~~ **Done (2026-11-28):** a wrapped angle of
+  exactly `360.0` (from `rem_euclid` on a negative angle within ~3e-14 of zero) now maps
+  to `0.0` and takes the exact copy path; test `tiny_negative_angle_wraps_to_zero_not_360`.
 - `multiexp::channel_factors` now skips pixels whose long-pass value is 0; record it in
   `research/multi-exposure.md` or revert.
 - With the Loupe "before" swatch on `ui_proxy`, Radius counts proxy pixels for "before"
@@ -164,7 +164,7 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **284** workspace tests pass (7 ignored
+- Format, clippy (0 warnings) and all **285** workspace tests pass (7 ignored
   diagnostics/benchmarks), checked 2026-11-28 after the audit.
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),
