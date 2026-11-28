@@ -22,6 +22,11 @@ struct RingLogger {
 
 impl log::Log for RingLogger {
     fn enabled(&self, meta: &log::Metadata<'_>) -> bool {
+        if meta.target() == "winit::platform_impl::linux::wayland::window::state"
+            && meta.level() > log::Level::Error
+        {
+            return false;
+        }
         meta.level() <= log::Level::Debug
     }
     fn log(&self, record: &log::Record<'_>) {
@@ -45,17 +50,21 @@ impl log::Log for RingLogger {
 
 fn main() -> eframe::Result {
     let debug_mode = std::env::args().any(|a| a == "--debug" || a == "-d");
-    let debug_log = if debug_mode {
-        let lines = Arc::new(Mutex::new(vec!["ScannerCraft debug log started.".into()]));
-        let _ = log::set_boxed_logger(Box::new(RingLogger {
-            lines: lines.clone(),
-        }));
-        log::set_max_level(log::LevelFilter::Debug);
-        Some(lines)
-    } else {
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-        None
-    };
+    let debug_log =
+        if debug_mode {
+            let lines = Arc::new(Mutex::new(vec!["ScannerCraft debug log started.".into()]));
+            let _ = log::set_boxed_logger(Box::new(RingLogger {
+                lines: lines.clone(),
+            }));
+            log::set_max_level(log::LevelFilter::Debug);
+            Some(lines)
+        } else {
+            env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+                "info,winit::platform_impl::linux::wayland::window::state=error",
+            ))
+            .init();
+            None
+        };
 
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(mut setup) = wgpu_options.wgpu_setup {

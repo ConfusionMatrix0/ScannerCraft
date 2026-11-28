@@ -26,6 +26,7 @@ build-options:
   env:
     CARGO_HOME: /run/build/ScannerCraft/cargo
     CARGO_PROFILE_RELEASE_DEBUG: '0'
+    LCMS2_STATIC: '1'
 
 modules:
   - name: ScannerCraft
@@ -47,3 +48,4 @@ modules:
         skip:
           - .git
           - target
+          - testdata

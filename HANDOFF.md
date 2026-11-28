@@ -1,10 +1,22 @@
-# Session handoff (2026-11-27, after half-frame support, Find Frames & GPU fixes, and Frame Naming)
+# Session handoff (2026-11-27, after Linux native build & `nusb` hardware test)
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest milestone: 35 mm half-frame support, Find Frames & zoom/aspect fixes, and Frame Naming (`half-frame-format`, fast-forwarded to `main`)
+## Latest milestone: Linux native x86_64 build, GPU storage-format fix, and first `nusb` hardware test
+
+- **Done (user-tested on WSL2 Ubuntu with a live GT-X980 over `usbipd` + `nusb`):**
+  - Added portable native Linux packaging (`packaging/linux/package-tarball.sh`) and manual GitHub Actions workflow `.github/workflows/linux-release.yml` (`ubuntu-22.04` / glibc 2.35 for broad distro compatibility, `LCMS2_STATIC=1`, `ldd` check, bundles `ScannerCraft`, `scannercraft-cli`, `scannercraft-raw-decoder`, `profiles.filmdb`, `decoders/`, `70-scannercraft-epson.rules`, `THIRD-PARTY-NOTICES.md`, `README-Linux.txt`) and updated `packaging/README.md`.
+  - Fixed non-portable `wgpu` storage texture formats caught on first Linux launch: changed `detail_mm` (`crates/gpu/src/lib.rs`, `shaders/detail_filters.wgsl`) from `Rg32Float` → `Rgba32Float` and `ir_box2` (`crates/gpu/src/irdust.rs`, `shaders/irdust.wgsl`) from `Rg32Uint` → `Rgba32Uint` so all storage textures use formats universally supported across Vulkan, OpenGL/EGL, DX12, and Metal.
+  - Verified end-to-end on Linux with a real GT-X980 over `nusb` (first hardware test of the `nusb` transport): prescan/scan, GPU shaders (USM, IR/Software Dust), `rawler` camera RAW plugin discovery, `profiles.filmdb`, and file dialogs all worked cleanly.
+  - Silenced harmless `winit::platform_impl::linux::wayland::window::state` cursor-theme `WARN` spam in `crates/gui/src/main.rs` (default `env_logger` filter + `--debug` `RingLogger`).
+  - Audited and updated Flatpak packaging (`packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.yml` now sets `LCMS2_STATIC=1` and skips `testdata`; cleaned up `.desktop` keywords/MIME types).
+- **Still open for Linux:**
+  - Trigger manual **Actions ▸ Flatpak ▸ Run workflow** to verify the `.flatpak` bundle builds and runs cleanly after `openjp2`, `wgpu`, and `raw-decoder` additions.
+  - Test on a real Linux desktop (Wayland & X11 outside WSLg — WSLg's Weston compositor crashes on Wayland window resize, avoided in WSL2 with `WAYLAND_DISPLAY= ./ScannerCraft`; also keep an eye on small Loupe pixel offset right after X11 resize, which happened once in WSLg and did not reproduce).
+
+## Previous milestone: 35 mm half-frame support, Find Frames & zoom/aspect fixes, and Frame Naming (`half-frame-format`, fast-forwarded to `main`)
 
 - **Done (user-tested on a live GT-X980 35 mm half-frame holder with 31 frames):**
   - Removed obsolete merged worktrees (`.claude/worktrees/*`) and eight merged local branches.
