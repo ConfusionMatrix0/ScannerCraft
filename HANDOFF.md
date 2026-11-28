@@ -53,7 +53,7 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   Windows, one through `nusb`): the short-descriptor check fails the connection outright
   if the driver ever returns fewer than 8 bytes; the drain limit and null IOCTL buffers
   are also untested on hardware.
-- **Re-check GPU IR Dust in the app** on a frame with a non-zero offset (E100 2400 ppi
+- ~~Re-check GPU IR Dust in the app~~ **Done (2026-11-28, user-checked):** on a frame with a non-zero offset (E100 2400 ppi
   `testdata/hw-2026-11-27/e100_frame4_2400.tif`): marks should now sit on the specks.
   - First try (2026-11-28) showed an almost solid red mask. Cause: the app took
     `e100_frame4_2400_ir.tif` (an RGB processed output) as the infrared plane instead of
@@ -61,7 +61,7 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
     regression. **Fixed:** sibling lookup now takes only a single-channel file
     (`worker::sibling_ir`, file input spec §1), and the GPU preview skips IR Dust when the
     infrared is not one channel of the image's size. Headless, the GPU and CPU then mark
-    about the same pixels (157 k vs 163 k of 7.8 M, offset (3, 1)). Retest in the app.
+    about the same pixels (157 k vs 163 k of 7.8 M, offset (3, 1)). The user confirmed the mask looks right in the app.
 - ~~Grey output profile differs between CLI and app.~~ **Done (2026-11-28):** both embed
   gamma 2.2 grey (D65) in processed grey files and sRGB in color ones, through
   `ProfileSource::working(grey)` (`colormgmt`), used by the CLI and `build::output_profile`.
