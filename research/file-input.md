@@ -19,6 +19,19 @@ Every input decoder — built-in or external — produces a `LoadedImage`:
 - **Infrared plane (`Option<Image16>`)**: single-channel 16-bit plane if embedded in the file
   (e.g. RAW + IR TIFF directory with `NewSubfileType & 4 != 0`). Sibling `_ir.tif` / `-long.tif`
   files are still discovered and loaded in parallel by the caller (`gui::worker`, `app`) [V].
+  - **Sibling infrared lookup (desktop app).** Names tried in order: `<stem>_ir.tif`,
+    `<stem>_ir.tiff`, `<stem>_ir.<ext>`, `<stem>-ir.<ext>`. The first that loads as a
+    **single-channel** 16-bit image is used; a missing, unreadable or multi-channel
+    candidate is skipped. It must also match the image's width and height, or no infrared
+    is attached. Reason [HW, 2026-11-28]: in `testdata/hw-2026-11-27/` the file
+    `e100_frame4_2400_ir.tif` is an RGB output saved with IR cleaning, while the infrared
+    plane is `e100_frame4_2400-ir.tif`. Taking the RGB file as infrared marked almost the
+    whole frame as dust.
+  - The CLI looks only for `<stem>-ir`, or takes `--ir`, and the dust stage rejects an
+    infrared image that is not single-channel and the same size (`dust::Error::Shape`).
+    The GPU preview skips IR Dust in that case instead of reading the data.
+  - **Image ▸ Load IR Channel…** is an explicit choice: a 3-channel file there is averaged
+    to one channel, `(R + G + B) / 3` with integer truncation.
 - **Resolution (`Option<u32>`)**: horizontal DPI from TIFF `XResolution` / `ResolutionUnit`
   (cm converted via `× 2.54`), or `None` when not recorded [V].
 - **Source metadata (`SourceInfo`)**: human-readable format name, decoder ID, and optional camera

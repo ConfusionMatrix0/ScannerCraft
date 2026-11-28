@@ -1114,31 +1114,51 @@ fn sibling(path: &std::path::Path, suffix: &str) -> PathBuf {
     path.with_file_name(format!("{stem}{suffix}{ext}"))
 }
 
+/// The first sibling infrared file among `candidates` that is a single-channel 16-bit plane
+/// (file input spec §1). A candidate that is missing, unreadable or not single-channel is
+/// skipped: an RGB file named `<stem>_ir.tif` is usually a processed output saved with IR
+/// cleaning on, not an infrared plane, and reading it as one marks the whole frame as dust.
+fn sibling_ir(candidates: &[PathBuf]) -> Option<Image16> {
+    candidates
+        .iter()
+        .filter(|p| p.exists())
+        .find_map(|p| match filein::tiff::load_tiff16(p) {
+            Ok(img) if img.channels() == 1 => Some(img),
+            Ok(img) => {
+                log::info!(
+                    "not using {} as infrared: {} channels, not 1",
+                    p.display(),
+                    img.channels()
+                );
+                None
+            }
+            Err(e) => {
+                log::info!("not using {} as infrared: {e}", p.display());
+                None
+            }
+        })
+}
+
 /// Load a raw scan, Linear DNG, or camera RAW file via the modular `filein::DecoderRegistry`,
 /// along with its infrared (embedded or sibling `_ir`/`-ir`) and long exposure (`-long`) in
 /// parallel. 1-channel greyscale inputs are expanded to 3-channel RGB for the preview pipeline.
 fn load(path: &std::path::Path, decoders: &filein::DecoderRegistry) -> Result<Source> {
     // Discover sibling _ir / -long files up front so they decode in parallel with `path`.
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let ir_sibling = [
+    let mut ir_candidates = vec![
         path.with_file_name(format!("{stem}_ir.tif")),
         path.with_file_name(format!("{stem}_ir.tiff")),
         sibling(path, "_ir"),
         sibling(path, "-ir"),
-    ]
-    .into_iter()
-    .find(|p| p.exists());
+    ];
+    ir_candidates.dedup();
     let long_sibling = Some(sibling(path, "-long")).filter(|p| p.exists());
 
     let (main_res, (sib_ir, long)) = rayon::join(
         || decoders.load_default(path),
         || {
             rayon::join(
-                || {
-                    ir_sibling
-                        .as_deref()
-                        .and_then(|p| filein::tiff::load_tiff16(p).ok())
-                },
+                || sibling_ir(&ir_candidates),
                 || {
                     long_sibling
                         .as_deref()
@@ -1898,6 +1918,33 @@ fn save_file(ft: FileType, path: &std::path::Path, a: &SaveArgs) -> anyhow::Resu
 mod tests {
     use super::*;
     use crate::state::{FrameSettings, ImageType};
+
+    #[test]
+    fn sibling_ir_skips_a_color_file_named_like_infrared() {
+        // file input spec §1: an RGB `<stem>_ir.tif` (a processed output) must not be taken
+        // as the infrared plane; the single-channel `<stem>-ir.tif` after it is.
+        let dir = std::env::temp_dir().join(format!("gui-sibling-ir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scan = dir.join("frame.tif");
+        let rgb_ir = dir.join("frame_ir.tif");
+        let real_ir = dir.join("frame-ir.tif");
+        fileout::save_tiff16(&rgb_ir, &Image16::new(8, 6, 3), 2400).unwrap();
+        let mut plane = Image16::new(8, 6, 1);
+        plane.data_mut().fill(40_000);
+        fileout::save_tiff16(&real_ir, &plane, 2400).unwrap();
+        let candidates = [
+            scan.with_file_name("frame_ir.tif"),
+            scan.with_file_name("frame_ir.tiff"),
+            scan.with_file_name("frame-ir.tif"),
+        ];
+        let ir = sibling_ir(&candidates).expect("the single-channel file is found");
+        assert_eq!(ir.channels(), 1);
+        assert_eq!(ir.data()[0], 40_000);
+        // With only the RGB file present there is no infrared at all.
+        std::fs::remove_file(&real_ir).unwrap();
+        assert!(sibling_ir(&candidates).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn strip() -> Image16 {
         // a raw "negative": orange-ish base with a darker band

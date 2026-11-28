@@ -1263,7 +1263,24 @@ impl GpuPreview {
         };
         let film_key = film_opt.map(|fc| (fc.cache_key(), fc.strength.to_bits()));
         let gpu_ir = if !input_is_post_dust && fw > 0 && fh > 0 {
-            ir_dust
+            // The infrared plane must be one channel the size of the raw image, as the CPU
+            // stage requires (`imgproc::dust::remove_with_scan`); anything else would be read
+            // as garbage.
+            ir_dust.filter(|g| {
+                let ok = g.ir.channels() == 1
+                    && (g.ir.width(), g.ir.height()) == (raw.width(), raw.height());
+                if !ok {
+                    log::warn!(
+                        "GPU IR Dust skipped: infrared is {}×{}×{}, image {}×{}",
+                        g.ir.width(),
+                        g.ir.height(),
+                        g.ir.channels(),
+                        raw.width(),
+                        raw.height()
+                    );
+                }
+                ok
+            })
         } else {
             None
         };

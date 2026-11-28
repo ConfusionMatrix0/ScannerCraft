@@ -55,6 +55,13 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   are also untested on hardware.
 - **Re-check GPU IR Dust in the app** on a frame with a non-zero offset (E100 2400 ppi
   `testdata/hw-2026-11-27/e100_frame4_2400.tif`): marks should now sit on the specks.
+  - First try (2026-11-28) showed an almost solid red mask. Cause: the app took
+    `e100_frame4_2400_ir.tif` (an RGB processed output) as the infrared plane instead of
+    `-ir.tif`, and the GPU read the 3-channel data as one channel. Not an audit
+    regression. **Fixed:** sibling lookup now takes only a single-channel file
+    (`worker::sibling_ir`, file input spec §1), and the GPU preview skips IR Dust when the
+    infrared is not one channel of the image's size. Headless, the GPU and CPU then mark
+    about the same pixels (157 k vs 163 k of 7.8 M, offset (3, 1)). Retest in the app.
 - ~~Grey output profile differs between CLI and app.~~ **Done (2026-11-28):** both embed
   gamma 2.2 grey (D65) in processed grey files and sRGB in color ones, through
   `ProfileSource::working(grey)` (`colormgmt`), used by the CLI and `build::output_profile`.
@@ -165,7 +172,7 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **286** workspace tests pass (7 ignored
+- Format, clippy (0 warnings) and all **287** workspace tests pass (7 ignored
   diagnostics/benchmarks), checked 2026-11-28 after the audit.
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),
