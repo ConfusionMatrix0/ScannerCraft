@@ -1235,7 +1235,7 @@ impl App {
         let src = self.source.as_ref()?;
         let f = &self.frames[self.active];
         let (_, _, w, h) = f.pixels(src.full.width(), src.full.height());
-        let k = self.output.ppi as f32 / src.dpi as f32;
+        let k = self.output.effective_ppi() as f32 / src.dpi as f32;
         let (ow, oh) = ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32);
         let bpp = match f.settings.depth {
             Depth::Gray8 => 1.0,
@@ -2138,8 +2138,8 @@ impl App {
         let f = &self.frames[self.active];
         let s = &f.settings;
         let key = format!(
-            "{:p}|{:?}|{:?}|{}|{}|{}|{:?}|{:.3}",
-            Arc::as_ptr(&src.ui_proxy),
+            "{:x}|{:?}|{:?}|{}|{}|{}|{:?}|{:.3}",
+            src.ui_proxy.id(),
             f.rect,
             s.image_type,
             s.neg_vendor,
@@ -2848,38 +2848,40 @@ impl App {
 
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         let mut open = self.show_info;
-        let report = self.info_report();
         let mut close = false;
-        egui::Window::new("Info")
-            .open(&mut open)
-            .default_width(460.0)
-            .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(420.0)
-                        .max_width(380.0)
-                        .show(ui, |ui| {
-                            ui.add(egui::Label::new(
-                                egui::RichText::new(&report).monospace().size(11.0),
-                            ));
-                        });
+        if open {
+            let report = self.info_report();
+            egui::Window::new("Info")
+                .open(&mut open)
+                .default_width(460.0)
+                .show(ctx, |ui| {
+                    ui.horizontal_top(|ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .max_width(380.0)
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(
+                                    egui::RichText::new(&report).monospace().size(11.0),
+                                ));
+                            });
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked()
+                            && let Some(p) = rfd::FileDialog::new()
+                                .add_filter("Text", &["txt"])
+                                .set_file_name("info.txt")
+                                .save_file()
+                            && let Err(e) = std::fs::write(&p, &report)
+                        {
+                            self.status = format!("Error: {e}");
+                        }
+                        if ui.button("Close").clicked() {
+                            close = true;
+                        }
+                    });
                 });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked()
-                        && let Some(p) = rfd::FileDialog::new()
-                            .add_filter("Text", &["txt"])
-                            .set_file_name("info.txt")
-                            .save_file()
-                        && let Err(e) = std::fs::write(&p, &report)
-                    {
-                        self.status = format!("Error: {e}");
-                    }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
-            });
+        }
         self.show_info = open && !close;
         egui::Window::new("Shortcuts")
             .open(&mut self.show_shortcuts)

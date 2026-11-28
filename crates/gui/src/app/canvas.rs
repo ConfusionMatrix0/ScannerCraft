@@ -1307,8 +1307,8 @@ impl App {
         let src = self.source.as_ref()?;
         let s = &self.frames.get(self.active)?.settings;
         let key = format!(
-            "{:p}|{:?}|{:?}|{}|{}|{}|{:?}|{:.3}",
-            Arc::as_ptr(&src.preview),
+            "{}|{:?}|{:?}|{}|{}|{}|{:?}|{:.3}",
+            src.ui_proxy.id(),
             s.depth,
             s.image_type,
             s.neg_vendor,
@@ -1327,12 +1327,13 @@ impl App {
             ..Default::default()
         };
         // [I] our chain has no input color management stage at
-        // this point, and dust removal is left out so hovering stays fast
+        // this point, and dust removal is left out so hovering stays fast. Run on `ui_proxy`
+        // rather than full-res `preview` so 45 MP files never stall the UI thread.
         let img = Arc::new(
             chain
-                .run(&src.preview, None)
+                .run(&src.ui_proxy, None)
                 .map(|(im, _)| im)
-                .unwrap_or_else(|_| (*src.preview).clone()),
+                .unwrap_or_else(|_| (*src.ui_proxy).clone()),
         );
         self.densito_before_cache = Some((key, img.clone()));
         Some(img)

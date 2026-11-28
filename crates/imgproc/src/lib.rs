@@ -21,20 +21,53 @@ pub mod slidefilm;
 pub mod softdust;
 pub mod tone;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_image_id() -> u64 {
+    NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A pixel-interleaved 16-bit image with 1 (grey/IR) or 3 (RGB) channels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Image16 {
+    id: u64,
     width: u32,
     height: u32,
     channels: u8,
     data: Vec<u16>,
 }
 
+impl Clone for Image16 {
+    fn clone(&self) -> Self {
+        Self {
+            id: next_image_id(),
+            width: self.width,
+            height: self.height,
+            channels: self.channels,
+            data: self.data.clone(),
+        }
+    }
+}
+
+impl PartialEq for Image16 {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.channels == other.channels
+            && self.data == other.data
+    }
+}
+
+impl Eq for Image16 {}
+
 impl Image16 {
     pub fn new(width: u32, height: u32, channels: u8) -> Self {
         assert!(matches!(channels, 1 | 3), "channels must be 1 or 3");
         let len = width as usize * height as usize * channels as usize;
         Self {
+            id: next_image_id(),
             width,
             height,
             channels,
@@ -44,12 +77,18 @@ impl Image16 {
 
     pub fn from_vec(width: u32, height: u32, channels: u8, data: Vec<u16>) -> Option<Self> {
         let len = width as usize * height as usize * channels as usize;
-        (matches!(channels, 1 | 3) && data.len() == len).then_some(Self {
+        (matches!(channels, 1 | 3) && data.len() == len).then(|| Self {
+            id: next_image_id(),
             width,
             height,
             channels,
             data,
         })
+    }
+
+    /// Monotonic per-instance identifier safe for GPU/CPU cache keys (avoids ABA pointer reuse).
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn width(&self) -> u32 {

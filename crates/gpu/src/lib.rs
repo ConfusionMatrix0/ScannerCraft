@@ -492,7 +492,7 @@ pub struct GpuPreview {
 
     film_lut_key: Option<u64>,
 
-    raw_key: Option<(usize, u32, u32)>,
+    raw_key: Option<(u64, u32, u32)>,
     raw_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
     src_dims: Option<(u32, u32)>,
     pre_basic_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -851,7 +851,7 @@ impl GpuPreview {
     }
 
     fn ensure_raw(&mut self, raw: &Arc<Image16>) {
-        let key = (Arc::as_ptr(raw) as usize, raw.width(), raw.height());
+        let key = (raw.id(), raw.width(), raw.height());
         if self.raw_key == Some(key) {
             return;
         }
@@ -1152,10 +1152,12 @@ impl GpuPreview {
         self.ensure_src_textures(src_w, src_h);
         let recreated = self.ensure_outputs(dst_w, dst_h);
 
-        let raw_ptr = Arc::as_ptr(raw) as usize;
-        let (fx0, fy0, fw, fh) = frame_rect;
-        let fx1 = (fx0 + fw).min(src_w);
-        let fy1 = (fy0 + fh).min(src_h);
+        let raw_ptr = raw.id();
+        let (fx0, fy0, raw_fw, raw_fh) = frame_rect;
+        let fx1 = fx0.saturating_add(raw_fw).min(src_w);
+        let fy1 = fy0.saturating_add(raw_fh).min(src_h);
+        let fw = fx1.saturating_sub(fx0);
+        let fh = fy1.saturating_sub(fy0);
 
         // 1. Before texture (base tone_input alone)
         let before_key = format!(
@@ -2616,7 +2618,7 @@ impl GpuPreview {
         self.ctx
             .queue
             .write_buffer(&self.base_lut_buf, 0, bytemuck::cast_slice(&base_lut));
-        let raw_ptr = Arc::as_ptr(raw) as usize;
+        let raw_ptr = raw.id();
         let before_key = format!("{raw_ptr:x}|false|{:?}|{:?}", base.tone_input, rotation);
         if self.last_before_key.as_deref() != Some(before_key.as_str()) {
             let bp = PreParams {

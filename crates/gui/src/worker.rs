@@ -551,10 +551,10 @@ pub fn post_dust_key(
         .soft_dust
         .filter(|sd| sd.mode == imgproc::softdust::Mode::Correct);
     format!(
-        "{:p}|{:x}|{:x}|{rect:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{sd_corr:?}|{:?}",
-        Arc::as_ptr(raw),
-        ir.map_or(0, |a| Arc::as_ptr(a) as usize),
-        long.map_or(0, |a| Arc::as_ptr(a) as usize),
+        "{:x}|{:x}|{:x}|{rect:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{sd_corr:?}|{:?}",
+        raw.id(),
+        ir.map_or(0, |a| a.id()),
+        long.map_or(0, |a| a.id()),
         chain.multi_exposure,
         chain.film_color,
         chain.tone_input,
@@ -592,8 +592,8 @@ type ComposeOut = (
 /// `(after_img, after_display, optional_new_before_display, optional_post_dust)` and
 /// reusing unchanged base and frame images from `cache`.
 fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, String> {
-    let raw_ptr = Arc::as_ptr(&job.raw);
-    let base_key = format!("{raw_ptr:p}|{:?}|{:?}", job.base, job.rotation);
+    let raw_id = job.raw.id();
+    let base_key = format!("{raw_id:x}|{:?}|{:?}", job.base, job.rotation);
     let (base_img, before_disp) = match &cache.base {
         Some((k, b)) if *k == base_key => (b.clone(), None),
         _ => {
@@ -621,7 +621,7 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
     };
     for f in &job.frames {
         let (x, y, w, h) = f.rect;
-        let key = format!("{raw_ptr:p}|{:?}|{:?}", f.rect, f.chain);
+        let key = format!("{raw_id:x}|{:?}|{:?}", f.rect, f.chain);
         let is_full_rect = (x, y, w, h) == (0, 0, job.raw.width(), job.raw.height());
         let needs_post_dust = job.frames.len() == 1
             && (f.chain.dust.is_some()
@@ -647,7 +647,7 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
                     let mut unmarked_chain = f.chain.clone();
                     unmarked_chain.soft_dust = None;
                     unmarked_chain.soft_dust_brush = None;
-                    let mb_key = format!("{raw_ptr:p}|{:?}|{unmarked_chain:?}", f.rect);
+                    let mb_key = format!("{raw_id:x}|{:?}|{unmarked_chain:?}", f.rect);
                     let raw_owned;
                     let raw_ref: &Image16 = if is_full_rect {
                         &job.raw
@@ -878,7 +878,6 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
     let stop = cancel.clone();
     std::thread::spawn(move || {
         while let Ok(task) = task_rx.recv() {
-            stop.store(false, Ordering::SeqCst);
             let r = match task {
                 Task::Load(p) => load(&p, &decoders).map(|s| Msg::Loaded(Box::new(s))),
                 Task::Prescan {
@@ -1518,18 +1517,47 @@ fn export(
             && (s.active(Tool::IrDust) || (is_raw && s.depth == Depth::Raw48Ir));
         let want_long = s.active(Tool::MultiExposure);
         let ext = s.file_type.ext();
-        let raw_stem = frame.name.trim();
-        let stem = if !raw_stem.is_empty() {
-            raw_stem.to_string()
-        } else if n == 1 {
-            e.output.name.clone()
+        let sanitize_stem = |raw: &str| -> String {
+            raw.trim()
+                .chars()
+                .map(|c| {
+                    if c.is_control()
+                        || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                    {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect::<String>()
+                .trim_matches(|c| c == '.' || c == ' ')
+                .to_string()
+        };
+        let raw_stem = sanitize_stem(&frame.name);
+        let base_default = sanitize_stem(&e.output.name);
+        let fallback_base = if base_default.is_empty() {
+            "scan".to_string()
         } else {
-            format!("{}_{:02}", e.output.name, index + 1)
+            base_default
+        };
+        let stem = if !raw_stem.is_empty() {
+            raw_stem
+        } else if n == 1 {
+            fallback_base
+        } else {
+            format!("{fallback_base}_{:02}", index + 1)
         };
         let mut unique_stem = stem.clone();
-        if !used_names.insert(unique_stem.clone()) {
-            unique_stem = format!("{stem}_{:02}", index + 1);
-            used_names.insert(unique_stem.clone());
+        if !used_names.insert(unique_stem.to_lowercase()) {
+            let mut suffix = index + 1;
+            loop {
+                let candidate = format!("{stem}_{suffix:02}");
+                if used_names.insert(candidate.to_lowercase()) {
+                    unique_stem = candidate;
+                    break;
+                }
+                suffix += 1;
+            }
         }
         let name = format!("{unique_stem}.{ext}");
         let path = e.output.folder.join(name);

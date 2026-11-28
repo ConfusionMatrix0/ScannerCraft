@@ -66,10 +66,11 @@ fn detail_h(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let r = i32(dp.kernel_len / 2u);
-    let last = i32(dp.w) - 1;
+    let x_lo = select(0, i32(dp.fx0), (dp.flags & 1u) != 0u && dp.fx1 > dp.fx0);
+    let x_hi = select(i32(dp.w) - 1, i32(dp.fx1) - 1, (dp.flags & 1u) != 0u && dp.fx1 > dp.fx0);
     var acc = 0.0;
     for (var i = 0u; i < dp.kernel_len; i = i + 1u) {
-        let xx = clamp(i32(x) + i32(i) - r, 0, last);
+        let xx = clamp(i32(x) + i32(i) - r, x_lo, x_hi);
         acc = acc + kernel[i] * luma_u16(textureLoad(img_in, vec2<i32>(xx, i32(y)), 0));
     }
     textureStore(blur_out, vec2<i32>(i32(x), i32(y)), vec4<f32>(acc, 0.0, 0.0, 0.0));
@@ -79,7 +80,7 @@ fn detail_h(@builtin(global_invocation_id) gid: vec3<u32>) {
         var mn = 65535.0;
         var mx = 0.0;
         for (var d = -mr; d <= mr; d = d + 1) {
-            let xx = clamp(i32(x) + d, 0, last);
+            let xx = clamp(i32(x) + d, x_lo, x_hi);
             let v = luma_u16(textureLoad(img_in, vec2<i32>(xx, i32(y)), 0));
             mn = min(mn, v);
             mx = max(mx, v);
@@ -112,12 +113,14 @@ fn detail_range(
     let y = gid.y;
     var dmin = 65535u;
     var dmax = 0u;
-    if (x >= ap.fx0 && x < ap.fx1 && y >= ap.fy0 && y < ap.fy1 && x < ap.w && y < ap.h) {
+    if (x >= ap.fx0 && x < ap.fx1 && y >= ap.fy0 && y < ap.fy1 && x < ap.w && y < ap.h
+        && in_obb_detail(x, y, ap.obb_c, ap.obb_r)) {
         let kr = i32(ap.kernel_len / 2u);
-        let last = i32(ap.h) - 1;
+        let y_lo = select(0, i32(ap.fy0), (ap.flags & 1u) != 0u && ap.fy1 > ap.fy0);
+        let y_hi = select(i32(ap.h) - 1, i32(ap.fy1) - 1, (ap.flags & 1u) != 0u && ap.fy1 > ap.fy0);
         var acc = 0.0;
         for (var i = 0u; i < ap.kernel_len; i = i + 1u) {
-            let yy = clamp(i32(y) + i32(i) - kr, 0, last);
+            let yy = clamp(i32(y) + i32(i) - kr, y_lo, y_hi);
             acc = acc + akernel[i] * textureLoad(ablur_h, vec2<i32>(i32(x), yy), 0).r;
         }
         let uv = clamp(floor(acc + 0.5), 0.0, 65535.0);
@@ -163,10 +166,11 @@ fn detail_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if (in_frame) {
         let kr = i32(ap.kernel_len / 2u);
-        let last = i32(ap.h) - 1;
+        let y_lo = select(0, i32(ap.fy0), (ap.flags & 1u) != 0u && ap.fy1 > ap.fy0);
+        let y_hi = select(i32(ap.h) - 1, i32(ap.fy1) - 1, (ap.flags & 1u) != 0u && ap.fy1 > ap.fy0);
         var acc = 0.0;
         for (var i = 0u; i < ap.kernel_len; i = i + 1u) {
-            let yy = clamp(i32(y) + i32(i) - kr, 0, last);
+            let yy = clamp(i32(y) + i32(i) - kr, y_lo, y_hi);
             acc = acc + akernel[i] * textureLoad(ablur_h, vec2<i32>(i32(x), yy), 0).r;
         }
         let uv = clamp(floor(acc + 0.5), 0.0, 65535.0);
@@ -193,7 +197,7 @@ fn detail_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
                     var mn = 65535.0;
                     var mx = 0.0;
                     for (var o = -mr; o <= mr; o = o + 1) {
-                        let yy = clamp(i32(y) + o, 0, last);
+                        let yy = clamp(i32(y) + o, y_lo, y_hi);
                         let mm = textureLoad(amm_h, vec2<i32>(i32(x), yy), 0);
                         mn = min(mn, mm.x);
                         mx = max(mx, mm.y);

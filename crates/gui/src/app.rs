@@ -353,7 +353,7 @@ pub struct App {
     /// Undo / Redo of the frames, their settings and Rot/Flip (Edit menu).
     history: crate::history::History,
     /// Identity of the image the history belongs to (a new image starts a new history).
-    history_source: Option<usize>,
+    history_source: Option<u64>,
     /// A tool panel just opened from the strip, menu or a shortcut: it is expanded and
     /// scrolled into view over the next few frames (while its open animation runs).
     reveal_tool: Option<(Tool, u8)>,
@@ -509,7 +509,7 @@ pub struct App {
     base_mark: bool,
     /// Open light of the current prescan (`O_c`, negative spec §5.4b step 4), cached per
     /// preview image.
-    open_light: Option<(usize, [f64; 3])>,
+    open_light: Option<(u64, [f64; 3])>,
     /// This frame, an expanded Sharpening or dust panel wants the Loupe enlarged.
     loupe_large: bool,
     /// The user enlarged the Loupe with its Expand button.
@@ -753,6 +753,7 @@ impl App {
         app.find_prefs.custom_mm = prefs.find_custom_mm;
         app.find_prefs.aspect_tolerance = prefs.find_aspect_tolerance.clamp(0.0, 50.0);
         app.densito_unit = prefs.densito_unit.min(3);
+        app.densito_radius = prefs.densito_radius.min(2);
         app.touchscreen_mode = prefs.touchscreen_mode;
         app.loupe_on = prefs.loupe_on;
         app.loupe_zoom = prefs.loupe_zoom.clamp(
@@ -844,19 +845,27 @@ impl App {
             self.status = "Busy; wait for the current task to finish.".into();
             return;
         }
-        self.busy = true;
-        self.busy_zoom = matches!(
+        let is_zoom = matches!(
             t,
             Task::ZoomPrescan { .. } | Task::ZoomIrOnly { .. } | Task::ZoomLongOnly { .. }
         );
-        self.live_main_scan = matches!(t, Task::Prescan { .. } | Task::ZoomPrescan { .. });
+        let is_main = matches!(t, Task::Prescan { .. } | Task::ZoomPrescan { .. });
+        self.workers
+            .cancel
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        if self.workers.task_tx.send(t).is_err() {
+            self.status = "Error: scanner worker thread stopped unexpectedly.".into();
+            return;
+        }
+        self.busy = true;
+        self.busy_zoom = is_zoom;
+        self.live_main_scan = is_main;
         self.live_scan_has_frame = false;
         self.saved.clear();
         self.live_thumb = None;
         self.live_thumb_image = None;
         self.progress = Some(0.0);
         self.status = format!("{what}…");
-        let _ = self.workers.task_tx.send(t);
     }
 
     /// Recompute the negative levels of the active frame from the preview.
@@ -885,10 +894,7 @@ impl App {
 
     /// Feed the history once per UI frame (see `history.rs` for what makes a step).
     pub(super) fn track_history(&mut self, ctx: &egui::Context) {
-        let source_id = self
-            .source
-            .as_ref()
-            .map(|s| Arc::as_ptr(&s.preview) as usize);
+        let source_id = self.source.as_ref().map(|s| s.preview.id());
         if source_id != self.history_source {
             self.history_source = source_id;
             self.history.reset();
@@ -1016,7 +1022,7 @@ impl App {
     /// The open light `O_c` of the prescan, cached (negative spec §5.4b step 4).
     fn prescan_open_light(&mut self) -> Option<[f64; 3]> {
         let src = self.source.as_ref()?;
-        let key = Arc::as_ptr(&src.ui_proxy) as usize;
+        let key = src.ui_proxy.id();
         if let Some((k, o)) = self.open_light
             && k == key
         {
@@ -3046,9 +3052,13 @@ impl App {
                             .on_hover_text("Delete preset")
                             .clicked()
                         {
-                            let _ = crate::persist::delete_preset(&name);
-                            self.presets = crate::persist::list_presets();
-                            self.status = format!("Deleted preset '{name}'.");
+                            match crate::persist::delete_preset(&name) {
+                                Ok(()) => {
+                                    self.presets = crate::persist::list_presets();
+                                    self.status = format!("Deleted preset '{name}'.");
+                                }
+                                Err(e) => self.status = format!("Delete preset error: {e}"),
+                            }
                         }
                     });
                 }
@@ -3066,21 +3076,7 @@ impl App {
                 for name in list {
                     ui.horizontal(|ui| {
                         if ui.button(&name).clicked() {
-                            match crate::persist::load_frameset(&name) {
-                                Ok(set) if !set.frames.is_empty() => {
-                                    self.frames = set.frames;
-                                    self.active = set.active.min(self.frames.len() - 1);
-                                    self.orientation = set.orientation;
-                                    self.refresh_all_negative_levels();
-                                    self.dirty = true;
-                                    self.status = format!(
-                                        "Loaded frame set '{name}' ({} frames).",
-                                        self.frames.len()
-                                    );
-                                }
-                                Ok(_) => self.status = format!("Frame set '{name}' is empty."),
-                                Err(e) => self.status = format!("Frame set error: {e}"),
-                            }
+                            self.apply_frameset(&name);
                             ui.close();
                         }
                         if ui
@@ -3088,9 +3084,13 @@ impl App {
                             .on_hover_text("Delete frame set")
                             .clicked()
                         {
-                            let _ = crate::persist::delete_frameset(&name);
-                            self.framesets = crate::persist::list_framesets();
-                            self.status = format!("Deleted frame set '{name}'.");
+                            match crate::persist::delete_frameset(&name) {
+                                Ok(()) => {
+                                    self.framesets = crate::persist::list_framesets();
+                                    self.status = format!("Deleted frame set '{name}'.");
+                                }
+                                Err(e) => self.status = format!("Delete frame set error: {e}"),
+                            }
                         }
                     });
                 }
@@ -4787,9 +4787,12 @@ impl App {
                         .clicked()
                     {
                         let name = self.meta_preset_name.trim().to_string();
-                        if crate::persist::save_meta_preset(&name, &self.output.metadata).is_ok() {
-                            self.meta_presets = crate::persist::list_meta_presets();
-                            self.status = format!("Saved metadata preset '{name}'.");
+                        match crate::persist::save_meta_preset(&name, &self.output.metadata) {
+                            Ok(()) => {
+                                self.meta_presets = crate::persist::list_meta_presets();
+                                self.status = format!("Saved metadata preset '{name}'.");
+                            }
+                            Err(e) => self.status = format!("Metadata preset error: {e}"),
                         }
                     }
                     if !self.meta_presets.is_empty() {
@@ -4801,10 +4804,16 @@ impl App {
                                 for name in list {
                                     ui.horizontal(|ui| {
                                         if ui.button(&name).clicked() {
-                                            if let Ok(m) = crate::persist::load_meta_preset(&name) {
-                                                self.output.metadata = m;
-                                                self.status =
-                                                    format!("Loaded metadata preset '{name}'.");
+                                            match crate::persist::load_meta_preset(&name) {
+                                                Ok(m) => {
+                                                    self.output.metadata = m;
+                                                    self.status =
+                                                        format!("Loaded metadata preset '{name}'.");
+                                                }
+                                                Err(e) => {
+                                                    self.status =
+                                                        format!("Metadata preset error: {e}")
+                                                }
                                             }
                                             ui.close();
                                         }
@@ -4812,8 +4821,19 @@ impl App {
                                             .add(panels::small_btn(self.touchscreen_mode, "×"))
                                             .clicked()
                                         {
-                                            let _ = crate::persist::delete_meta_preset(&name);
-                                            self.meta_presets = crate::persist::list_meta_presets();
+                                            match crate::persist::delete_meta_preset(&name) {
+                                                Ok(()) => {
+                                                    self.meta_presets =
+                                                        crate::persist::list_meta_presets();
+                                                    self.status = format!(
+                                                        "Deleted metadata preset '{name}'."
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    self.status =
+                                                        format!("Delete metadata preset error: {e}")
+                                                }
+                                            }
                                         }
                                     });
                                 }

@@ -174,7 +174,18 @@ fn write_ron<T: Serialize>(path: &Path, val: &T) -> Result<()> {
     }
     let pretty = ron::ser::PrettyConfig::default();
     let text = ron::ser::to_string_pretty(val, pretty).context("serialising RON")?;
-    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+    // Atomic temp-file + rename so an interrupted write never corrupts prefs/presets.
+    let tmp = path.with_extension("ron.tmp");
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        // Windows `rename` can fail if target exists on older filesystems; fall back safely.
+        let _ = std::fs::remove_file(path);
+        if let Err(e2) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e2).with_context(|| format!("renaming {} (after {e})", path.display()));
+        }
+    }
+    Ok(())
 }
 
 fn read_ron<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
@@ -188,7 +199,16 @@ fn read_ron<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
 // ---------------------------------------------------------------------------
 
 pub fn load_prefs_in(root: &Path) -> Prefs {
-    read_ron(&root.join("prefs.ron")).unwrap_or_default()
+    let path = root.join("prefs.ron");
+    match read_ron(&path) {
+        Ok(p) => p,
+        Err(e) => {
+            if path.exists() {
+                log::warn!("failed to load {}: {e:#}; using defaults", path.display());
+            }
+            Prefs::default()
+        }
+    }
 }
 
 pub fn save_prefs_in(root: &Path, prefs: &Prefs) -> Result<()> {

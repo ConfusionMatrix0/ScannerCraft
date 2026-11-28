@@ -153,6 +153,8 @@ fn ir_detect(@builtin(global_invocation_id) gid: vec3<u32>) {
     var differ: u32 = 0u;
     var bright: u32 = 0u;
     var s_ir: f32 = 0.0;
+    // Shifted variance around `g_ref` avoids f32 catastrophic cancellation on 16-bit values.
+    let g_ref = f32(gl);
     var s_g: f32 = 0.0;
     var s_g2: f32 = 0.0;
     let fw_i = i32(p.fw);
@@ -173,7 +175,7 @@ fn ir_detect(@builtin(global_invocation_id) gid: vec3<u32>) {
                         differ += 1u;
                         if (n > v) {
                             bright += 1u;
-                            let g = f32(b2.g);
+                            let g = f32(b2.g) - g_ref;
                             s_ir += f32(n);
                             s_g += g;
                             s_g2 += g * g;
@@ -187,11 +189,11 @@ fn ir_detect(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (bright >= 1u && bright + differ > samples / 4u) {
         let nb = f32(bright);
         let ref_ir = u32(round(s_ir / nb));
-        let mg = s_g / nb;
-        let sd = sqrt(max(s_g2 / nb - mg * mg, 0.0));
+        let mg_off = s_g / nb;
+        let sd = sqrt(max(s_g2 / nb - mg_off * mg_off, 0.0));
         let ad = select(v - ref_ir, ref_ir - v, ref_ir >= v);
         let level = min(ad >> 8u, p.cap_l + 1u);
-        let ref_g = u32(round(mg));
+        let ref_g = u32(clamp(round(mg_off + g_ref), 0.0, 65535.0));
         let sigma_g = u32(min(round(sd), 65535.0));
         textureStore(
             det_out,
@@ -207,6 +209,10 @@ fn is_flat(x: i32, y: i32) -> bool {
     let fw_i = i32(p.fw);
     let fh_i = i32(p.fh);
     let win = p.win;
+    let cpx = textureLoad(lin_in, vec2<i32>(x, y), 0);
+    let r_ref = f32(cpx.r);
+    let g_ref = f32(cpx.g);
+    let b_ref = f32(cpx.b);
     var sw: f32 = 0.0;
     var sr: f32 = 0.0;
     var sg: f32 = 0.0;
@@ -233,9 +239,9 @@ fn is_flat(x: i32, y: i32) -> bool {
             }
             sw += wt;
             let lpx = textureLoad(lin_in, vec2<i32>(sx, sy), 0);
-            let vr = f32(lpx.r);
-            let vg = f32(lpx.g);
-            let vb = f32(lpx.b);
+            let vr = f32(lpx.r) - r_ref;
+            let vg = f32(lpx.g) - g_ref;
+            let vb = f32(lpx.b) - b_ref;
             sr += wt * vr;
             sg += wt * vg;
             sb += wt * vb;

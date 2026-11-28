@@ -38,8 +38,8 @@ struct IrParams {
 }
 
 type RegCacheKey = (
-    usize,
-    usize,
+    u64,
+    u64,
     (u32, u32, u32, u32),
     u32,
     i32,
@@ -72,7 +72,7 @@ pub struct GpuIrDust {
     ws_wl_buf: wgpu::Buffer,
 
     // Cached raw IR texture (full source)
-    ir_key: Option<(usize, u32, u32)>,
+    ir_key: Option<(u64, u32, u32)>,
     ir_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
 
     // Cached registration offset + optional Kodachrome leak-corrected frame IR texture
@@ -275,7 +275,7 @@ impl GpuIrDust {
     }
 
     fn ensure_ir_tex(&mut self, ir: &Arc<Image16>) {
-        let key = (Arc::as_ptr(ir) as usize, ir.width(), ir.height());
+        let key = (ir.id(), ir.width(), ir.height());
         if self.ir_key == Some(key) {
             return;
         }
@@ -387,8 +387,8 @@ impl GpuIrDust {
     ) {
         let kodachrome = set.mode == FilmMode::Kodachrome;
         let key: RegCacheKey = (
-            Arc::as_ptr(raw) as usize,
-            Arc::as_ptr(ir) as usize,
+            raw.id(),
+            ir.id(),
             frame_rect,
             set.dpi,
             set.search,
