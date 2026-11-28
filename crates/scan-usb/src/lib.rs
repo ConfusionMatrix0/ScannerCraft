@@ -247,9 +247,27 @@ impl UsbTransport {
 
     fn open_locked(found: &Found, lock: std::fs::File) -> Result<Self, Error> {
         let device = found.info.open().wait()?;
-        let cfg = device
-            .active_configuration()
-            .map_err(|e| Error::Config(e.to_string()))?;
+        // On macOS, IOKit leaves vendor-specific USB devices unconfigured (configuration 0)
+        // when no kernel driver claims them, so `active_configuration()` fails until we
+        // explicitly select the first configuration.
+        let cfg = match device.active_configuration() {
+            Ok(c) => c,
+            Err(_) => {
+                let first = device
+                    .configurations()
+                    .next()
+                    .ok_or_else(|| Error::Config("device has no USB configurations".into()))?;
+                let val = first.configuration_value();
+                debug!("device not configured; selecting USB configuration {val}");
+                device
+                    .set_configuration(val)
+                    .wait()
+                    .map_err(|e| Error::Config(e.to_string()))?;
+                device
+                    .active_configuration()
+                    .map_err(|e| Error::Config(e.to_string()))?
+            }
+        };
         // The scanner exposes one vendor-specific interface with one bulk pipe each way.
         let iface_desc = cfg
             .interface_alt_settings()
