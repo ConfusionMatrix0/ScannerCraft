@@ -65,8 +65,9 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   to `0.0` and takes the exact copy path; test `tiny_negative_angle_wraps_to_zero_not_360`.
 - ~~`multiexp::channel_factors` long-pass 0 samples~~ **Done (2026-11-28):** recorded as a
   sample rule in `research/multi-exposure.md` §4b (marked [I], not re-measured on hardware).
-- With the Loupe "before" swatch on `ui_proxy`, Radius counts proxy pixels for "before"
-  and preview pixels for "after" on large files.
+- ~~Loupe Radius mismatch~~ **Done (2026-11-28):** Radius counts "after" pixels, and the
+  "before" window (on `ui_proxy`) covers the same picture area (`canvas.rs`
+  `mean_in_box`, ui spec §4.2b "Radius window"). Not yet checked by hand in the app.
 
 ## Earlier milestones (2026-11-27 – 2026-11-28)
 
@@ -164,7 +165,7 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **285** workspace tests pass (7 ignored
+- Format, clippy (0 warnings) and all **286** workspace tests pass (7 ignored
   diagnostics/benchmarks), checked 2026-11-28 after the audit.
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),

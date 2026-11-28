@@ -1372,6 +1372,14 @@ impl App {
         let tex_disp = self.display_rect_of(self.texture_area);
         let pu = ((d.x - tex_disp.min.x) / tex_disp.width().max(1e-6)).clamp(0.0, 0.9999);
         let pv = ((d.y - tex_disp.min.y) / tex_disp.height().max(1e-6)).clamp(0.0, 0.9999);
+        // Size of the "after" image, whose pixels the Radius counts (ui spec §4.2b, ours).
+        let after_dims = if let Some(proc) = &self.processed {
+            Some((proc.width(), proc.height()))
+        } else if self.gpu_active {
+            self.gpu.as_ref().and_then(|g| g.display_dims())
+        } else {
+            None
+        };
         let after = if let Some(proc) = &self.processed {
             px(proc, pu, pv)
         } else if self.gpu_active
@@ -1399,10 +1407,63 @@ impl App {
             return;
         };
         let (u, v) = self.orientation.to_source(d.x, d.y);
-        let before = px(&before_img, u, v);
+        // The "before" image (`ui_proxy` scale) has a different pixel size from the "after"
+        // image, so its window covers the same area of the picture as the after window
+        // rather than the same pixel count (ui spec §4.2b, ours).
+        let before = match after_dims {
+            Some((aw, ah)) if aw > 0 && ah > 0 => {
+                let hx = (r as f32 + 0.5) * tex_disp.width() / aw as f32;
+                let hy = (r as f32 + 0.5) * tex_disp.height() / ah as f32;
+                let (u0, v0) = self.orientation.to_source(d.x - hx, d.y - hy);
+                let (u1, v1) = self.orientation.to_source(d.x + hx, d.y + hy);
+                mean_in_box(
+                    &before_img,
+                    (u, v),
+                    (u0.min(u1), v0.min(v1)),
+                    (u0.max(u1), v0.max(v1)),
+                )
+            }
+            _ => px(&before_img, u, v),
+        };
         self.densito = Some((before, after, (u, v)));
         self.densito_at = d;
     }
+}
+
+/// Mean of the pixels whose centres fall inside the normalized box `lo..hi` (0..1 of the
+/// image); when none does, the pixel under `at`. Used for the Loupe's "before" window
+/// (ui spec §4.2b, ours).
+fn mean_in_box(img: &Image16, at: (f32, f32), lo: (f32, f32), hi: (f32, f32)) -> [u16; 3] {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let ch = img.channels() as usize;
+    if w == 0 || h == 0 {
+        return [0; 3];
+    }
+    // pixel x has its centre at (x + 0.5) / w
+    let first = |t: f32, n: i64| ((t * n as f32 - 0.5).ceil() as i64).clamp(0, n - 1);
+    let last = |t: f32, n: i64| ((t * n as f32 - 0.5).floor() as i64).clamp(0, n - 1);
+    let (mut x0, mut x1) = (first(lo.0, w), last(hi.0, w));
+    let (mut y0, mut y1) = (first(lo.1, h), last(hi.1, h));
+    if x1 < x0 {
+        x0 = ((at.0 * w as f32) as i64).clamp(0, w - 1);
+        x1 = x0;
+    }
+    if y1 < y0 {
+        y0 = ((at.1 * h as f32) as i64).clamp(0, h - 1);
+        y1 = y0;
+    }
+    let (mut sum, mut n) = ([0u64; 3], 0u64);
+    for y in y0..=y1 {
+        let row = img.row(y as u32);
+        for x in x0..=x1 {
+            let p = &row[x as usize * ch..x as usize * ch + ch];
+            for (c, s) in sum.iter_mut().enumerate() {
+                *s += u64::from(p[c.min(ch - 1)]);
+            }
+            n += 1;
+        }
+    }
+    sum.map(|s| (s / n.max(1)) as u16)
 }
 
 /// The dust brush overlay color (ui spec §5f): green for Clean here, red for Ignore
@@ -1477,5 +1538,34 @@ pub(super) fn paint_brush_mask(
     }
     if let Some(r) = run {
         flush(r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An 8×8 grey image whose value is its x coordinate × 100.
+    fn ramp() -> Image16 {
+        let data = (0..8u16).flat_map(|_| (0..8u16).map(|x| x * 100)).collect();
+        Image16::from_vec(8, 8, 1, data).unwrap()
+    }
+
+    #[test]
+    fn before_window_covers_the_same_area_as_the_after_window() {
+        // ui spec §4.2b (ours): a 3-pixel window on a 16-pixel-wide "after" image covers
+        // 3/16 of the width; on the 8-pixel-wide "before" image that is pixels 3 and 4
+        // around u = 0.5, not a 3-pixel window of its own.
+        let img = ramp();
+        let h = 1.5 / 16.0;
+        let m = mean_in_box(&img, (0.5, 0.5), (0.5 - h, 0.5 - h), (0.5 + h, 0.5 + h));
+        assert_eq!(m, [350; 3]);
+        // A window narrower than one "before" pixel falls back to the pixel under the point.
+        let h = 0.01;
+        let m = mean_in_box(&img, (0.3, 0.3), (0.3 - h, 0.3 - h), (0.3 + h, 0.3 + h));
+        assert_eq!(m, [200; 3]);
+        // Edges clamp.
+        let m = mean_in_box(&img, (0.0, 0.0), (-0.2, -0.2), (0.1, 0.1));
+        assert_eq!(m, [0; 3]);
     }
 }
