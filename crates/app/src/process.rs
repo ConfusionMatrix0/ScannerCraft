@@ -303,11 +303,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     }
     // B&W negatives skip the Adobe RGB (1998) → sRGB step (CMS spec §4.1): those are RGB
     // profiles, which a grey image cannot use. The desktop app does the same.
-    let working_profile = if grey {
-        ProfileSource::GammaGray(2.2)
-    } else {
-        ProfileSource::Srgb
-    };
+    let working_profile = ProfileSource::working(grey);
     let cms_in = if grey && matches!(tone_input, ToneInput::Negative { .. }) {
         None
     } else if matches!(tone_input, ToneInput::Negative { .. }) {

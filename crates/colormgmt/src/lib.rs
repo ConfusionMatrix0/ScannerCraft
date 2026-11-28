@@ -122,6 +122,19 @@ impl ProfileSource {
         }
     }
 
+    /// Our working space for processed output, and the profile embedded in it when no
+    /// output profile is chosen: sRGB for color, grey with D65 white and gamma 2.2 for grey
+    /// (CMS spec §4.4 rule 2 embeds the working grey profile; file output spec §5e).
+    /// [I] our choice: gamma 2.2 matches
+    /// how the Picture Settings stage treats grey (color adjust spec §3a).
+    pub fn working(grey: bool) -> Self {
+        if grey {
+            ProfileSource::GammaGray(2.2)
+        } else {
+            ProfileSource::Srgb
+        }
+    }
+
     /// True when the profile describes grey data (needed for a one-channel image; CMS spec
     /// §2.1 converts grey16 → grey16 only).
     pub fn is_gray(&self) -> Result<bool, Error> {

@@ -55,10 +55,11 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   are also untested on hardware.
 - **Re-check GPU IR Dust in the app** on a frame with a non-zero offset (E100 2400 ppi
   `testdata/hw-2026-11-27/e100_frame4_2400.tif`): marks should now sit on the specks.
-- **Grey output profile differs between CLI and app.** The CLI embeds gamma 2.2 grey in a
-  processed grey file; the app embeds nothing (`gui/src/worker.rs` export, `s.depth.is_gray()`
-  → `None`). `research/file-output.md` §5d covers grey RAW only. Decide one rule, write it
-  into §5d, and make both match.
+- ~~Grey output profile differs between CLI and app.~~ **Done (2026-11-28):** both embed
+  gamma 2.2 grey (D65) in processed grey files and sRGB in color ones, through
+  `ProfileSource::working(grey)` (`colormgmt`), used by the CLI and `build::output_profile`.
+  Rule in `research/file-output.md` §5e; test
+  `processed_grey_embeds_the_same_grey_profile_as_the_cli`.
 - `geometry::Rotation::apply` uses `rem_euclid(360.0)`, which returns `360.0` for a
   negative angle within ~3e-14 of zero; that angle then takes the fine-rotation path
   instead of the copy. Map `360.0` to `0.0`.
@@ -163,7 +164,7 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **283** workspace tests pass (7 ignored
+- Format, clippy (0 warnings) and all **284** workspace tests pass (7 ignored
   diagnostics/benchmarks), checked 2026-11-28 after the audit.
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),

@@ -378,6 +378,28 @@ profiles. Ours follows the data being linear (CMS spec §3.4). The reference sof
 it as partly gamma-encoded, and it is a reflective-mode profile used for film. [I] Which
 looks right is the user's call (open).
 
+## 5e. Color profile in processed files (ours, 2026-11-28)
+
+**Original [V].** A processed grey file embeds the output profile when an output
+conversion runs, otherwise its internal (working) grey profile (CMS spec §4.4 rule 2). A
+processed color file embeds the internal RGB profile in the common case (rule 4).
+
+**Rule (ours).** With "Embed color profile" on, a processed (not RAW) file embeds:
+
+| Output | No output profile chosen | Output profile chosen (CLI `--output-profile`) |
+|---|---|---|
+| Color (48 Bit, 48 → 24 Bit) | sRGB (IEC 61966-2-1, built by LittleCMS) | that profile |
+| Grey (16 Bit, 16 → 8 Bit) | grey, D65 white, pure gamma 2.2 (built by LittleCMS) | that profile (must be grey) |
+
+- The grey profile is our working grey space: the same one the CLI converts from when an
+  output profile is chosen. [I] The original's default internal grey profile was not
+  traced; gamma 2.2 matches how Picture Settings treats grey data (color adjust spec §3a).
+- The desktop app and the CLI follow the same rule. The app has no output-profile choice,
+  so it always uses the left column.
+- RAW files follow §5d; DNG and the separate infrared file embed nothing.
+- Before 2026-11-28 the app embedded nothing in processed grey files, and the CLI embedded
+  sRGB (an RGB profile, invalid for one-channel data).
+
 ## 5a. Other output formats [V]
 
 | Option (persisted key) | Range | Default | Notes |

@@ -599,9 +599,10 @@ pub fn raw_chain(o: Orientation) -> Chain {
     }
 }
 
-/// sRGB, embedded in processed output.
-pub fn output_profile() -> Option<Vec<u8>> {
-    ProfileSource::Srgb.icc_bytes().ok()
+/// The profile embedded in a processed (not RAW) file: sRGB for color, gamma 2.2 grey for
+/// grey depths, the same as the CLI (file output spec §5e, CMS spec §4.4 rule 2).
+pub fn output_profile(s: &FrameSettings) -> Option<Vec<u8>> {
+    ProfileSource::working(s.depth.is_gray()).icc_bytes().ok()
 }
 
 /// The profile embedded in a color RAW file (CMS spec §4.4 rule 3, file output spec §5d).
@@ -702,6 +703,7 @@ pub fn pre_gradation_rgb(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Depth;
 
     #[test]
     fn raw_profile_is_linear_for_positives_and_absent_for_negatives() {
@@ -718,6 +720,28 @@ mod tests {
             ..Default::default()
         };
         assert!(raw_profile(&neg).is_none());
+    }
+
+    #[test]
+    fn processed_grey_embeds_the_same_grey_profile_as_the_cli() {
+        // file output spec §5e: sRGB for color, gamma 2.2 grey for grey depths
+        let color = FrameSettings {
+            depth: Depth::Bits48,
+            ..Default::default()
+        };
+        assert_eq!(
+            output_profile(&color).unwrap(),
+            ProfileSource::Srgb.icc_bytes().unwrap()
+        );
+        for depth in [Depth::Gray16, Depth::Gray8] {
+            let grey = FrameSettings {
+                depth,
+                ..Default::default()
+            };
+            let icc = output_profile(&grey).expect("processed grey gets a profile");
+            assert_eq!(icc, ProfileSource::working(true).icc_bytes().unwrap());
+            assert!(ProfileSource::Icc(icc).is_gray().unwrap());
+        }
     }
 
     /// Diagnostic on a real raw negative (not run by default):

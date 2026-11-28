@@ -1721,10 +1721,8 @@ fn export(
             None
         } else if is_raw {
             build::raw_profile(s)
-        } else if s.depth.is_gray() {
-            None
         } else {
-            build::output_profile()
+            build::output_profile(s)
         };
         let out_depth = if s.depth.is_8bit() {
             fileout::OutputDepth::Bits8
