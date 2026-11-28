@@ -499,7 +499,7 @@ red, as the false pass made everything look like dust.]
   only Event Manager (not the WIA service) is enough; whether an aborted color +
   infrared pass alone causes the infrared lock-up (§6.4).
 - **Q1.** The mapping of the reference software's internal model ids to model names, beyond those listed in
-  the appendix.
+  the appendix. *Not needed by ScannerCraft (ScannerCraft identifies scanners by USB id); open for full coverage.*
 - **Q2.** *Resolved [HW]:* 16-bit film scans arrive as 16-bit little-endian samples,
   line-sequential (§2.1).
 - **Q3.** The meaning of settings offsets 0x1E–0x21 and 0x26.

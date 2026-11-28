@@ -90,6 +90,32 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
   "before" window (on `ui_proxy`) covers the same picture area (`canvas.rs`
   `mean_in_box`, ui spec §4.2b "Radius window"). User-checked in the app 2026-11-28.
 
+## Open spec questions pass (2026-11-28, in progress)
+
+Triage of every spec's "Open questions": (A) ours already decides it, so write it down;
+(B) product decisions for the user; (C) needs hardware (goes to the next scanner session);
+(D) only the reference software's internals.
+- **A, done:**
+  - USM Q2 (own presets) and Q3 (clamp-to-edge for blur and min/max window).
+  - Scale/rotate Q4 destination size: a turned frame is read as its bounding box and
+    straightened into the frame's own size, in §2a. The 90° direction stays open.
+  - Frames/prescan Q4: the bounding-box scan area.
+  - Shadow recovery Q2: f = 1 at g = 0.
+  - File output Q2 (BigTIFF above 0xF000_0000 uncompressed bytes) and Q8 (DNG never
+    carries infrared; `_ir.tif` beside it).
+- **Tone Q6 was a real bug, fixed:** the anchor remap's top breakpoint used `yw` while U is
+  relative to `yb`. With the automatics' target black 0.02 and a neutral-pipette anchor,
+  the upper half ignored the white target and stepped down at the last level. Ours now uses
+  `yw − yb` (tone spec §2.5 "Ours"; test
+  `anchors_keep_the_white_target_when_target_black_is_above_zero`). Not checked by hand
+  in the app; neutral pipette plus Auto highlights now end at the 0.98 target.
+- **D:** questions only about other vendors' SDKs, the plug-in DLL slots, Photoshop and
+  JobMonitor, descreening, edition differences, settings and preview-cache import, the
+  legacy IR layout and model ids are tagged "Not needed by ScannerCraft (…); open for full
+  coverage", not closed.
+- **Next:** B (file input Q1–Q3, asked 2026-11-28); then the remaining A/C/D questions
+  spec by spec.
+
 ## Earlier milestones (2026-11-27 – 2026-11-28)
 
 - **External `slides.filmdb`, Slide Profile Editor, and rotated-frame OBB clipping (`d434a4a`, on `main`):**
@@ -218,7 +244,7 @@ interrupted prescan (both user-checked 2026-11-28; audit item above closed).
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
   user says so.
-- Format, clippy (0 warnings) and all **287** workspace tests pass (7 ignored
+- Format, clippy (0 warnings) and all **288** workspace tests pass (7 ignored
   diagnostics/benchmarks), checked 2026-11-28 after the audit.
 - Test data is git-ignored and copied to the main checkout's `testdata/`:
   `hw-2026-11-21/` (raw holder prescan and 2400 ppi scans, with a README),

@@ -275,7 +275,7 @@ pub fn build_table(p: &ChannelTone, cc: [f32; 3], shape: bool) -> Vec<f32> {
         let yw = lf * p.target_white;
         let mut u = spline::sample(&pts, hi - lo + 1, yw - yb);
         if !anchors.is_empty() {
-            anchor_remap(&mut u, &anchors, lo, hi, yw);
+            anchor_remap(&mut u, &anchors, lo, hi, yw - yb);
         }
         let mut t = vec![0f32; N];
         for (j, v) in u.iter().enumerate() {
@@ -338,15 +338,18 @@ fn interp(u: &[f32], pos: f64) -> f64 {
     }
 }
 
-/// Anchor remapping on the levels segment (tone spec §2.5).
-fn anchor_remap(u: &mut [f32], anchors: &[(f32, f32)], lo: usize, hi: usize, yw: f32) {
+/// Anchor remapping on the levels segment (tone spec §2.5). `top` is the segment's top
+/// value in U's own terms, `yw − yb` (U holds values relative to the target black). The
+/// original uses `yw` here, which only agrees when the target black is 0 (tone spec Q6);
+/// ours uses `yw − yb` so the segment above the last anchor still ends at the white target.
+fn anchor_remap(u: &mut [f32], anchors: &[(f32, f32)], lo: usize, hi: usize, top: f32) {
     let mut bp: Vec<(i64, f64)> = vec![(0, 0.0)];
     for &(x, v) in anchors {
         let i = round_hu(L * f64::from(x)) - lo as i64;
         let w = interp(u, f64::from(v) * L - lo as f64);
         bp.push((i, w));
     }
-    bp.push(((hi - lo) as i64, f64::from(yw)));
+    bp.push(((hi - lo) as i64, f64::from(top)));
     let orig = u.to_vec();
     for pair in bp.windows(2) {
         let ((i0, w0), (i1, w1)) = (pair[0], pair[1]);
@@ -359,7 +362,7 @@ fn anchor_remap(u: &mut [f32], anchors: &[(f32, f32)], lo: usize, hi: usize, yw:
         }
         let g = (w1 - w0) / (u1 - u0);
         for i in (i0 + 1) as usize..i1 as usize {
-            u[i] = (g * f64::from(orig[i]) + (w0 - g * u0)).clamp(0.0, f64::from(yw)) as f32;
+            u[i] = (g * f64::from(orig[i]) + (w0 - g * u0)).clamp(0.0, f64::from(top)) as f32;
         }
     }
 }
@@ -370,6 +373,36 @@ mod tests {
 
     fn ident() -> Vec<f32> {
         build_table(&ChannelTone::default(), [0.0; 3], false)
+    }
+
+    #[test]
+    fn anchors_keep_the_white_target_when_target_black_is_above_zero() {
+        // tone spec §2.5 / Q6 (ours): with targets 0.02 / 0.98, a do-nothing anchor
+        // (0.5 → 0.5) must leave the table as it is without anchors; the segment above the
+        // anchor must still end at the white target, with no step at the top.
+        let base = ChannelTone {
+            target_black: 0.02,
+            target_white: 0.98,
+            ..Default::default()
+        };
+        let plain = build_table(&base, [0.0; 3], false);
+        let mut with = base.clone();
+        with.anchors[0] = (0.5, 0.5);
+        let t = build_table(&with, [0.0; 3], false);
+        let yw = 65535.0 * 0.98;
+        for i in [16384usize, 32768, 49152, 60000, 65000, 65534, 65535] {
+            assert!(
+                (t[i] - plain[i]).abs() <= 1.0,
+                "{i}: {} with the anchor, {} without",
+                t[i],
+                plain[i]
+            );
+        }
+        assert!(
+            t.iter().all(|&v| v <= yw + 0.5),
+            "nothing above the white target"
+        );
+        assert!(t.windows(2).all(|w| w[1] >= w[0] - 0.5), "monotonic");
     }
 
     #[test]

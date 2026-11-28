@@ -40,7 +40,7 @@ the Epson GT-X980 in Rust, on Windows, macOS and Linux. The rules for writing sp
 | Crate | Contents | Depends on | State |
 |---|---|---|---|
 | `scan-proto` | ESC/I commands, settings block, block reader | none (pure; takes a byte transport trait) | §1–§4 including the infrared pass; tested against a fake scanner and verified on the GT-X980 |
-| `scan-usb` | Transport: Windows still-image driver (`usbscan`, default) or `nusb` (Linux, macOS, Windows+WinUSB); device discovery for `04b8:0151` | `scan-proto` | Windows: still-image path (default) and WinUSB path both verified for full scans, infrared and recovery; Linux/macOS untested |
+| `scan-usb` | Transport: Windows still-image driver (`usbscan`, default) or `nusb` (Linux, macOS, Windows+WinUSB); device discovery for `04b8:0151` | `scan-proto` | Windows: still-image path (default) and WinUSB path both verified for full scans, infrared and recovery; Linux (`nusb`, under WSL 2 over `usbipd`) verified for prescan, scan and recovery from an interrupted transfer (2026-11-27/28); macOS untested |
 | `imgproc` | 16-bit RGB/IR image type and the processing filters below | none | image type; infrared dust removal (`dust`); software dust removal without IR (`softdust`); negative inversion with the film database, RGB and B&W (`negative`); gamma and gradation with automatics (`tone`); sharpening, USM (`sharpen`); classic grain reduction (`grain`); shadow recovery (`shadows`); saturation, selective color and color-to-grey (`color`); spot retouch (`clone`); scaling and rotation (`geometry`); multi-exposure merge (`multiexp`); frame finding (`frames`); holder focus tuning analysis (`focus`); shared grey/blur/min-max helpers (`local`) |
 | `pipeline` | Pass orchestration (normal, IR, multi-exposure), filter ordering, stage caching | the above | raw-block unpacking (film line-sequential, reflective pixel-interleaved, IR averaged to one channel); the filter chain in the reference software's order (`chain`), with dust removal after inversion through the inverse table |
 | `colormgmt` | Color management over LittleCMS 2 | `imgproc`, `lcms2` | ICC files and built-in sRGB / Adobe RGB / linear / gamma profiles; the reference software's intent and flag rules; IT8 calibration and ICC profiling (`it8`) |
@@ -63,7 +63,9 @@ the Epson GT-X980 in Rust, on Windows, macOS and Linux. The rules for writing sp
   - **Fallback: WinUSB through `nusb`,** used automatically if the device has been rebound
     (as during development). Not needed by end users.
 - **macOS and Linux** need no driver; `nusb` works directly.
-  - On Linux, a udev rule grants access without root.
+  - On Linux, a udev rule grants access without root: the `uaccess` tag for a user at a
+    local seat, plus group `plugdev` (mode 0660) for sessions without one, such as WSL 2
+    (`packaging/linux/70-scannercraft-epson.rules`).
   - [I] On macOS, check that Image Capture doesn't claim the device.
 
 ## Subsystem roadmap

@@ -63,6 +63,6 @@ The filter runs on all bitmap types (8/16-bit, grey/RGB/RGBA, float). For each i
 
 ## 4. Open questions
 
-- **Q1.** The polarity of the compose step, and the exact detail kernel.
-- **Q2.** The auto-frequency estimation, probably from the spectrum or autocorrelation peak.
-- **Q3.** The roles of `DescreeningSaturation` and `DescreeningHighRes`.
+- **Q1.** The polarity of the compose step, and the exact detail kernel. *Not needed by ScannerCraft (descreening is for printed originals and was skipped by roadmap decision); open for full coverage.*
+- **Q2.** The auto-frequency estimation, probably from the spectrum or autocorrelation peak. *Not needed by ScannerCraft (descreening is for printed originals and was skipped by roadmap decision); open for full coverage.*
+- **Q3.** The roles of `DescreeningSaturation` and `DescreeningHighRes`. *Not needed by ScannerCraft (descreening is for printed originals and was skipped by roadmap decision); open for full coverage.*

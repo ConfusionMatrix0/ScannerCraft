@@ -279,8 +279,12 @@ and then:
   the main image. The reader looks for that bit. Processing an RAW + IR file gave a
   bit-identical result to processing the same color and infrared data from separate
   files.
-- **BigTIFF:** chosen automatically when the pixel data would pass 0xF0000000 bytes
-  (our rule; Q2).
+- **BigTIFF (our rule; Q2):** chosen automatically when the **uncompressed** pixel data
+  would pass 0xF000_0000 bytes (3.75 GiB): color samples × bytes per sample (2 for 16-bit,
+  1 for 8-bit), plus 2 bytes per infrared sample for RAW + IR. The margin below 4 GiB leaves
+  room for the directories, tags, ICC profile and preview. The uncompressed size is used
+  even when LZW or Deflate is on, so a compressed file may be BigTIFF without needing it.
+  This is safe and decided before any data is written (`fileout::estimated_size`).
 - **Linear DNG (§3):** written by a small TIFF writer of our own, because the DNG needs
   IFD0 = thumbnail with a SubIFD for the full image.
   - IFD0 is an 8-bit **sRGB-encoded** thumbnail [I: the spec does not say how it is
@@ -427,7 +431,9 @@ processed color file embeds the internal RGB profile in the common case (rule 4)
 
 - **Q1.** The DNG digest: check against a real reference software DNG to see whether it matches the
   DNG specification's NewRawImageDigest.
-- **Q2.** When BigTIFF is selected: user option, size threshold, or never.
+- **Q2.** When the original selects BigTIFF: user option, size threshold, or never.
+  **Ours decided:** automatically above 0xF000_0000 uncompressed pixel bytes (§5b). The
+  original's rule only matters for matching its file layout byte for byte.
 - **Q3.** The layout of the private `RAW + IR` and `FILM` tag blobs. Not needed unless we want to
   import the reference software settings.
 - **Q4.** The HiRePP downscale filter.
@@ -435,5 +441,8 @@ processed color file embeds the internal RGB profile in the common case (rule 4)
   ExtraSamples is written.
 - **Q6.** The JPEG and JPEG 2000 writer settings: quality, ratio and size modes exist. PDF
   and PSD are out of scope.
-- **Q7.** The legacy "SF6" IR layout used by the loader.
-- **Q8.** Whether the DNG writer also emits the IR plane.
+- **Q7.** The legacy "SF6" IR layout used by the loader. *Not needed by ScannerCraft (only for opening the reference software's older RAW + IR files); open for full coverage.*
+- **Q8.** Whether the reference software's DNG writer also emits the IR plane. **Ours decided:** never.
+  A DNG holds the color image only. With "48 Bit RAW + IR" and DNG chosen, the infrared
+  is saved beside it as `<name>_ir.tif`, a 16-bit single-channel TIFF, as for TIFF output
+  (test `raw_ir_writes_sibling_ir_and_dng_writes`).

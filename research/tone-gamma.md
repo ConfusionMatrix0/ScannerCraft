@@ -193,8 +193,20 @@ U[i] = clamp( g·U[i] + (w0 − g·U[i0]), 0, yw )
 The breakpoint samples themselves are not rewritten. In effect, the tone at input level `v_a`
 is moved to input position `x_a`, a "set this point to that brightness" operation.
 
-**Note:** the last breakpoint uses the value `yw` while U holds values relative to `yb`. That is
-consistent only when `tb = 0` (Q6).
+**Note [V]:** the reference software's last breakpoint uses the value `yw`, and clamps to `[0, yw]`,
+while U holds values relative to `yb`. That is consistent only when `tb = 0` (Q6).
+
+**Ours (2026-11-28):** the last breakpoint and the clamp use `yw − yb`, the top of U in its
+own terms: `P_last = (hi − lo, yw − yb)`, `U[i] = clamp(…, 0, yw − yb)`. With `tb = 0` this is
+identical to the original. With `tb > 0`, the reference software's form is visibly wrong, and
+`tb = 0.02` is the normal case: the automatics' target black (§2.8a), together with the
+neutral pipette's anchors.
+- Example: targets 0.02 / 0.98 and a do-nothing anchor (0.5 → 0.5). With `yw`, the upper
+  half ignores the white target (input 65000 → 65000 instead of 63711), then steps down
+  from 65534 to 64224 at the last level.
+- With `yw − yb`, the table is the same as without the anchor (test
+  `anchors_keep_the_white_target_when_target_black_is_above_zero`). Ours is therefore not
+  bit-exact with the original whenever anchors are active and `tb > 0`.
 
 ### 2.6 Caching [V]
 
@@ -399,7 +411,10 @@ side-by-side comparison with the reference software on the same E100 frame has n
 - **Q4.** UI meaning of the gating flags F1–F5 and the midtone-shape flag.
 - **Q5.** *Resolved (§2.7):* round half up in float32, `trunc(T[v] + 0.5)`, limited to the
   maximum level.
-- **Q6.** The anchor endpoint value when the target black is above 0 (possible original quirk).
+- **Q6.** The anchor endpoint value when the target black is above 0. **Resolved for ours
+  (2026-11-28):** the reference software's `yw` endpoint is a defect when `tb > 0`. Ours uses
+  `yw − yb` (§2.5 "Ours"), which matches the original at `tb = 0`. Whether the original
+  really shows the step was not checked against its output.
 - **Q7.** The application's default gamma preference (1.8 or 2.2?) and the 11-character key
   name.
 - **Q8.** Mostly answered: the §2.8a values apply to slides as well (saved frames, §2.8a).

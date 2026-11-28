@@ -481,8 +481,12 @@ An interrupted run can be resumed ("Continuing last archive run").
   the scanner's width-multiple-of-8 rule applies (protocol spec §3).
 - **Q3.** The exact rule for the prescan resolution: the pane-fit target, and how the
   whole-number request is chosen (266 for a 243.1 target).
-- **Q4.** How a fine-rotated frame is scanned: its bounding box, or a larger area for
-  rotating afterwards.
+- **Q4.** How the original scans a fine-rotated frame: its bounding box, or a larger area
+  for rotating afterwards. **Ours decided (2026-11-28):** the axis-aligned bounding box of
+  the turned frame (`Frame::bbox_pixels`: the four corners turned about the frame's centre,
+  floored and ceiled to whole pixels, clamped to the scan area), straightened afterwards
+  into the frame's own size (scale/rotate spec §2a). RAW output scans and saves only the
+  unturned rectangle.
 - **Q5.** *Mostly resolved:* output color management, final scaling and rotation (fine angle,
   quarter turns, flips) run last, after all filters (pipeline-order spec §1.1).
 - **Q6.** The reflective prescan sub-area (offset 27/44 px at 120 ppi): its source and

@@ -76,7 +76,9 @@ out_i = (int)( (c3_i − c_i)·Wt[g] + c_i + 0.5 )
 **Notes:**
 - Outside the shadow range (g > Ws) the weight is 0 and the pixel is unchanged.
 - g = 0 gives a division by zero in the original (f = ∞, so c3 is clamped to 65535 or NaN).
-  Wt[0] = 1, so this matters. A re-implementation should define f = 1 when g = 0 (Q2).
+  Wt[0] = 1, so this matters. **Ours:** f = 1 when g = 0 (no gain; the 10 % local stretch
+  and the desaturation still apply), `imgproc::shadows` [I]. Only pure-black grey pixels
+  are affected; any g ≥ 1 uses the formula above.
 - With sa = 0, the lifted shadows become fully grey before blending; sa = 100 keeps the
   full color.
 
@@ -87,5 +89,6 @@ out_i = (int)( (c3_i − c_i)·Wt[g] + c_i + 0.5 )
   builder: the grey image is partitioned into coarse `R × R` cells to collect per-cell
   `(min, max)`, upscaled back to full image size, and **Gaussian-blurred** so local
   contrast stretching stays smooth without hard square blocks.
-- **Q2.** The behaviour at g = 0 (see the note above).
+- **Q2.** The original's behaviour at g = 0 (see the note above). **Ours decided:** f = 1
+  (§3 notes). The original's result there (65535 or NaN) is a defect we do not reproduce.
 - **Q3.** Confirm the γ formula of §2 on hardware.

@@ -60,7 +60,11 @@ The original validates these and resets invalid values to the defaults.
 
   - r is the effective radius of §5, clamped to [0.1, 23].
   - Above r = 5 the kernel is truncated to 21×21.
-  - [I] Edge handling is unknown; clamp-to-edge is the recommended choice.
+  - The original's edge handling is not established [I]. **Ours:** clamp-to-edge. A tap
+    outside the image reads the nearest edge pixel (`x` clamped to `[0, w − 1]`, `y` to
+    `[0, h − 1]`). The 2-D kernel is applied as two 1-D passes (rows, then columns) with the
+    same weights, which gives the same result because the Gaussian is separable. The row
+    pass keeps float32 sums; the column pass rounds half up to 16 bits (`imgproc::local::blur`).
 - **M (local min/max):**
   - Built only when L < 1.
   - Two channels per pixel: the minimum and maximum of G over a **square window of
@@ -70,7 +74,11 @@ The original validates these and resets invalid values to the defaults.
     r = 1 gives R = 5, an 11 × 11 window.
   - Computed separably: the min/max along each row first, then the min/max of those along
     each column. The result is the same as the direct square window [V].
-  - The window reads into the bitmap's border margin. What fills that margin is not established; clamp-to-edge is recommended [I].
+  - The window reads into the bitmap's border margin. What fills that margin in the
+    original is not established [I]. **Ours:** clamp-to-edge, as for the blur, so the
+    window at an edge pixel covers only real pixels (`imgproc::local::min_max`).
+  - **Ours, GPU preview with several frames:** the frame edge counts as the image edge, so a
+    frame is sharpened as if cropped first, as the CPU path does (`detail_filters.wgsl`).
 - **Detail range:**
   - Only when T > 0: `dmin` and `dmax` are the minimum and maximum of |U − G| over the image.
   - If T = 0, set both to 0.
@@ -164,8 +172,10 @@ final scan.
 ## 6. Open questions
 
 - **Q1.** ~~The grey conversion weights.~~ Resolved: Rec. 601 with round-half-up (§2).
-- **Q2.** The preset table values and which table the GT-X980 uses. Only the structure is
-  needed; we will define our own values.
+- ~~**Q2.** The preset table values and which table the GT-X980 uses.~~ **Not needed
+  (2026-11-28):** ScannerCraft uses its own presets (§4a). The original's values stay
+  unknown.
 - **Q3.** Mostly resolved: the min/max window is square, (2R + 1)², with R = the blur
-  kernel size (§2) [V]. Still open: what fills the bitmap border margin that both the blur
-  and the window read at the image edges.
+  kernel size (§2) [V]. **Ours decided (2026-11-28):** clamp-to-edge for both the blur and
+  the window (§2). Still open, for bit-exact output at the image edges only: what fills the
+  original's border margin.

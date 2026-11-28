@@ -159,10 +159,21 @@ largest inscribed rectangle.
   - *Compatible* reproduces §2.2 exactly, including the separate high/low byte
     interpolation and the truncated π.
   - *Quality* (our addition) is true 16-bit Catmull-Rom about the image centre.
-- **Destination size [I: Q4]:** the same size as the source. §2.1 derives the target size
-  from the frame rectangle and resolution, not from the rotated bounding box, which
-  points the same way. Corners outside the source take the clamped border pixels, as in
-  the original.
+- **Destination size (ours, 2026-11-28):** the reference software's sizing is not established
+  [I: Q4]. Ours:
+  - **Straightening a turned frame** (export, `gui::worker`): the source is the frame's
+    axis-aligned bounding box (frames spec §4 step 2). It is turned by −angle about its
+    centre into a destination of the **frame's own size**: its unturned width × height
+    in source pixels, times output ppi ÷ source ppi, each rounded to nearest, minimum 1.
+    For an odd number of quarter turns the two are swapped. The output is the frame's
+    content upright, with nothing of the bounding box's surplus.
+  - **No frame size given** (CLI `process --angle`): the same size as the
+    source. §2.1 derives the target size from the frame rectangle and resolution, not
+    from the rotated bounding box, which points the same way.
+  - In both, destination pixels whose source falls outside the input take the clamped
+    border pixels, as in the original.
+  - RAW output (48 Bit RAW, 16 Bit RAW, + IR) has no fine rotation: the frame's
+    rectangle is saved as it is.
 
 ## 3. Open questions
 
@@ -172,6 +183,7 @@ largest inscribed rectangle.
 - **Q3.** Resolved: the rotation renderer is 1/16-pixel fixed-point bilinear with border
   clamping (§2.2). The 8-bit and grey paths were assumed to match the RGB16 path, not
   checked individually.
-- **Q4.** How the caller sizes the destination for a fine angle: the same size as the
-  source, or the rotated bounding box. Also, which 90° direction corresponds to
-  orientation +1.
+- **Q4.** How the original sizes the destination for a fine angle: the same size as the
+  source, or the rotated bounding box. **Ours decided (2026-11-28, §2a "Destination
+  size").** Still open: which 90° direction corresponds to the reference software's orientation +1
+  (a side-by-side check in both programs, README "Pending hardware checks").

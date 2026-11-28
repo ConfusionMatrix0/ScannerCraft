@@ -154,11 +154,17 @@ decoder.
 
 ## Open questions
 
-- **Q1**: Should Linear DNG `Compression = 7` (Lossless JPEG) also have a pure-Rust decoder inside
-  `crates/filein/src/dng.rs` so Linear DNGs open without invoking `scannercraft-raw-decoder` even
-  when compressed? (Currently Uncompressed Linear DNG decodes in-process; Lossless JPEG Linear
-  DNG falls through to `scannercraft-raw-decoder`.)
-- **Q2**: Should camera RAW white-balance mode (`as-shot` vs `unity`) be exposed in the GUI
-  Options dialog?
-- **Q3**: Should `Image16` preserve embedded ICC profiles or camera color matrices from RAW files
-  for optional CMS input-profile selection?
+Decided by the user on 2026-11-28; each is to be implemented, then moved into the sections
+above.
+
+- **Q1 → decided: yes.** Linear DNG `Compression = 7` (Lossless JPEG) gets a pure-Rust decoder
+  in `crates/filein/src/dng.rs`, so compressed Linear DNGs (including the ones `fileout`
+  writes) open in-process without `scannercraft-raw-decoder`. Uncompressed Linear DNG
+  already decodes in-process. *Not implemented yet.*
+- **Q2 → decided: yes.** The camera RAW white-balance mode (`as-shot` or `unity`) becomes a
+  setting in the GUI's Options dialog, passed to the companion decoder; the manifest value
+  is the default. *Not implemented yet.*
+- **Q3 → decided: yes.** An ICC profile embedded in an opened file is kept with the loaded
+  image and offered as the input profile for color management, like the reference software's "use
+  embedded profile" (CMS spec §4.1 step 1). Camera RAW color matrices are covered only if
+  the companion decoder emits a profile. *Not implemented yet.*
