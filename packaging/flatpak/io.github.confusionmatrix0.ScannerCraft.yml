@@ -37,6 +37,7 @@ modules:
       - install -Dm755 target/release/scannercraft-cli /app/bin/scannercraft-cli
       - install -Dm755 target/release/scannercraft-raw-decoder /app/bin/scannercraft-raw-decoder
       - install -Dm644 profiles.filmdb /app/share/scannercraft/profiles.filmdb
+      - install -Dm644 slides.filmdb /app/share/scannercraft/slides.filmdb
       - install -Dm644 decoders/rawler.ron /app/share/scannercraft/decoders/rawler.ron
       - install -Dm644 THIRD-PARTY-NOTICES.md /app/share/scannercraft/THIRD-PARTY-NOTICES.md
       - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.desktop /app/share/applications/io.github.confusionmatrix0.ScannerCraft.desktop

@@ -122,9 +122,10 @@ pub struct Chain {
 pub const RUNTIME_KERNEL: Kernel = Kernel::Lanczos3;
 
 /// Slide film color (color adjust spec §3b).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FilmColor {
-    pub film: imgproc::slidefilm::SlideFilm,
+    /// Spectral dye density curves `[cyan, magenta, yellow]`, 400..750 nm in 5 nm steps.
+    pub dyes: [[f32; imgproc::slidefilm::N]; 3],
     /// Mix of film color and input, 0..1.
     pub strength: f32,
     /// Width of the modelled scanner channels in nm.
@@ -132,12 +133,16 @@ pub struct FilmColor {
 }
 
 impl FilmColor {
-    pub fn new(film: imgproc::slidefilm::SlideFilm, strength: f32) -> Self {
+    pub fn from_profile(profile: &imgproc::slidefilm::SlideProfile, strength: f32) -> Self {
         Self {
-            film,
+            dyes: profile.dyes,
             strength,
-            channel_fwhm_nm: imgproc::slidefilm::DEFAULT_CHANNEL_FWHM_NM,
+            channel_fwhm_nm: profile.channel_fwhm_nm,
         }
+    }
+
+    pub fn cache_key(&self) -> u64 {
+        imgproc::slidefilm::dye_cache_key(&self.dyes, self.channel_fwhm_nm)
     }
 }
 
@@ -291,7 +296,7 @@ impl Chain {
         let raw = match &self.film_color {
             Some(fc) => {
                 film_colored = timed(&mut rep, "film color", || {
-                    imgproc::slidefilm::DyeLut::cached(fc.film, fc.channel_fwhm_nm)
+                    imgproc::slidefilm::DyeLut::cached(&fc.dyes, fc.channel_fwhm_nm)
                         .apply(raw, fc.strength)
                 });
                 &film_colored

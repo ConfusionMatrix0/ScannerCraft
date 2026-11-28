@@ -18,7 +18,6 @@ pub mod negative;
 pub mod shadows;
 pub mod sharpen;
 pub mod slidefilm;
-pub mod slidefilm_dyes;
 pub mod softdust;
 pub mod tone;
 

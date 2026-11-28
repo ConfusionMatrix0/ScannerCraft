@@ -30,6 +30,8 @@ use crate::state::{
 /// One frame's part of a preview: its area in preview pixels and its chain.
 pub struct FrameJob {
     pub rect: (u32, u32, u32, u32),
+    /// Oriented bounding box in preview source pixels when the frame is rotated (`angle != 0`).
+    pub obb: Option<gpu::FrameObb>,
     pub chain: Chain,
 }
 
@@ -56,6 +58,7 @@ pub enum Task {
         dpi: u32,
         settings: Box<FrameSettings>,
         film_db: Arc<imgproc::negative::db::FilmProfileDb>,
+        slide_db: Arc<imgproc::slidefilm::SlideProfileDb>,
         orientation: Orientation,
     },
     /// Zoom prescan of a single normalised region at `dpi` (frames/prescan spec §2.4).
@@ -69,6 +72,7 @@ pub enum Task {
         rect: [f32; 4],
         settings: Box<FrameSettings>,
         film_db: Arc<imgproc::negative::db::FilmProfileDb>,
+        slide_db: Arc<imgproc::slidefilm::SlideProfileDb>,
         orientation: Orientation,
         with_ir: bool,
         /// Also scan a long-exposure pass for the Exposure Merge preview.
@@ -114,6 +118,7 @@ pub struct Export {
     pub output: Output,
     pub orientation: Orientation,
     pub film_db: Arc<imgproc::negative::db::FilmProfileDb>,
+    pub slide_db: Arc<imgproc::slidefilm::SlideProfileDb>,
 }
 
 /// What the Scanner Status panel shows (frames/prescan spec §2.5).
@@ -309,7 +314,11 @@ fn live_view_filtered(
     side: u32,
     orientation: Orientation,
     backdrop: Option<&egui::ColorImage>,
-    filter: Option<(&FrameSettings, &imgproc::negative::db::FilmProfileDb)>,
+    filter: Option<(
+        &FrameSettings,
+        &imgproc::negative::db::FilmProfileDb,
+        &imgproc::slidefilm::SlideProfileDb,
+    )>,
 ) -> egui::ColorImage {
     let (w, h) = (img.width(), img.height());
     let step = (w.max(h) as f32 / side as f32).ceil().max(1.0) as u32;
@@ -361,7 +370,7 @@ fn live_view_filtered(
     // When a filter chain is provided, subsample the scanned rows into a small RGB16 image
     // and run the active frame's actual pipeline (selected film stock, monochrome/linear,
     // exposure, gradation, picture settings, CC, etc.) so live prescans match the preview.
-    if let Some((settings, db)) = filter
+    if let Some((settings, db, sdb)) = filter
         && ch == 3
     {
         let mut sub_data = Vec::with_capacity((ow * oh_scanned * 3) as usize);
@@ -391,7 +400,7 @@ fn live_view_filtered(
                 has_long: false,
                 detail_tools: false,
             };
-            let chain = build::chain(&s, t, None, db);
+            let chain = build::chain(&s, t, None, db, sdb);
             if let Ok((proc_sub, _)) = chain.run(&sub, None) {
                 for sy in 0..oh_scanned as usize {
                     let row = proc_sub.row(sy as u32);
@@ -498,13 +507,32 @@ fn live_view_filtered(
     egui::ColorImage::from_rgb([dw, dh], &dst)
 }
 
-fn paste(dst: &mut Image16, src: &Image16, x: u32, y: u32) {
+fn paste(dst: &mut Image16, src: &Image16, x: u32, y: u32, obb: Option<gpu::FrameObb>) {
     let ch = dst.channels() as usize;
-    for r in 0..src.height().min(dst.height().saturating_sub(y)) {
-        let w = src.width().min(dst.width().saturating_sub(x)) as usize;
-        let s = &src.row(r)[..w * ch];
-        let d = dst.row_mut(y + r);
-        d[x as usize * ch..x as usize * ch + w * ch].copy_from_slice(s);
+    let h = src.height().min(dst.height().saturating_sub(y));
+    let w = src.width().min(dst.width().saturating_sub(x));
+    match obb {
+        None => {
+            for r in 0..h {
+                let s = &src.row(r)[..w as usize * ch];
+                let d = dst.row_mut(y + r);
+                d[x as usize * ch..x as usize * ch + w as usize * ch].copy_from_slice(s);
+            }
+        }
+        Some(o) => {
+            for r in 0..h {
+                let sy = y + r;
+                let s = src.row(r);
+                let d = dst.row_mut(sy);
+                for c in 0..w {
+                    if o.contains(x + c, sy) {
+                        let si = c as usize * ch;
+                        let di = (x + c) as usize * ch;
+                        d[di..di + ch].copy_from_slice(&s[si..si + ch]);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -709,7 +737,7 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
                             });
                             let pre_chain = Chain {
                                 multi_exposure: f.chain.multi_exposure.clone(),
-                                film_color: f.chain.film_color,
+                                film_color: f.chain.film_color.clone(),
                                 tone_input: f.chain.tone_input.clone(),
                                 dust: f.chain.dust.clone(),
                                 dust_region: f.chain.dust_region,
@@ -729,7 +757,7 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
                                 c_part.clone()
                             } else {
                                 let mut full = (*base_img).clone();
-                                paste(&mut full, &c_part, x, y);
+                                paste(&mut full, &c_part, x, y, f.obb);
                                 Arc::new(full)
                             };
                             cache.post_dust = Some((pd_key.clone(), full_pd.clone()));
@@ -789,10 +817,10 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
                 }
             }
         };
-        if full_cover {
+        if full_cover && f.obb.is_none() {
             single_part = Some(part.clone());
         } else if let Some(dst) = img.as_mut() {
-            paste(dst, &part, x, y);
+            paste(dst, &part, x, y, f.obb);
         }
         used.insert(key, part);
     }
@@ -855,12 +883,14 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     dpi,
                     settings,
                     film_db,
+                    slide_db,
                     orientation,
                 } => prescan(
                     holder,
                     dpi,
                     &settings,
                     &film_db,
+                    &slide_db,
                     orientation,
                     &msg_tx,
                     &ctx,
@@ -874,6 +904,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     rect,
                     settings,
                     film_db,
+                    slide_db,
                     orientation,
                     with_ir,
                     with_long,
@@ -885,6 +916,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     rect,
                     &settings,
                     &film_db,
+                    &slide_db,
                     orientation,
                     with_ir,
                     with_long,
@@ -970,7 +1002,11 @@ struct Reporter<'a> {
     backdrop: Option<egui::ColorImage>,
     /// Optional active frame settings + film DB so live prescans and Scanner Status previews
     /// apply the frame's full filter chain in real time.
-    filter: Option<(&'a FrameSettings, &'a imgproc::negative::db::FilmProfileDb)>,
+    filter: Option<(
+        &'a FrameSettings,
+        &'a imgproc::negative::db::FilmProfileDb,
+        &'a imgproc::slidefilm::SlideProfileDb,
+    )>,
     /// When false, status progress updates continue without overwriting the live thumbnail
     /// (e.g. during an infrared or long-exposure pass).
     emit_live: bool,
@@ -1150,6 +1186,7 @@ fn prescan(
     dpi: u32,
     settings: &FrameSettings,
     film_db: &imgproc::negative::db::FilmProfileDb,
+    slide_db: &imgproc::slidefilm::SlideProfileDb,
     orientation: Orientation,
     tx: &Sender<Msg>,
     ctx: &egui::Context,
@@ -1165,7 +1202,7 @@ fn prescan(
         true,
         [0.0, 0.0, 1.0, 1.0],
     );
-    rep.filter = Some((settings, film_db));
+    rep.filter = Some((settings, film_db, slide_db));
     rep.status.title = format!("Prescan {dpi} PPI");
     rep.send(0.0, "Opening scanner");
     let mut s = scanner::open()?;
@@ -1193,6 +1230,7 @@ fn zoom_prescan(
     rect: [f32; 4],
     settings: &FrameSettings,
     film_db: &imgproc::negative::db::FilmProfileDb,
+    slide_db: &imgproc::slidefilm::SlideProfileDb,
     orientation: Orientation,
     with_ir: bool,
     with_long: bool,
@@ -1204,7 +1242,7 @@ fn zoom_prescan(
     let negative = settings.image_type == ImageType::Negative;
     let mut rep = Reporter::new(tx, ctx, stop, negative, orientation, true, rect);
     rep.backdrop = backdrop;
-    rep.filter = Some((settings, film_db));
+    rep.filter = Some((settings, film_db, slide_db));
     let do_ir = with_ir && holder != Holder::Reflective;
     rep.status.title = if do_ir {
         format!("HQ Preview {dpi} PPI (+IR)")
@@ -1495,7 +1533,7 @@ fn export(
         rep.status.title = format!("{} PPI \u{2192} {}", effective_ppi, path.display());
         rep.status.counter = Some((k + 1, n));
         rep.negative = s.image_type == ImageType::Negative;
-        rep.filter = (!is_raw).then_some((s, &e.film_db));
+        rep.filter = (!is_raw).then_some((s, &e.film_db, &e.slide_db));
         rep.emit_live = true;
         rep.send(
             base,
@@ -1606,7 +1644,7 @@ fn export(
                 has_long: long.is_some(),
                 detail_tools: true,
             };
-            let mut c = build::chain(s, t, me, &e.film_db);
+            let mut c = build::chain(s, t, me, &e.film_db, &e.slide_db);
             c.rotation = Some(build::rotation(e.orientation));
             c
         };
@@ -1906,6 +1944,7 @@ mod tests {
                 ..Default::default()
             },
             film_db: db,
+            slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
         };
         let (tx, _rx) = channel();
         let (msg, _) = export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
@@ -2131,6 +2170,7 @@ mod tests {
             },
             orientation: Orientation::default(),
             film_db: Arc::new(imgproc::negative::db::FilmProfileDb::new()),
+            slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
         };
         let (tx, _rx) = channel();
         let (_, paths) =
@@ -2179,6 +2219,7 @@ mod tests {
             },
             orientation: Orientation::default(),
             film_db: db,
+            slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
         };
         let (tx, rx) = channel();
         let (_, paths) =
@@ -2226,6 +2267,7 @@ mod tests {
             },
             orientation: Orientation::default(),
             film_db: Arc::new(imgproc::negative::db::FilmProfileDb::new()),
+            slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
         };
         let (tx, _rx) = channel();
         let (_, paths) =
@@ -2263,6 +2305,7 @@ mod tests {
         );
         let raw = Arc::new(raw);
         let db = imgproc::negative::db::FilmProfileDb::new();
+        let sdb = imgproc::slidefilm::SlideProfileDb::new();
 
         // 1. Cold analyze() (Tier 3 target)
         let t_analyze = Instant::now();
@@ -2309,7 +2352,8 @@ mod tests {
             base: base.clone(),
             frames: vec![FrameJob {
                 rect: (0, 0, w, h),
-                chain: build::chain(&s, target, None, &db),
+                obb: None,
+                chain: build::chain(&s, target, None, &db, &sdb),
             }],
             rotation: Rotation::default(),
         };
@@ -2323,7 +2367,7 @@ mod tests {
         // Warm slider drag in Mark mode: Detection 10 -> 14, Extension 3 -> 6
         s.soft_dust_detection = 14;
         s.soft_dust_extension = 6;
-        let chain_mark_14 = build::chain(&s, target, None, &db);
+        let chain_mark_14 = build::chain(&s, target, None, &db, &sdb);
         let t_chain_mark = Instant::now();
         let (proc_mark, rep_mark) = chain_mark_14.run(&raw, None).unwrap();
         println!(
@@ -2342,6 +2386,7 @@ mod tests {
             base: base.clone(),
             frames: vec![FrameJob {
                 rect: (0, 0, w, h),
+                obb: None,
                 chain: chain_mark_14,
             }],
             rotation: Rotation::default(),
@@ -2356,7 +2401,7 @@ mod tests {
 
         // Warm slider drag in Correct mode: Detection 14, Extension 6
         s.soft_dust_mode = crate::state::SoftDustMode::Correct;
-        let chain_corr = build::chain(&s, target, None, &db);
+        let chain_corr = build::chain(&s, target, None, &db, &sdb);
         let t_chain_corr = Instant::now();
         let (_, rep_corr) = chain_corr.run(&raw, None).unwrap();
         println!(

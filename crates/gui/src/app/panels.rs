@@ -1366,19 +1366,114 @@ impl App {
 
     /// Slide film color from the film's dye spectra (color adjust spec §3b).
     fn slide_film_panel(&mut self, ui: &mut egui::Ui) {
-        use crate::state::SlideFilm;
+        let sdb = self.slide_db.clone();
         self.edit_settings(|s| {
-            ui.horizontal(|ui| {
-                ui.label("Film");
-                egui::ComboBox::from_id_salt("slide_film")
-                    .selected_text(s.slide_film.label())
-                    .show_ui(ui, |ui| {
-                        for f in SlideFilm::ALL {
-                            ui.selectable_value(&mut s.slide_film, f, f.label());
-                        }
+            let mut vendors = vec![crate::state::SLIDE_VENDOR_NONE];
+            vendors.extend(sdb.vendors());
+
+            if s.slide_vendor.is_empty() || !vendors.contains(&s.slide_vendor.as_str()) {
+                s.slide_vendor = crate::state::SLIDE_VENDOR_NONE.to_string();
+            }
+            let active = s.slide_vendor != crate::state::SLIDE_VENDOR_NONE;
+            let types = if active {
+                sdb.film_types(&s.slide_vendor)
+            } else {
+                Vec::new()
+            };
+            if active && !types.is_empty() && !types.contains(&s.slide_type.as_str()) {
+                s.slide_type = types[0].to_string();
+            }
+            let isos = if active {
+                sdb.isos(&s.slide_vendor, &s.slide_type)
+            } else {
+                Vec::new()
+            };
+            if active && !isos.is_empty() && !isos.contains(&s.slide_iso.as_str()) {
+                s.slide_iso = isos[0].to_string();
+            }
+
+            egui::Grid::new("slide_film_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Vendor");
+                    egui::ComboBox::from_id_salt("slide_vendor")
+                        .selected_text(s.slide_vendor.as_str())
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for &v in &vendors {
+                                if ui
+                                    .selectable_value(&mut s.slide_vendor, v.to_string(), v)
+                                    .changed()
+                                {
+                                    if v == crate::state::SLIDE_VENDOR_NONE {
+                                        s.slide_type.clear();
+                                        s.slide_iso.clear();
+                                    } else {
+                                        let next_types = sdb.film_types(v);
+                                        s.slide_type =
+                                            next_types.first().copied().unwrap_or("").to_string();
+                                        let next_isos = sdb.isos(v, &s.slide_type);
+                                        s.slide_iso =
+                                            next_isos.first().copied().unwrap_or("").to_string();
+                                    }
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    let active = s.slide_vendor != crate::state::SLIDE_VENDOR_NONE;
+                    ui.add_enabled_ui(active, |ui| {
+                        ui.label("Type");
                     });
-            });
-            ui.add_enabled_ui(s.slide_film != SlideFilm::None, |ui| {
+                    let types = if active {
+                        sdb.film_types(&s.slide_vendor)
+                    } else {
+                        Vec::new()
+                    };
+                    ui.add_enabled_ui(active && !types.is_empty(), |ui| {
+                        let type_text = if active { s.slide_type.as_str() } else { "—" };
+                        egui::ComboBox::from_id_salt("slide_type")
+                            .selected_text(type_text)
+                            .width(180.0)
+                            .show_ui(ui, |ui| {
+                                for &t in &types {
+                                    if ui
+                                        .selectable_value(&mut s.slide_type, t.to_string(), t)
+                                        .changed()
+                                    {
+                                        let next_isos = sdb.isos(&s.slide_vendor, t);
+                                        s.slide_iso =
+                                            next_isos.first().copied().unwrap_or("").to_string();
+                                    }
+                                }
+                            });
+                    });
+                    ui.end_row();
+
+                    ui.add_enabled_ui(active, |ui| {
+                        ui.label("ISO/ASA");
+                    });
+                    let isos = if active {
+                        sdb.isos(&s.slide_vendor, &s.slide_type)
+                    } else {
+                        Vec::new()
+                    };
+                    ui.add_enabled_ui(active && !isos.is_empty(), |ui| {
+                        let iso_text = if active { s.slide_iso.as_str() } else { "—" };
+                        egui::ComboBox::from_id_salt("slide_iso")
+                            .selected_text(iso_text)
+                            .width(180.0)
+                            .show_ui(ui, |ui| {
+                                for &iso in &isos {
+                                    ui.selectable_value(&mut s.slide_iso, iso.to_string(), iso);
+                                }
+                            });
+                    });
+                    ui.end_row();
+                });
+
+            let active = s.slide_vendor != crate::state::SLIDE_VENDOR_NONE;
+            ui.add_enabled_ui(active, |ui| {
                 slider_row_def(
                     ui,
                     "Strength",
@@ -1390,6 +1485,16 @@ impl App {
                 );
             });
         });
+        ui.add_space(4.0);
+        if ui
+            .add(small_btn(touch(ui), "Edit / Save Custom Profile…"))
+            .on_hover_text(
+                "View, tune, or create a custom slide film dye profile, saved to slides.filmdb in the ScannerCraft settings folder",
+            )
+            .clicked()
+        {
+            self.open_slide_profile_editor();
+        }
     }
 
     fn negative_panel(&mut self, ui: &mut egui::Ui) {
@@ -3230,6 +3335,7 @@ impl eframe::App for App {
         self.focus_tune_window(&ctx);
         self.metadata_window(&ctx);
         self.neg_profile_editor_window(&ctx);
+        self.slide_profile_editor_window(&ctx);
         self.debug_screenshot(&ctx);
         self.track_history(&ctx);
         if self.dirty {

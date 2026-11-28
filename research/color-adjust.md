@@ -242,11 +242,22 @@ descreening and before the tone input (order spec step 2b). It runs only for Pos
 frames whose Slide Film panel names a film, and only when the strength is
 above 0. Grey (1-channel) data passes unchanged. RAW output skips it.
 
-**Films.** Dye spectral densities come from the MIT-licensed spectral_film_lut data (see
-THIRD-PARTY-NOTICES.md). `tools/import_slide_dyes.py` resamples them into
-`slidefilm_dyes.rs`: cyan, magenta and yellow dye, 400..750 nm in 5 nm steps (71
-samples), linear interpolation, end values held outside the measured range, clipped at
-0. Films available: Kodachrome 64 and Ektachrome 100D.
+**Films & external storage (`slides.filmdb`, `SLIDEDB 1`).** Like negative profiles
+(`profiles.filmdb`), slide film profiles are stored outside the application binary in a
+plain-text, tab-separated `SLIDEDB 1` database (`slides.filmdb`), keyed by
+`(Vendor, Type, ISO/ASA)`. Each record holds `SLIDE <vendor> <type> <iso>`, `IR_MODE`
+(`kodachrome` or `slide`), `FWHM <nm>` (default `70.0`), and three 71-sample rows
+(`CYAN`, `MAGENTA`, `YELLOW`) over 400..750 nm in 5 nm steps. User-created or edited
+profiles are saved to `slides.filmdb` in the ScannerCraft config folder and merged on top
+of the shipped database, keeping shipped base profiles protected and revertible.
+
+Shipped stocks:
+- **Kodak:** Kodachrome 64 (`IR_MODE kodachrome`) and Ektachrome 100D (derived from the
+  MIT-licensed `spectral_film_lut` data; see `THIRD-PARTY-NOTICES.md`).
+- **Fujifilm:** Velvia 50 (`AF3-0221E2`), Velvia 100 (`AF3-202E`), Provia 100F (RDP III;
+  Provia 400F shares the same dye curves), and Astia 100F (RAP 100F, from the Fujifilm
+  Professional Film Data Guide), digitized from Fujifilm's published Spectral Dye Density
+  Curves.
 
 **Model.** All in f64 while building the table. Index i runs over the 71 wavelengths λ_i.
 
@@ -291,18 +302,21 @@ than 4096 pixels. Then:
 
 | Control | Range | Default |
 |---|---|---|
-| Film (Slide Film panel) | None, Kodachrome 64, Ektachrome 100D | None |
+| Vendor (Slide Film panel) | `None` or any vendor in `slides.filmdb` (`Fujifilm`, `Kodak`, custom…) | `None` |
+| Type | Film types under the selected vendor (`Velvia`, `Provia`, `Astia`, `Kodachrome`, `Ektachrome`, …) | — |
+| ISO/ASA | ISO/ASA entries under `(Vendor, Type)` (`50`, `100`, `100F`, `64`, `100D`, …) | — |
 | Strength | 0..100 % | 100 % |
+| Edit / Save Custom Profile… | Opens the Slide Profile Editor (`slides.filmdb` in config dir) to inspect, tune (per-dye shift/width/density, FWHM, IR mode), paste/import curves, save, delete, or revert custom profiles | — |
 
-- Our Image Type menu has only Positive and Negative; Kodachrome is chosen here as a film.
-  Kodachrome 64 also switches infrared dust removal to its Kodachrome mode (infrared dust
-  removal spec). Frames saved with the former Kodachrome image type load as Positive with
-  no film. The panel is hidden for Negative frames and RAW output; its Reset restores None
-  and 100 %.
-- CLI: `--slide-film none|kodachrome64|ektachrome100d` (default: none), `--film-strength`
-  (percent) and `--channel-width` (w in nm, 10..200). As in the app, `--film slide` with
-  `--slide-film kodachrome64` also selects the Kodachrome infrared dust mode (`process` and
-  `clean`); the former `--film kodachrome` was removed 2026-11-26.
+- Our Image Type menu has only Positive and Negative; slide stocks are chosen here by
+  Vendor / Type / ISO. Profiles marked `IR_MODE kodachrome` (Kodachrome 64) automatically
+  switch infrared dust removal to its Kodachrome mode (infrared dust removal spec). The
+  panel is hidden for Negative frames and RAW output; its Reset restores `None` and 100 %.
+- CLI: `--slide-film <name>` accepts any stock in `slides.filmdb` by slug (`kodachrome64`,
+  `ektachrome100d`, `velvia50`, `velvia100`, `provia100f`, `astia100f`, …) or
+  `Vendor/Type/ISO` (`Fujifilm/Velvia/50`); `--film-strength` (percent) and optional
+  `--channel-width` (w in nm, 10..200). Profiles with `IR_MODE kodachrome` automatically
+  select the Kodachrome infrared dust mode (`process` and `clean`).
 
 **Choosing w** [I]. The scanner's channel responses are unknown, and they control how much
 color the model adds. On a Kodachrome 64 test slide (Taos street scene, per-channel
@@ -328,4 +342,4 @@ same scan gave chroma 8.5 and sky 38.0, −0.4, −22.1.
 - **Q2.** What "ACR" (−50…50) does. Likely "adaptive color restoration"; not established.
 - **Q3.** Whether SCC also supports Lab or grey input (only RGB8/RGB16 instances seen).
 - **Q4.** (§3b) The scanner's true channel responses. A measured set (for example from an IT8 slide target, or a monochromator) would replace the Gaussian model and its width w; with it, the Kodachrome and E-6 renderings could be checked against spectrophotometer readings of the same slides.
-- **Q5.** (§3b) More stocks (Velvia 50, Provia 100F and others in the same dataset), and whether grey balance should follow the film's own neutral scale instead of scanner-neutral.
+- **Q5.** (§3b) Whether grey balance should follow the film's own neutral scale instead of scanner-neutral. [HW, 2026-11-27] Velvia 50 (RVP 50) tested on four 2400 ppi 645 raw scans (`testdata/rvp50-2026-11-27/Image_01..04_rvp.tif`): with w = 70 nm, mean CIELab chroma rises from 19.8 / 16.9 / 10.1 / 10.6 (no film) to 28.9 / 24.7 / 14.5 / 15.4 while keeping whites and skin tones neutral. Velvia 50, Velvia 100, Provia 100F, and Astia 100F added from Fujifilm's published Spectral Dye Density Curves.

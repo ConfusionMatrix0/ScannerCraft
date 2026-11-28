@@ -140,24 +140,43 @@ pub(crate) enum FilmArg {
     Slide,
 }
 
-/// Slide film color (color adjust spec §3b).
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum SlideFilmArg {
-    None,
-    Kodachrome64,
-    Ektachrome100d,
+/// Load the external slide film database (`slides.filmdb`) from `SCANNERCRAFT_SLIDEDB`,
+/// next to the executable, or the current working directory.
+pub(crate) fn load_slide_db() -> imgproc::slidefilm::SlideProfileDb {
+    let mut db = imgproc::slidefilm::SlideProfileDb::new();
+    let mut paths = Vec::new();
+    if let Ok(p) = std::env::var("SCANNERCRAFT_SLIDEDB") {
+        paths.push(PathBuf::from(p));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        paths.push(dir.join("slides.filmdb"));
+        if let Some(root) = dir.parent().and_then(|p| p.parent()) {
+            paths.push(root.join("slides.filmdb"));
+        }
+    }
+    paths.push(PathBuf::from("slides.filmdb"));
+    for p in paths {
+        if p.exists()
+            && let Ok(loaded) = imgproc::slidefilm::SlideProfileDb::load_file(&p)
+        {
+            db.merge(loaded);
+            break;
+        }
+    }
+    db
 }
 
-/// Infrared dust removal mode, as the app chooses it: Kodachrome's dyes absorb infrared,
-/// so a slide with Kodachrome 64 chosen gets the Kodachrome mode (infrared dust removal
-/// spec §2a).
+/// Infrared dust removal mode, as the app chooses it: slide profiles with `ir_absorbs`
+/// (Kodachrome K-14) use the Kodachrome mode (infrared dust removal spec §2a).
 pub(crate) fn dust_mode(
     film: FilmArg,
-    slide_film: Option<SlideFilmArg>,
+    slide_profile: Option<&imgproc::slidefilm::SlideProfile>,
 ) -> imgproc::dust::FilmMode {
-    match (film, slide_film) {
+    match (film, slide_profile) {
         (FilmArg::Negative, _) => imgproc::dust::FilmMode::Negative,
-        (FilmArg::Slide, Some(SlideFilmArg::Kodachrome64)) => imgproc::dust::FilmMode::Kodachrome,
+        (FilmArg::Slide, Some(p)) if p.ir_absorbs => imgproc::dust::FilmMode::Kodachrome,
         (FilmArg::Slide, _) => imgproc::dust::FilmMode::Slide,
     }
 }
@@ -180,9 +199,10 @@ struct CleanArgs {
     dpi: u32,
     #[arg(long, value_enum, default_value_t = FilmArg::Negative)]
     film: FilmArg,
-    /// The slide film; `kodachrome64` with `--film slide` uses the Kodachrome mode.
-    #[arg(long, value_enum)]
-    slide_film: Option<SlideFilmArg>,
+    /// Slide film name from `slides.filmdb` (e.g. `kodachrome64`, `velvia50`, or
+    /// `Fujifilm/Velvia/50`).
+    #[arg(long)]
+    slide_film: Option<String>,
     /// Detection strength, 1–20.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=20))]
     strength: u8,
@@ -443,6 +463,11 @@ fn clean(a: CleanArgs) -> Result<()> {
         fileout::load_tiff16(&a.rgb).with_context(|| format!("reading {}", a.rgb.display()))?;
     let ir =
         fileout::load_tiff16(&ir_path).with_context(|| format!("reading {}", ir_path.display()))?;
+    let slide_db = load_slide_db();
+    let slide_profile = a
+        .slide_film
+        .as_deref()
+        .and_then(|q| slide_db.find_by_name(q));
     let set = dust::Settings {
         strength: a.strength,
         size: a.size,
@@ -452,7 +477,7 @@ fn clean(a: CleanArgs) -> Result<()> {
         } else {
             dust::Repair::Inpaint
         },
-        mode: dust_mode(a.film, a.slide_film),
+        mode: dust_mode(a.film, slide_profile),
         dpi: a.dpi,
         offset: a.offset,
         ..dust::Settings::default()

@@ -39,6 +39,19 @@ struct PreParams {
     c2g_w0: vec4<f32>, // [l0, l1, l2, l3]
     c2g_w1: vec4<f32>, // [l4, l5, wr, wg]
     c2g_t: vec4<f32>,  // [wb, tint_r*amt, tint_g*amt, tint_b*amt]
+    obb_c: vec4<f32>,  // [cx, cy, hx, hy] in source pixels
+    obb_r: vec4<f32>,  // [cos_a, sin_a, has_obb, 0.0]
+}
+
+fn in_obb(x: u32, y: u32, obb_c: vec4<f32>, obb_r: vec4<f32>) -> bool {
+    if (obb_r.z < 0.5) {
+        return true;
+    }
+    let dx = f32(x) + 0.5 - obb_c.x;
+    let dy = f32(y) + 0.5 - obb_c.y;
+    let u = dx * obb_r.x + dy * obb_r.y;
+    let v = -dx * obb_r.y + dy * obb_r.x;
+    return abs(u) <= obb_c.z && abs(v) <= obb_c.w;
 }
 
 @group(0) @binding(0) var<uniform> p: PreParams;
@@ -204,7 +217,8 @@ fn pre_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
     let frame_only = (p.flags & 128u) != 0u;
     let in_frame = !base_only
         && sx >= p.fx0 && sx < p.fx1
-        && sy >= p.fy0 && sy < p.fy1;
+        && sy >= p.fy0 && sy < p.fy1
+        && in_obb(sx, sy, p.obb_c, p.obb_r);
     if (frame_only && !in_frame) {
         return;
     }
@@ -292,6 +306,8 @@ struct PostParams {
     sat_protect: u32,
     _pad0: u32,
     _pad1: u32,
+    obb_c: vec4<f32>, // [cx, cy, hx, hy] in source pixels
+    obb_r: vec4<f32>, // [cos_a, sin_a, has_obb, 0.0]
 }
 
 @group(0) @binding(0) var<uniform> q: PostParams;
@@ -366,7 +382,9 @@ fn post_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let in_frame = sx >= q.fx0 && sx < q.fx1 && sy >= q.fy0 && sy < q.fy1;
+    let in_frame = sx >= q.fx0 && sx < q.fx1
+        && sy >= q.fy0 && sy < q.fy1
+        && in_obb(sx, sy, q.obb_c, q.obb_r);
     if ((q.flags & 8u) != 0u && !in_frame) {
         return;
     }

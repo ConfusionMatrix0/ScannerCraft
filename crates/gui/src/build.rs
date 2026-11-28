@@ -12,6 +12,7 @@ use imgproc::grain::GrainReduction;
 use imgproc::multiexp::{self, MultiExposure};
 use imgproc::negative::{self, Profile, db::FilmProfileDb};
 use imgproc::sharpen::Sharpen;
+use imgproc::slidefilm::{SlideProfile, SlideProfileDb};
 use imgproc::softdust;
 use imgproc::tone::auto::AutoOptions;
 use imgproc::tone::gradation::{ChannelTone, Gradation};
@@ -133,6 +134,82 @@ pub fn load_film_db() -> FilmProfileDb {
         db.merge(loaded);
     }
     db
+}
+
+/// Where the user's custom slide film profile database is saved: `slides.filmdb` in the
+/// ScannerCraft config folder.
+pub fn user_slide_db_path() -> std::path::PathBuf {
+    crate::persist::config_dir().join("slides.filmdb")
+}
+
+/// Load the base (shipped) slide film database (`slides.filmdb`) without user overrides.
+pub fn load_base_slide_db() -> SlideProfileDb {
+    let mut db = SlideProfileDb::new();
+    if let Some(explicit) = std::env::var_os("SCANNERCRAFT_SLIDEDB") {
+        let p = std::path::PathBuf::from(explicit);
+        if let Ok(loaded) = SlideProfileDb::load_file(&p) {
+            db.merge(loaded);
+        }
+        return db;
+    }
+    let mut paths = Vec::new();
+    paths.push(std::path::PathBuf::from(
+        "/app/share/scannercraft/slides.filmdb",
+    ));
+    paths.push(std::path::PathBuf::from(
+        "/usr/share/scannercraft/slides.filmdb",
+    ));
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        paths.push(
+            std::path::PathBuf::from(xdg)
+                .join("scannercraft")
+                .join("slides.filmdb"),
+        );
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        if let Some(contents) = dir.parent() {
+            paths.push(contents.join("Resources").join("slides.filmdb"));
+        }
+        if let Some(root) = dir.parent().and_then(|p| p.parent()) {
+            paths.push(root.join("slides.filmdb"));
+        }
+        paths.push(dir.join("slides.filmdb"));
+    }
+    paths.push(std::path::PathBuf::from("slides.filmdb"));
+    for p in paths {
+        if p.exists()
+            && let Ok(loaded) = SlideProfileDb::load_file(&p)
+        {
+            db.merge(loaded);
+        }
+    }
+    db
+}
+
+/// Load the external slide film database (`slides.filmdb`) plus the user's custom slide
+/// profiles ([`user_slide_db_path`]).
+pub fn load_slide_db() -> SlideProfileDb {
+    let mut db = load_base_slide_db();
+    let user_path = user_slide_db_path();
+    if user_path.exists()
+        && let Ok(loaded) = SlideProfileDb::load_file(&user_path)
+    {
+        db.merge(loaded);
+    }
+    db
+}
+
+/// Look up the active slide film profile in `slide_db`, or `None` when disabled.
+pub fn slide_profile<'a>(
+    slide_db: &'a SlideProfileDb,
+    s: &FrameSettings,
+) -> Option<&'a SlideProfile> {
+    if s.slide_vendor.is_empty() || s.slide_vendor == crate::state::SLIDE_VENDOR_NONE {
+        return None;
+    }
+    slide_db.get(&s.slide_vendor, &s.slide_type, &s.slide_iso)
 }
 
 /// Select the negative film profile from `db` for the frame's Negative panel settings.
@@ -290,24 +367,27 @@ fn frame_automatics(s: &FrameSettings) -> AutoOptions {
 
 /// The frame's processing chain, without the final orientation (see [`rotation`]).
 /// Slide film color for Positive frames (color adjust spec §3b).
-pub fn film_color(s: &FrameSettings) -> Option<pipeline::chain::FilmColor> {
-    use crate::state::SlideFilm;
-    use imgproc::slidefilm::SlideFilm as Film;
+pub fn film_color(
+    s: &FrameSettings,
+    slide_db: &SlideProfileDb,
+) -> Option<pipeline::chain::FilmColor> {
     if s.image_type == ImageType::Negative || s.slide_film_strength <= 0.0 {
         return None;
     }
-    let film = match s.slide_film {
-        SlideFilm::None => return None,
-        SlideFilm::Kodachrome64 => Film::Kodachrome64,
-        SlideFilm::Ektachrome100D => Film::Ektachrome100D,
-    };
-    Some(pipeline::chain::FilmColor::new(
-        film,
+    let profile = slide_profile(slide_db, s)?;
+    Some(pipeline::chain::FilmColor::from_profile(
+        profile,
         (s.slide_film_strength / 100.0).min(1.0),
     ))
 }
 
-pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) -> Chain {
+pub fn chain(
+    s: &FrameSettings,
+    t: Target,
+    me: Option<f64>,
+    db: &FilmProfileDb,
+    slide_db: &SlideProfileDb,
+) -> Chain {
     // The tone filter (tone spec §2): the Histogram tool adds manual levels when the
     // automatics are off, its per-channel midtone (positive brightens, so M = −v/100 [our
     // mapping]) and the neutral pipette anchors. (Picture Settings do not feed it; they are
@@ -354,13 +434,16 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
             DustMode::LightenOnly => dust::Repair::GainOnly,
             DustMode::Mark => dust::Repair::Mark,
         },
-        // Kodachrome's dyes absorb infrared: its dust mode follows the Slide Film panel
-        mode: match (s.image_type, s.slide_film) {
-            (ImageType::Negative, _) => dust::FilmMode::Negative,
-            (ImageType::Positive, crate::state::SlideFilm::Kodachrome64) => {
-                dust::FilmMode::Kodachrome
+        // Kodachrome's dyes absorb infrared: its dust mode follows the Slide Film profile
+        mode: match s.image_type {
+            ImageType::Negative => dust::FilmMode::Negative,
+            ImageType::Positive => {
+                if slide_profile(slide_db, s).is_some_and(|p| p.ir_absorbs) {
+                    dust::FilmMode::Kodachrome
+                } else {
+                    dust::FilmMode::Slide
+                }
             }
-            (ImageType::Positive, _) => dust::FilmMode::Slide,
         },
         dpi: t.dpi,
         ..Default::default()
@@ -419,7 +502,7 @@ pub fn chain(s: &FrameSettings, t: Target, me: Option<f64>, db: &FilmProfileDb) 
 
     Chain {
         multi_exposure,
-        film_color: film_color(s),
+        film_color: film_color(s, slide_db),
         tone_input: tone_input(s, db),
         dust,
         dust_region: s.dust_mask.to_imgproc(),
@@ -480,6 +563,7 @@ pub fn compute_auto_levels(
     crop: &Image16,
     s: &FrameSettings,
     db: &FilmProfileDb,
+    slide_db: &SlideProfileDb,
 ) -> Option<([f32; 3], [f32; 3])> {
     let is_mono_neg = is_bw_negative(s, db);
     let is_mono = is_mono_neg || s.depth.is_gray();
@@ -489,7 +573,7 @@ pub fn compute_auto_levels(
         ..Default::default()
     });
     let pre = Chain {
-        film_color: film_color(s),
+        film_color: film_color(s, slide_db),
         tone_input: tone_input(s, db),
         cms_in,
         ..Default::default()
@@ -582,11 +666,16 @@ pub fn cms_in(s: &FrameSettings, db: &FilmProfileDb) -> Option<CmsSettings> {
 /// Evaluate a single raw scanner RGB pixel through the pre-gradation stages (tone input,
 /// negative input CMS and color-to-grey) so Shadow, Highlight, and Neutral pipettes
 /// sample in the exact `0..1` input space seen by Histogram and Gradation.
-pub fn pre_gradation_rgb(raw: [u16; 3], s: &FrameSettings, db: &FilmProfileDb) -> [f32; 3] {
+pub fn pre_gradation_rgb(
+    raw: [u16; 3],
+    s: &FrameSettings,
+    db: &FilmProfileDb,
+    slide_db: &SlideProfileDb,
+) -> [f32; 3] {
     // The stages before gradation, decided exactly as in [`chain`]: tone input, input
     // color management and color-to-grey (order spec steps 3, 6 and 8a).
     let c = Chain {
-        film_color: film_color(s),
+        film_color: film_color(s, slide_db),
         tone_input: tone_input(s, db),
         cms_in: cms_in(s, db),
         color_to_gray: color_to_gray(s),
@@ -690,8 +779,9 @@ mod tests {
             } else {
                 &[("", None)]
             };
+            let sdb = SlideProfileDb::new();
             for (suffix, a) in variants {
-                let mut c = chain(&s, t, None, &db);
+                let mut c = chain(&s, t, None, &db, &sdb);
                 if let Some(a) = a
                     && let ToneInput::Negative { profile, .. } = &mut c.tone_input
                 {
@@ -804,7 +894,8 @@ mod tests {
                 false,
             ),
         ] {
-            let mut c = chain(&s, t, None, &db);
+            let sdb = SlideProfileDb::new();
+            let mut c = chain(&s, t, None, &db, &sdb);
             if let ToneInput::Negative { settings, profile } = &mut c.tone_input {
                 settings.shoulder = shoulder;
                 if shoulder == 0.0 {
@@ -861,12 +952,13 @@ mod tests {
             detail_tools: true,
         };
         let db = FilmProfileDb::new();
+        let sdb = SlideProfileDb::new();
         // enabled but not in the stack: off
-        assert!(chain(&s, t, None, &db).sharpen.is_none());
+        assert!(chain(&s, t, None, &db, &sdb).sharpen.is_none());
         s.open(Tool::Usm);
-        assert!(chain(&s, t, None, &db).sharpen.is_some());
+        assert!(chain(&s, t, None, &db, &sdb).sharpen.is_some());
         s.set_enabled(Tool::Usm, false);
-        assert!(chain(&s, t, None, &db).sharpen.is_none());
+        assert!(chain(&s, t, None, &db, &sdb).sharpen.is_none());
     }
 
     #[test]
@@ -879,12 +971,13 @@ mod tests {
             detail_tools: true,
         };
         let db = FilmProfileDb::new();
+        let sdb = SlideProfileDb::new();
         let mut s = FrameSettings {
             image_type: ImageType::Positive,
             ..Default::default()
         };
         // defaults: an identity basic stage, no saturation, gradation without midtone
-        let c0 = chain(&s, t, None, &db);
+        let c0 = chain(&s, t, None, &db, &sdb);
         assert!(c0.basic.unwrap().is_identity());
         assert!(c0.saturation.is_none());
         assert_eq!(c0.gradation.as_ref().unwrap().channels[0].midtone, 0.0);
@@ -892,15 +985,15 @@ mod tests {
         s.basic_exposure = 1.0;
         s.basic_shadows = 40.0;
         s.basic_whites = -20.0;
-        let b = chain(&s, t, None, &db).basic.unwrap();
+        let b = chain(&s, t, None, &db, &sdb).basic.unwrap();
         assert_eq!((b.exposure, b.shadows, b.whites), (1.0, 40.0, -20.0));
 
         // the Histogram midtone only counts while that tool is on
         s.hist_midtone = [50.0; 3];
-        let g = chain(&s, t, None, &db).gradation.unwrap();
+        let g = chain(&s, t, None, &db, &sdb).gradation.unwrap();
         assert_eq!(g.channels[0].midtone, 0.0);
         s.open(Tool::Histogram);
-        let g = chain(&s, t, None, &db).gradation.unwrap();
+        let g = chain(&s, t, None, &db, &sdb).gradation.unwrap();
         assert!((g.channels[0].midtone + 0.5).abs() < 1e-9);
     }
 
@@ -914,6 +1007,7 @@ mod tests {
             detail_tools: true,
         };
         let db = FilmProfileDb::new();
+        let sdb = SlideProfileDb::new();
         let mut s = FrameSettings {
             image_type: ImageType::Positive,
             auto: true,
@@ -921,11 +1015,11 @@ mod tests {
         };
         s.neutral_points.push(([0.5, 0.4, 0.3], 0.4));
         // not open: the toolbar's Auto still applies
-        assert!(chain(&s, t, None, &db).auto_tone.is_some());
+        assert!(chain(&s, t, None, &db, &sdb).auto_tone.is_some());
         s.open(Tool::Histogram);
-        assert!(chain(&s, t, None, &db).auto_tone.is_some());
+        assert!(chain(&s, t, None, &db, &sdb).auto_tone.is_some());
         s.set_enabled(Tool::Histogram, false);
-        let c = chain(&s, t, None, &db);
+        let c = chain(&s, t, None, &db, &sdb);
         assert!(c.auto_tone.is_none(), "automatics off with the panel off");
         assert_eq!(
             c.gradation.unwrap().channels[0].anchors[0],
@@ -937,6 +1031,7 @@ mod tests {
     #[test]
     fn neutral_pipette_anchors_neutralize_cast() {
         let db = FilmProfileDb::new();
+        let sdb = SlideProfileDb::new();
         let t = Target {
             dpi: 300,
             scale: 1.0,
@@ -950,14 +1045,14 @@ mod tests {
         };
         // A warm-cast grey pixel in raw linear space
         let raw = [22_000u16, 16_000, 10_000];
-        let pre = pre_gradation_rgb(raw, &s, &db);
+        let pre = pre_gradation_rgb(raw, &s, &db, &sdb);
         let target_y = 0.299 * pre[0] + 0.587 * pre[1] + 0.114 * pre[2];
         s.neutral_points.push((pre, target_y));
 
         // Sample a neighbouring pixel slightly offset from the exact anchor index
         // (since anchor_remap interpolates neighbours smoothly around each anchor).
         let probe = Image16::from_vec(1, 1, 3, vec![22_100, 16_080, 10_050]).unwrap();
-        let (out, _) = chain(&s, t, None, &db).run(&probe, None).unwrap();
+        let (out, _) = chain(&s, t, None, &db, &sdb).run(&probe, None).unwrap();
         let d = out.data();
         let r = i32::from(d[0] >> 8);
         let g = i32::from(d[1] >> 8);
@@ -971,6 +1066,7 @@ mod tests {
     #[test]
     fn overview_gates_off_all_five_detail_tools_and_keeps_tone() {
         let db = FilmProfileDb::new();
+        let sdb = SlideProfileDb::new();
         let mut s = FrameSettings {
             image_type: ImageType::Positive,
             auto: true,
@@ -993,7 +1089,7 @@ mod tests {
             has_long: true,
             detail_tools: false,
         };
-        let c = chain(&s, overview, Some(4.0), &db);
+        let c = chain(&s, overview, Some(4.0), &db, &sdb);
         assert!(c.dust.is_none(), "IR Dust skipped on scanner overview");
         assert!(
             c.soft_dust.is_none(),
@@ -1020,6 +1116,7 @@ mod tests {
     #[test]
     fn zoomed_preview_runs_detail_tools_even_below_085_scale() {
         let db = FilmProfileDb::new();
+        let sdb = SlideProfileDb::new();
         let mut s = FrameSettings {
             image_type: ImageType::Positive,
             ..Default::default()
@@ -1041,7 +1138,7 @@ mod tests {
             has_long: true,
             detail_tools: true,
         };
-        let c = chain(&s, zoom, Some(4.0), &db);
+        let c = chain(&s, zoom, Some(4.0), &db, &sdb);
         assert!(c.dust.is_some());
         assert!(c.soft_dust.is_some());
         assert!(c.grain.is_some());

@@ -49,8 +49,9 @@ fi
 sed "s|<string>0.1.0</string>|<string>${VERSION}</string>|g" \
   "$ROOT_DIR/packaging/macos/Info.plist" > "$APP_DIR/Contents/Info.plist"
 
-# Runtime resources (gui/src/build.rs searches Contents/Resources/profiles.filmdb)
+# Runtime resources (gui/src/build.rs searches Contents/Resources/profiles.filmdb & slides.filmdb)
 cp "$ROOT_DIR/profiles.filmdb" "$APP_DIR/Contents/Resources/profiles.filmdb"
+cp "$ROOT_DIR/slides.filmdb" "$APP_DIR/Contents/Resources/slides.filmdb"
 if [[ -d "$ROOT_DIR/decoders" ]]; then
   cp -R "$ROOT_DIR/decoders" "$APP_DIR/Contents/Resources/decoders"
 fi

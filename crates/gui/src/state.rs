@@ -30,28 +30,11 @@ impl ImageType {
     }
 }
 
-/// Slide film color from the film's dye spectra (color adjust spec §3b).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SlideFilm {
-    #[default]
-    None,
-    Kodachrome64,
-    Ektachrome100D,
-}
+/// Default Vendor value for the Slide Film panel (disables dye-spectra processing).
+pub const SLIDE_VENDOR_NONE: &str = "None";
 
-impl SlideFilm {
-    pub const ALL: [SlideFilm; 3] = [
-        SlideFilm::None,
-        SlideFilm::Kodachrome64,
-        SlideFilm::Ektachrome100D,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            SlideFilm::None => "None",
-            SlideFilm::Kodachrome64 => "Kodachrome 64",
-            SlideFilm::Ektachrome100D => "Ektachrome 100D",
-        }
-    }
+fn default_slide_vendor() -> String {
+    SLIDE_VENDOR_NONE.to_string()
 }
 
 /// Color depth menu (the entries our app supports).
@@ -735,8 +718,14 @@ pub struct FrameSettings {
     pub neg_levels: Option<NegLevels>,
     /// The film base from the bare film around the frame (negative spec §5.4b).
     pub neg_base: FilmBase,
-    /// Slide film color for Positive frames (color adjust spec §3b).
-    pub slide_film: SlideFilm,
+    /// Slide film color for Positive frames (color adjust spec §3b), keyed by
+    /// `(slide_vendor, slide_type, slide_iso)` in `slides.filmdb`. `"None"` disables it.
+    #[serde(default = "default_slide_vendor")]
+    pub slide_vendor: String,
+    #[serde(default)]
+    pub slide_type: String,
+    #[serde(default)]
+    pub slide_iso: String,
     /// Its strength in percent (0..100).
     pub slide_film_strength: f32,
     // midtone curve shape for the Histogram midtone (N normal / L logarithmic);
@@ -866,7 +855,9 @@ impl Default for FrameSettings {
             neg_type: "Other".into(),
             neg_iso: "<Standard>".into(),
             neg_exposure: 0.0,
-            slide_film: SlideFilm::None,
+            slide_vendor: default_slide_vendor(),
+            slide_type: String::new(),
+            slide_iso: String::new(),
             slide_film_strength: 100.0,
             neg_tolerance: 16.0,
             neg_ccr: true,
@@ -1052,7 +1043,9 @@ impl FrameSettings {
 
     /// Reset the Slide Film panel: no film, full strength.
     pub fn reset_slide_film(&mut self) {
-        self.slide_film = SlideFilm::None;
+        self.slide_vendor = default_slide_vendor();
+        self.slide_type.clear();
+        self.slide_iso.clear();
         self.slide_film_strength = 100.0;
     }
 

@@ -30,6 +30,19 @@ struct DetailParams {
     p5: f32,
     p6: f32,
     _pad4: f32,
+    obb_c: vec4<f32>, // [cx, cy, hx, hy] in display pixels
+    obb_r: vec4<f32>, // [cos_a, sin_a, has_obb, 0.0]
+}
+
+fn in_obb_detail(x: u32, y: u32, obb_c: vec4<f32>, obb_r: vec4<f32>) -> bool {
+    if (obb_r.z < 0.5) {
+        return true;
+    }
+    let dx = f32(x) + 0.5 - obb_c.x;
+    let dy = f32(y) + 0.5 - obb_c.y;
+    let u = dx * obb_r.x + dy * obb_r.y;
+    let v = -dx * obb_r.y + dy * obb_r.x;
+    return abs(u) <= obb_c.z && abs(v) <= obb_c.w;
 }
 
 @group(0) @binding(0) var<uniform> dp: DetailParams;
@@ -136,7 +149,9 @@ fn detail_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (x >= ap.w || y >= ap.h) {
         return;
     }
-    let in_frame = x >= ap.fx0 && x < ap.fx1 && y >= ap.fy0 && y < ap.fy1;
+    let in_frame = x >= ap.fx0 && x < ap.fx1
+        && y >= ap.fy0 && y < ap.fy1
+        && in_obb_detail(x, y, ap.obb_c, ap.obb_r);
     if ((ap.flags & 1u) != 0u && !in_frame) {
         return;
     }

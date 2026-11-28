@@ -402,6 +402,20 @@ pub struct App {
     neg_ed_gamma: [f32; 3],
     neg_ed_contrast: [f32; 3],
     neg_ed_offset: [f32; 3],
+    /// Custom Slide Profile Editor state (`slides.filmdb` in the config folder).
+    show_slide_editor: bool,
+    slide_ed_selected_key: Option<imgproc::slidefilm::SlideProfileKey>,
+    slide_ed_base_dyes: [[f32; imgproc::slidefilm::N]; 3],
+    slide_ed_vendor: String,
+    slide_ed_type: String,
+    slide_ed_iso: String,
+    slide_ed_ir_absorbs: bool,
+    slide_ed_fwhm: f32,
+    slide_ed_shift_nm: [f32; 3],
+    slide_ed_width: [f32; 3],
+    slide_ed_scale: [f32; 3],
+    slide_ed_show_import: bool,
+    slide_ed_csv_buf: String,
     /// Cached full-bed overview texture & image for the Navigator, instant zoom-out, and
     /// zoom-prescan backdrop so zooming never blanks (TC-01).
     overview_texture: Option<egui::TextureHandle>,
@@ -465,6 +479,8 @@ pub struct App {
     batch_subfolder_name: String,
     /// Film stock profile database (built-in + optional user `.filmdb`).
     film_db: Arc<imgproc::negative::db::FilmProfileDb>,
+    /// External slide film spectral dye database (`slides.filmdb` + user custom profiles).
+    slide_db: Arc<imgproc::slidefilm::SlideProfileDb>,
     /// In-app debug log buffer, populated only when launched with `--debug`.
     debug_log: Option<Arc<std::sync::Mutex<Vec<String>>>>,
     show_debug_log: bool,
@@ -615,6 +631,19 @@ impl App {
             neg_ed_gamma: [1.0; 3],
             neg_ed_contrast: [0.0; 3],
             neg_ed_offset: [0.0; 3],
+            show_slide_editor: false,
+            slide_ed_selected_key: None,
+            slide_ed_base_dyes: imgproc::slidefilm::SlideProfile::generic_e6().dyes,
+            slide_ed_vendor: "Custom".into(),
+            slide_ed_type: "Slide".into(),
+            slide_ed_iso: "100".into(),
+            slide_ed_ir_absorbs: false,
+            slide_ed_fwhm: imgproc::slidefilm::DEFAULT_CHANNEL_FWHM_NM as f32,
+            slide_ed_shift_nm: [0.0; 3],
+            slide_ed_width: [1.0; 3],
+            slide_ed_scale: [1.0; 3],
+            slide_ed_show_import: false,
+            slide_ed_csv_buf: String::new(),
             overview_texture: None,
             overview_image: None,
             texture_area: [0.0, 0.0, 1.0, 1.0],
@@ -653,6 +682,7 @@ impl App {
             batch_subfolder: false,
             batch_subfolder_name: "Batch".into(),
             film_db: Arc::new(build::load_film_db()),
+            slide_db: Arc::new(build::load_slide_db()),
             debug_log,
             show_debug_log,
             pane: Vec2::new(1000.0, 700.0),
@@ -1154,7 +1184,13 @@ impl App {
                         ..Default::default()
                     }
                 } else {
-                    build::chain(&f.settings, t, self.me_factor, &self.film_db)
+                    build::chain(
+                        &f.settings,
+                        t,
+                        self.me_factor,
+                        &self.film_db,
+                        &self.slide_db,
+                    )
                 };
                 // While actively dragging/resizing/rotating a frame, skip heavy dust
                 // analysis/repair so dragging stays 60+ fps; `drag_stopped()` immediately
@@ -1205,9 +1241,22 @@ impl App {
                         st.radius *= scale_r;
                     }
                 }
+                let obb = (f.angle.abs() > 1e-4).then(|| {
+                    let [rx0, ry0, rx1, ry1] = f.rect;
+                    let (sin_a, cos_a) = f.angle.to_radians().sin_cos();
+                    gpu::FrameObb {
+                        cx: ((0.5 * (rx0 + rx1) - ax0) / aw) * pw as f32,
+                        cy: ((0.5 * (ry0 + ry1) - ay0) / ah) * ph as f32,
+                        hx: (0.5 * (rx1 - rx0).abs() / aw) * pw as f32,
+                        hy: (0.5 * (ry1 - ry0).abs() / ah) * ph as f32,
+                        cos_a,
+                        sin_a,
+                    }
+                });
                 frame_indices.push(i);
                 Some(FrameJob {
                     rect: (lx0, ly0, lw, lh),
+                    obb,
                     chain,
                 })
             })
@@ -1305,7 +1354,7 @@ impl App {
                             f.pixels(src.ui_proxy.width(), src.ui_proxy.height());
                         let crop = src.ui_proxy.crop(px, py, pw, ph);
                         let pre = pipeline::chain::Chain {
-                            film_color: f0.chain.film_color,
+                            film_color: f0.chain.film_color.clone(),
                             tone_input: f0.chain.tone_input.clone(),
                             cms_in: f0.chain.cms_in.clone(),
                             color_to_gray: f0.chain.color_to_gray.clone(),
@@ -1354,7 +1403,9 @@ impl App {
                         });
                     let ir_allowed_owned: Option<Vec<u8>> = if !has_post_dust
                         && f0.chain.dust.is_some()
-                        && (f0.chain.dust_region.is_some() || f0.chain.dust_brush.is_some())
+                        && (f0.chain.dust_region.is_some()
+                            || f0.chain.dust_brush.is_some()
+                            || f0.obb.is_some())
                     {
                         let r_mask = f0.chain.dust_region.map(|(shape, rect, invert)| {
                             imgproc::color::rasterize_mask(lw, lh, shape, rect, invert)
@@ -1364,28 +1415,36 @@ impl App {
                             .dust_brush
                             .as_ref()
                             .and_then(|b| b.allowed(lw as usize, lh as usize));
-                        match (r_mask, b_mask) {
-                            (Some(r), Some(b)) => Some(
-                                r.iter()
-                                    .zip(&b)
-                                    .map(|(&rv, &bv)| if rv != 0 && bv { 255u8 } else { 0u8 })
-                                    .collect(),
-                            ),
-                            (Some(r), None) => Some(r),
-                            (None, Some(b)) => Some(
-                                b.into_iter()
-                                    .map(|bv| if bv { 255u8 } else { 0u8 })
-                                    .collect(),
-                            ),
-                            (None, None) => None,
+                        let mut combined = match (r_mask, b_mask) {
+                            (Some(r), Some(b)) => r
+                                .iter()
+                                .zip(&b)
+                                .map(|(&rv, &bv)| if rv != 0 && bv { 255u8 } else { 0u8 })
+                                .collect(),
+                            (Some(r), None) => r,
+                            (None, Some(b)) => b
+                                .into_iter()
+                                .map(|bv| if bv { 255u8 } else { 0u8 })
+                                .collect(),
+                            (None, None) => vec![255u8; (lw * lh) as usize],
+                        };
+                        if let Some(obb) = f0.obb {
+                            for ly in 0..lh {
+                                for lx in 0..lw {
+                                    if !obb.contains(lx0 + lx, ly0 + ly) {
+                                        combined[(ly * lw + lx) as usize] = 0;
+                                    }
+                                }
+                            }
                         }
+                        Some(combined)
                     } else {
                         None
                     };
                     let ir_key_owned = if !has_post_dust && f0.chain.dust.is_some() {
                         format!(
-                            "{:?}|{:?}|{:?}",
-                            f0.chain.dust, f0.chain.dust_region, f0.chain.dust_brush
+                            "{:?}|{:?}|{:?}|{:?}",
+                            f0.chain.dust, f0.chain.dust_region, f0.chain.dust_brush, f0.obb
                         )
                     } else {
                         String::new()
@@ -1408,6 +1467,7 @@ impl App {
                     let repair_arg = repair_owned.as_ref().map(|(p, k)| (p, k.as_str()));
                     let gpu_input = post_dust_img.as_ref().unwrap_or(&raw_img);
                     let rot = build::rotation(self.orientation);
+                    gpu.set_frame_obb(f0.obb);
                     gpu_rendered = Some(gpu.render_frame(
                         gpu_input,
                         has_post_dust,
@@ -1441,7 +1501,10 @@ impl App {
                             .unwrap_or((0, 0, src.ui_proxy.width(), src.ui_proxy.height()));
                         let key = format!(
                             "{px},{py},{pw},{ph}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-                            fj.chain.film_color,
+                            fj.chain
+                                .film_color
+                                .as_ref()
+                                .map(|fc| (fc.cache_key(), fc.strength.to_bits())),
                             fj.chain.tone_input,
                             fj.chain.cms_in,
                             fj.chain.color_to_gray,
@@ -1454,7 +1517,7 @@ impl App {
                         let mut g = fj.chain.gradation.clone().unwrap_or_default();
                         let crop = src.ui_proxy.crop(px, py, pw, ph);
                         let pre = pipeline::chain::Chain {
-                            film_color: fj.chain.film_color,
+                            film_color: fj.chain.film_color.clone(),
                             tone_input: fj.chain.tone_input.clone(),
                             cms_in: fj.chain.cms_in.clone(),
                             color_to_gray: fj.chain.color_to_gray.clone(),
@@ -1476,6 +1539,7 @@ impl App {
                     .zip(&auto_grads)
                     .map(|(fj, ag)| gpu::GpuFrame {
                         rect: fj.rect,
+                        obb: fj.obb,
                         chain: &fj.chain,
                         auto_gradation: ag.as_ref(),
                     })
@@ -1876,6 +1940,7 @@ impl App {
             output,
             orientation: self.orientation,
             film_db: self.film_db.clone(),
+            slide_db: self.slide_db.clone(),
         };
         self.start_task(
             Task::Export(Box::new(e)),
@@ -1987,6 +2052,7 @@ impl App {
                     let dpi = self.prescan_dpi();
                     let settings = Box::new(self.settings().clone());
                     let film_db = self.film_db.clone();
+                    let slide_db = self.slide_db.clone();
                     let orientation = self.orientation;
                     self.start_task(
                         Task::Prescan {
@@ -1994,6 +2060,7 @@ impl App {
                             dpi,
                             settings,
                             film_db,
+                            slide_db,
                             orientation,
                         },
                         "Prescan",
@@ -2460,6 +2527,7 @@ impl App {
                 let holder = self.holder;
                 let settings = Box::new(self.settings().clone());
                 let film_db = self.film_db.clone();
+                let slide_db = self.slide_db.clone();
                 let orientation = self.orientation;
                 let backdrop = self.crop_overview_backdrop(rect);
                 self.start_task(
@@ -2470,6 +2538,7 @@ impl App {
                         rect,
                         settings,
                         film_db,
+                        slide_db,
                         orientation,
                         with_ir,
                         with_long,
@@ -2606,7 +2675,9 @@ impl App {
         let f = &self.frames[self.active];
         let (x, y, w, h) = f.pixels(src.ui_proxy.width(), src.ui_proxy.height());
         let crop = src.ui_proxy.crop(x, y, w, h);
-        if let Some((sh, hi)) = build::compute_auto_levels(&crop, &f.settings, &self.film_db) {
+        if let Some((sh, hi)) =
+            build::compute_auto_levels(&crop, &f.settings, &self.film_db, &self.slide_db)
+        {
             let s = &mut self.frames[self.active].settings;
             s.shadow = sh;
             s.highlight = hi;
@@ -2837,6 +2908,10 @@ impl App {
                 }
                 if ui.button("Custom Negative Profile…").clicked() {
                     self.open_neg_profile_editor();
+                    ui.close();
+                }
+                if ui.button("Custom Slide Profile…").clicked() {
+                    self.open_slide_profile_editor();
                     ui.close();
                 }
                 self.menu_item(ui, "Preferences", Action::Options);
@@ -4262,7 +4337,8 @@ impl App {
                 return;
             }
             Pipette::Shadow => {
-                let pre = build::pre_gradation_rgb(raw, self.settings(), &self.film_db);
+                let pre =
+                    build::pre_gradation_rgb(raw, self.settings(), &self.film_db, &self.slide_db);
                 let s = self.settings_mut();
                 s.open(Tool::Histogram);
                 s.set_enabled(Tool::Histogram, true);
@@ -4279,7 +4355,8 @@ impl App {
                 self.status = msg;
             }
             Pipette::Highlight => {
-                let pre = build::pre_gradation_rgb(raw, self.settings(), &self.film_db);
+                let pre =
+                    build::pre_gradation_rgb(raw, self.settings(), &self.film_db, &self.slide_db);
                 let s = self.settings_mut();
                 s.open(Tool::Histogram);
                 s.set_enabled(Tool::Histogram, true);
@@ -4296,7 +4373,8 @@ impl App {
                 self.status = msg;
             }
             Pipette::Neutral => {
-                let pre = build::pre_gradation_rgb(raw, self.settings(), &self.film_db);
+                let pre =
+                    build::pre_gradation_rgb(raw, self.settings(), &self.film_db, &self.slide_db);
                 // Keep neutral points away from extreme black/white limits (tone spec §2.5).
                 let clamped = pre.map(|v| v.clamp(0.02, 0.98));
                 let target_y = (0.299 * clamped[0] + 0.587 * clamped[1] + 0.114 * clamped[2])
@@ -5160,6 +5238,428 @@ impl App {
                 });
             });
         self.show_neg_editor = open;
+    }
+
+    fn load_slide_profile_into_editor(&mut self, p: &imgproc::slidefilm::SlideProfile) {
+        self.slide_ed_selected_key = Some(p.key());
+        self.slide_ed_base_dyes = p.dyes;
+        self.slide_ed_vendor = p.vendor.clone();
+        self.slide_ed_type = p.film_type.clone();
+        self.slide_ed_iso = p.iso.clone();
+        self.slide_ed_ir_absorbs = p.ir_absorbs;
+        self.slide_ed_fwhm = p.channel_fwhm_nm as f32;
+        self.slide_ed_shift_nm = [0.0; 3];
+        self.slide_ed_width = [1.0; 3];
+        self.slide_ed_scale = [1.0; 3];
+    }
+
+    pub(super) fn open_slide_profile_editor(&mut self) {
+        let s = self.settings().clone();
+        if let Some(cur) = build::slide_profile(&self.slide_db, &s).cloned() {
+            self.load_slide_profile_into_editor(&cur);
+        } else if let Some(first) = self.slide_db.all_profiles().first().copied().cloned() {
+            self.load_slide_profile_into_editor(&first);
+        } else {
+            let g = imgproc::slidefilm::SlideProfile::generic_e6();
+            self.load_slide_profile_into_editor(&g);
+            self.slide_ed_selected_key = None;
+        }
+        self.show_slide_editor = true;
+    }
+
+    /// Slide Film Profile Editor window (`slides.filmdb` in the config folder).
+    /// Inspects any profile in `SlideProfileDb`, tunes or imports Cyan/Magenta/Yellow
+    /// spectral dye density curves, saves custom profiles, and deletes or reverts user
+    /// profiles (protecting shipped base profiles).
+    pub(super) fn slide_profile_editor_window(&mut self, ctx: &egui::Context) {
+        if !self.show_slide_editor {
+            return;
+        }
+        let mut open = true;
+        let base_db = build::load_base_slide_db();
+        let user_path = build::user_slide_db_path();
+        let user_db = if user_path.exists() {
+            imgproc::slidefilm::SlideProfileDb::load_file(&user_path)
+                .unwrap_or_else(|_| imgproc::slidefilm::SlideProfileDb::new())
+        } else {
+            imgproc::slidefilm::SlideProfileDb::new()
+        };
+        let all_profiles: Vec<imgproc::slidefilm::SlideProfile> =
+            self.slide_db.all_profiles().into_iter().cloned().collect();
+
+        let selected_is_user_only = self
+            .slide_ed_selected_key
+            .as_ref()
+            .is_some_and(|k| user_db.contains_key(k) && !base_db.contains_key(k));
+        let selected_is_user_override = self
+            .slide_ed_selected_key
+            .as_ref()
+            .is_some_and(|k| user_db.contains_key(k) && base_db.contains_key(k));
+
+        egui::Window::new("Slide Profile Editor")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(470.0)
+            .show(ctx, |ui| {
+                let mut picked_profile: Option<imgproc::slidefilm::SlideProfile> = None;
+                let mut do_delete = false;
+                ui.horizontal(|ui| {
+                    ui.label("Inspect / Load");
+                    let cur_label = self
+                        .slide_ed_selected_key
+                        .as_ref()
+                        .map(|k| format!("{} / {} / {}", k.0, k.1, k.2))
+                        .unwrap_or_else(|| "(new)".into());
+                    egui::ComboBox::from_id_salt("slide_ed_pick")
+                        .selected_text(cur_label)
+                        .width(230.0)
+                        .show_ui(ui, |ui| {
+                            for prof in &all_profiles {
+                                let k = prof.key();
+                                let tag = if user_db.contains_key(&k) {
+                                    "[User]"
+                                } else {
+                                    "[Base]"
+                                };
+                                let label = format!(
+                                    "{tag} {} / {} / {}",
+                                    prof.vendor, prof.film_type, prof.iso
+                                );
+                                let sel = self.slide_ed_selected_key.as_ref() == Some(&k);
+                                if ui.selectable_label(sel, label).clicked() {
+                                    picked_profile = Some(prof.clone());
+                                }
+                            }
+                        });
+                    if ui
+                        .add(panels::small_btn(self.touchscreen_mode, "New E-6"))
+                        .on_hover_text("Start a new custom slide profile from generic E-6 dye curves")
+                        .clicked()
+                    {
+                        let g = imgproc::slidefilm::SlideProfile::generic_e6();
+                        self.load_slide_profile_into_editor(&g);
+                        self.slide_ed_selected_key = None;
+                    }
+                });
+                if let Some(p) = picked_profile {
+                    self.load_slide_profile_into_editor(&p);
+                }
+
+                ui.horizontal(|ui| {
+                    let badge = if selected_is_user_only {
+                        (
+                            "User-added profile (deletable)",
+                            Color32::from_rgb(100, 210, 140),
+                        )
+                    } else if selected_is_user_override {
+                        (
+                            "User override of base profile (revertible)",
+                            Color32::from_rgb(235, 195, 85),
+                        )
+                    } else {
+                        (
+                            "Base profile (protected; edit name/curves to save as custom)",
+                            Color32::from_gray(165),
+                        )
+                    };
+                    ui.colored_label(badge.1, badge.0);
+                    if (selected_is_user_only || selected_is_user_override)
+                        && ui
+                            .add(panels::small_btn(
+                                self.touchscreen_mode,
+                                if selected_is_user_only {
+                                    "Delete Profile"
+                                } else {
+                                    "Revert Override"
+                                },
+                            ))
+                            .clicked()
+                    {
+                        do_delete = true;
+                    }
+                });
+
+                if do_delete && let Some(key) = self.slide_ed_selected_key.clone() {
+                    let mut udb = user_db.clone();
+                    udb.remove(&key);
+                    match udb.save_file(&user_path) {
+                        Ok(()) => {
+                            self.slide_db = Arc::new(build::load_slide_db());
+                            if let Some(p) = self
+                                .slide_db
+                                .get(&key.0, &key.1, &key.2)
+                                .or_else(|| self.slide_db.all_profiles().first().copied())
+                                .cloned()
+                            {
+                                self.load_slide_profile_into_editor(&p);
+                            } else {
+                                self.slide_ed_selected_key = None;
+                            }
+                            self.dirty = true;
+                            self.status = format!(
+                                "Removed user slide profile '{} / {} / {}'.",
+                                key.0, key.1, key.2
+                            );
+                        }
+                        Err(e) => self.status = format!("Delete failed: {e}"),
+                    }
+                }
+
+                ui.separator();
+                egui::Grid::new("slide_ed_meta")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Vendor");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.slide_ed_vendor)
+                                .desired_width(250.0),
+                        );
+                        ui.end_row();
+                        ui.label("Film Type");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.slide_ed_type)
+                                .desired_width(250.0),
+                        );
+                        ui.end_row();
+                        ui.label("ISO / ASA");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.slide_ed_iso).desired_width(130.0),
+                        );
+                        ui.end_row();
+                        ui.label("Channel FWHM (nm)");
+                        typed_f32(
+                            ui,
+                            "slide_ed_fwhm",
+                            &mut self.slide_ed_fwhm,
+                            10.0..=200.0,
+                            1,
+                            72.0,
+                        );
+                        ui.end_row();
+                        ui.label("Infrared");
+                        ui.checkbox(
+                            &mut self.slide_ed_ir_absorbs,
+                            "IR-absorbing dyes (Kodachrome IR dust mode)",
+                        );
+                        ui.end_row();
+                    });
+
+                // Compute live modulated curves for preview & saving
+                let live_dyes: [[f32; imgproc::slidefilm::N]; 3] = std::array::from_fn(|c| {
+                    imgproc::slidefilm::modulate_dye_curve(
+                        &self.slide_ed_base_dyes[c],
+                        self.slide_ed_shift_nm[c],
+                        self.slide_ed_width[c],
+                        self.slide_ed_scale[c],
+                    )
+                });
+                let max_d = live_dyes
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .fold(1.2f32, f32::max)
+                    .max(1.2);
+
+                ui.add_space(4.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(430.0, 140.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(rect, CornerRadius::same(3), Color32::from_gray(22));
+                p.rect_stroke(
+                    rect,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, Color32::from_gray(70)),
+                    StrokeKind::Inside,
+                );
+                // Gridlines at 400, 500, 600, 700 nm and D = 0.5, 1.0
+                for lam in [400.0f32, 500.0, 600.0, 700.0] {
+                    let frac = (lam - 400.0) / 350.0;
+                    let x = rect.left() + frac * rect.width();
+                    p.line_segment(
+                        [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+                        Stroke::new(1.0, Color32::from_gray(45)),
+                    );
+                }
+                for d in [0.5f32, 1.0] {
+                    let y = rect.bottom() - (d / max_d) * rect.height();
+                    p.line_segment(
+                        [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                        Stroke::new(1.0, Color32::from_gray(45)),
+                    );
+                }
+                let dye_cols = [
+                    Color32::from_rgb(60, 200, 245),  // Cyan
+                    Color32::from_rgb(235, 75, 200),  // Magenta
+                    Color32::from_rgb(245, 205, 65),  // Yellow
+                ];
+                for (c, &col) in dye_cols.iter().enumerate() {
+                    let pts: Vec<Pos2> = live_dyes[c]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &d)| {
+                            let x = rect.left()
+                                + (i as f32 / (imgproc::slidefilm::N - 1) as f32) * rect.width();
+                            let y = rect.bottom() - (d / max_d).clamp(0.0, 1.0) * rect.height();
+                            Pos2::new(x, y)
+                        })
+                        .collect();
+                    p.add(egui::Shape::line(pts, Stroke::new(1.8, col)));
+                }
+                ui.weak("Wavelength: 400 – 750 nm (5 nm steps) · Cyan / Magenta / Yellow spectral dye density");
+
+                ui.add_space(6.0);
+                egui::Grid::new("slide_ed_dyes")
+                    .num_columns(4)
+                    .spacing([6.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("");
+                        ui.weak("Shift (nm)");
+                        ui.weak("Width");
+                        ui.weak("Density");
+                        ui.end_row();
+                        for (c, name) in ["Cyan", "Magenta", "Yellow"].iter().enumerate() {
+                            ui.label(*name);
+                            typed_f32(
+                                ui,
+                                ("slide_ed_shift", c),
+                                &mut self.slide_ed_shift_nm[c],
+                                -40.0..=40.0,
+                                1,
+                                60.0,
+                            );
+                            typed_f32(
+                                ui,
+                                ("slide_ed_w", c),
+                                &mut self.slide_ed_width[c],
+                                0.5..=2.0,
+                                2,
+                                60.0,
+                            );
+                            typed_f32(
+                                ui,
+                                ("slide_ed_s", c),
+                                &mut self.slide_ed_scale[c],
+                                0.2..=2.0,
+                                2,
+                                60.0,
+                            );
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(4.0);
+                if ui
+                    .add(panels::small_btn(
+                        self.touchscreen_mode,
+                        if self.slide_ed_show_import {
+                            "Hide Curve Import"
+                        } else {
+                            "Import / Paste Curves…"
+                        },
+                    ))
+                    .clicked()
+                {
+                    self.slide_ed_show_import = !self.slide_ed_show_import;
+                }
+                if self.slide_ed_show_import {
+                    ui.weak("Paste 3 lines of 71 numbers (Cyan, Magenta, Yellow over 400..750 nm in 5 nm steps):");
+                    egui::ScrollArea::vertical()
+                        .max_height(80.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.slide_ed_csv_buf)
+                                    .desired_width(430.0)
+                                    .desired_rows(3)
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                        });
+                    if ui
+                        .add(panels::small_btn(self.touchscreen_mode, "Apply Pasted Curves"))
+                        .clicked()
+                    {
+                        let parsed: Vec<Vec<f32>> = self
+                            .slide_ed_csv_buf
+                            .lines()
+                            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                            .map(|l| {
+                                l.split(|ch: char| ch.is_whitespace() || ch == ',')
+                                    .filter_map(|tok| tok.parse::<f32>().ok())
+                                    .collect::<Vec<f32>>()
+                            })
+                            .filter(|v| !v.is_empty())
+                            .collect();
+                        if parsed.len() == 3
+                            && parsed.iter().all(|row| row.len() == imgproc::slidefilm::N)
+                        {
+                            for c in 0..3 {
+                                for (i, &v) in parsed[c].iter().enumerate() {
+                                    self.slide_ed_base_dyes[c][i] = v.max(0.0);
+                                }
+                            }
+                            self.slide_ed_shift_nm = [0.0; 3];
+                            self.slide_ed_width = [1.0; 3];
+                            self.slide_ed_scale = [1.0; 3];
+                            self.status = "Loaded pasted dye curves into editor.".into();
+                        } else {
+                            self.status = format!(
+                                "Expected 3 rows of {} numbers (got {} rows).",
+                                imgproc::slidefilm::N,
+                                parsed.len()
+                            );
+                        }
+                    }
+                }
+
+                ui.add_space(8.0);
+                let valid = !self.slide_ed_vendor.trim().is_empty()
+                    && self.slide_ed_vendor.trim() != crate::state::SLIDE_VENDOR_NONE
+                    && !self.slide_ed_type.trim().is_empty()
+                    && !self.slide_ed_iso.trim().is_empty();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(valid, egui::Button::new("Save Custom Profile"))
+                        .clicked()
+                    {
+                        let vendor = self.slide_ed_vendor.trim().to_string();
+                        let film_type = self.slide_ed_type.trim().to_string();
+                        let iso = self.slide_ed_iso.trim().to_string();
+                        let profile = imgproc::slidefilm::SlideProfile {
+                            vendor: vendor.clone(),
+                            film_type: film_type.clone(),
+                            iso: iso.clone(),
+                            ir_absorbs: self.slide_ed_ir_absorbs,
+                            channel_fwhm_nm: f64::from(self.slide_ed_fwhm).clamp(10.0, 200.0),
+                            dyes: live_dyes,
+                        };
+                        let mut udb = user_db.clone();
+                        udb.upsert(profile.clone());
+                        match udb.save_file(&user_path) {
+                            Ok(()) => {
+                                self.slide_db = Arc::new(build::load_slide_db());
+                                self.load_slide_profile_into_editor(&profile);
+                                let s = self.settings_mut();
+                                s.slide_vendor = vendor.clone();
+                                s.slide_type = film_type.clone();
+                                s.slide_iso = iso.clone();
+                                self.dirty = true;
+                                self.status = format!(
+                                    "Saved custom slide profile '{vendor} / {film_type} / {iso}'."
+                                );
+                            }
+                            Err(e) => {
+                                self.status = format!("Failed to save slide profile: {e}");
+                            }
+                        }
+                    }
+                    if ui.button("Reset Adjustments").clicked() {
+                        self.slide_ed_shift_nm = [0.0; 3];
+                        self.slide_ed_width = [1.0; 3];
+                        self.slide_ed_scale = [1.0; 3];
+                    }
+                });
+            });
+        self.show_slide_editor = open;
     }
 }
 

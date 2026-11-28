@@ -76,6 +76,8 @@ struct PreParams {
     c2g_w0: [f32; 4],
     c2g_w1: [f32; 4],
     c2g_t: [f32; 4],
+    obb_c: [f32; 4],
+    obb_r: [f32; 4],
 }
 
 #[repr(C)]
@@ -105,6 +107,8 @@ struct PostParams {
     sat_protect: u32,
     _pad0: u32,
     _pad1: u32,
+    obb_c: [f32; 4],
+    obb_r: [f32; 4],
 }
 
 #[repr(C)]
@@ -143,6 +147,8 @@ struct DetailParams {
     p5: f32,
     p6: f32,
     _pad4: f32,
+    obb_c: [f32; 4],
+    obb_r: [f32; 4],
 }
 
 #[repr(C)]
@@ -160,6 +166,8 @@ struct MarkParams {
     turns: u32,
     flip_h: u32,
     flip_v: u32,
+    obb_c: [f32; 4],
+    obb_r: [f32; 4],
 }
 
 #[repr(C)]
@@ -217,9 +225,72 @@ pub fn supports_chain(chain: &Chain, has_post_dust_input: bool) -> bool {
     true
 }
 
+/// Oriented bounding box of a (possibly rotated) frame in pixel coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameObb {
+    pub cx: f32,
+    pub cy: f32,
+    pub hx: f32,
+    pub hy: f32,
+    pub cos_a: f32,
+    pub sin_a: f32,
+}
+
+impl FrameObb {
+    /// True if pixel `(x, y)` (tested at its centre `x + 0.5, y + 0.5`) lies inside the OBB.
+    #[inline]
+    pub fn contains(self, x: u32, y: u32) -> bool {
+        let dx = x as f32 + 0.5 - self.cx;
+        let dy = y as f32 + 0.5 - self.cy;
+        let u = dx * self.cos_a + dy * self.sin_a;
+        let v = -dx * self.sin_a + dy * self.cos_a;
+        u.abs() <= self.hx && v.abs() <= self.hy
+    }
+
+    /// Map this OBB from source pixel coordinates (`src_w × src_h`) into display orientation.
+    pub fn to_display(self, src_w: u32, src_h: u32, rot: &Rotation) -> Self {
+        let (w, h) = (src_w as f32, src_h as f32);
+        let turns = rot.quarter_turns.rem_euclid(4) as u32;
+        let (dst_w, dst_h) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+        let (mut cx, mut cy, hx, hy) = match turns {
+            1 => (h - self.cy, self.cx, self.hy, self.hx),
+            2 => (w - self.cx, h - self.cy, self.hx, self.hy),
+            3 => (self.cy, w - self.cx, self.hy, self.hx),
+            _ => (self.cx, self.cy, self.hx, self.hy),
+        };
+        if rot.flip_h {
+            cx = dst_w - cx;
+        }
+        if rot.flip_v {
+            cy = dst_h - cy;
+        }
+        let sin_a = if rot.flip_h ^ rot.flip_v {
+            -self.sin_a
+        } else {
+            self.sin_a
+        };
+        Self {
+            cx,
+            cy,
+            hx,
+            hy,
+            cos_a: self.cos_a,
+            sin_a,
+        }
+    }
+
+    fn uniforms(obb: Option<Self>) -> ([f32; 4], [f32; 4]) {
+        match obb {
+            Some(o) => ([o.cx, o.cy, o.hx, o.hy], [o.cos_a, o.sin_a, 1.0, 0.0]),
+            None => ([0.0; 4], [1.0, 0.0, 0.0, 0.0]),
+        }
+    }
+}
+
 /// One frame in a multi-frame GPU preview (`GpuPreview::render_frames`).
 pub struct GpuFrame<'a> {
     pub rect: (u32, u32, u32, u32),
+    pub obb: Option<FrameObb>,
     pub chain: &'a Chain,
     pub auto_gradation: Option<&'a imgproc::tone::gradation::Gradation>,
 }
@@ -419,7 +490,7 @@ pub struct GpuPreview {
     kernel_buf: wgpu::Buffer,
     detail_range_buf: wgpu::Buffer,
 
-    film_lut_key: Option<(imgproc::slidefilm::SlideFilm, u64)>,
+    film_lut_key: Option<u64>,
 
     raw_key: Option<(usize, u32, u32)>,
     raw_tex: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -453,6 +524,7 @@ pub struct GpuPreview {
     last_pre_dust_key: Option<String>,
     last_repair_key: Option<String>,
     last_ir_key: Option<String>,
+    frame_obb: Option<FrameObb>,
     ir_mark_active: bool,
     last_pre_key: Option<String>,
     last_post_key: Option<String>,
@@ -733,6 +805,7 @@ impl GpuPreview {
             last_pre_dust_key: None,
             last_repair_key: None,
             last_ir_key: None,
+            frame_obb: None,
             ir_mark_active: false,
             last_pre_key: None,
             last_post_key: None,
@@ -762,11 +835,11 @@ impl GpuPreview {
     }
 
     fn ensure_film_lut(&mut self, fc: &pipeline::chain::FilmColor) {
-        let key = (fc.film, fc.channel_fwhm_nm.to_bits());
+        let key = fc.cache_key();
         if self.film_lut_key == Some(key) {
             return;
         }
-        let lut = imgproc::slidefilm::DyeLut::cached(fc.film, fc.channel_fwhm_nm);
+        let lut = imgproc::slidefilm::DyeLut::cached(&fc.dyes, fc.channel_fwhm_nm);
         let mut padded = Vec::with_capacity(lut.data().len() * 4);
         for &[r, g, b] in lut.data() {
             padded.extend_from_slice(&[r, g, b, 0.0]);
@@ -1043,6 +1116,12 @@ impl GpuPreview {
         self.mask_dims = Some((fw, fh));
     }
 
+    /// Set the oriented bounding box for the next [`Self::render_frame`] call so
+    /// rotated frames clip all filters and overlays strictly to the rotated rectangle.
+    pub fn set_frame_obb(&mut self, obb: Option<FrameObb>) {
+        self.frame_obb = obb;
+    }
+
     /// Render a single-frame preview on GPU.
     ///
     /// - When `input_is_post_dust` is true, `raw` is already post-`film_color`/post-`tone_input`/post-`dust`
@@ -1108,6 +1187,8 @@ impl GpuPreview {
                 c2g_w0: [0.0; 4],
                 c2g_w1: [0.0; 4],
                 c2g_t: [0.0; 4],
+                obb_c: [0.0; 4],
+                obb_r: [1.0, 0.0, 0.0, 0.0],
             };
             self.ctx
                 .queue
@@ -1178,8 +1259,9 @@ impl GpuPreview {
         let film_opt = if input_is_post_dust {
             None
         } else {
-            frame_chain.film_color
+            frame_chain.film_color.as_ref()
         };
+        let film_key = film_opt.map(|fc| (fc.cache_key(), fc.strength.to_bits()));
         let gpu_ir = if !input_is_post_dust && fw > 0 && fh > 0 {
             ir_dust
         } else {
@@ -1190,11 +1272,14 @@ impl GpuPreview {
         } else {
             None
         };
+        let (obb_c, obb_r) = FrameObb::uniforms(self.frame_obb);
+        let (disp_obb_c, disp_obb_r) =
+            FrameObb::uniforms(self.frame_obb.map(|o| o.to_display(src_w, src_h, rotation)));
         let ir_key_str = gpu_ir.as_ref().map(|g| g.key).unwrap_or("");
         let repair_key_str = gpu_repair.map(|(_, k)| k).unwrap_or("");
         let pre_key = format!(
-            "{raw_ptr:x}|{input_is_post_dust}|{frame_rect:?}|{:?}|{:?}|{:?}|{:?}|{gamma_opt:?}|{c2g_opt:?}|{has_cms}|{ir_key_str}|{repair_key_str}",
-            base.tone_input, film_opt, frame_chain.tone_input, grad_opt
+            "{raw_ptr:x}|{input_is_post_dust}|{frame_rect:?}|{:?}|{:?}|{film_key:?}|{:?}|{:?}|{gamma_opt:?}|{c2g_opt:?}|{has_cms}|{ir_key_str}|{repair_key_str}",
+            self.frame_obb, base.tone_input, frame_chain.tone_input, grad_opt
         );
         self.ir_mark_active = gpu_ir
             .as_ref()
@@ -1208,8 +1293,8 @@ impl GpuPreview {
 
                 // Sub-stage A1: film_color + tone_input -> pre_dust_tex (cached across dust slider drags)
                 let pre_dust_key = format!(
-                    "{raw_ptr:x}|{frame_rect:?}|{:?}|{:?}|{:?}",
-                    base.tone_input, film_opt, frame_chain.tone_input
+                    "{raw_ptr:x}|{frame_rect:?}|{:?}|{:?}|{film_key:?}|{:?}",
+                    self.frame_obb, base.tone_input, frame_chain.tone_input
                 );
                 if self.last_pre_dust_key.as_deref() != Some(pre_dust_key.as_str()) {
                     let base_lut = pack_lut3(&tone_input_lut3(&base.tone_input));
@@ -1252,6 +1337,8 @@ impl GpuPreview {
                         c2g_w0: [0.0; 4],
                         c2g_w1: [0.0; 4],
                         c2g_t: [0.0; 4],
+                        obb_c,
+                        obb_r,
                     };
                     self.ctx
                         .queue
@@ -1414,6 +1501,8 @@ impl GpuPreview {
                     c2g_w0,
                     c2g_w1,
                     c2g_t,
+                    obb_c,
+                    obb_r,
                 };
                 self.ctx
                     .queue
@@ -1524,6 +1613,8 @@ impl GpuPreview {
                     c2g_w0,
                     c2g_w1,
                     c2g_t,
+                    obb_c,
+                    obb_r,
                 };
                 self.ctx
                     .queue
@@ -1780,6 +1871,8 @@ impl GpuPreview {
                 sat_protect,
                 _pad0: 0,
                 _pad1: 0,
+                obb_c,
+                obb_r,
             };
             self.ctx
                 .queue
@@ -1866,6 +1959,8 @@ impl GpuPreview {
                     p5: a,
                     p6: sh.limit,
                     _pad4: 0.0,
+                    obb_c: disp_obb_c,
+                    obb_r: disp_obb_r,
                 };
                 self.run_detail_pass(&k, dp);
             }
@@ -1899,6 +1994,8 @@ impl GpuPreview {
                     p5: 0.0,
                     p6: 0.0,
                     _pad4: 0.0,
+                    obb_c: disp_obb_c,
+                    obb_r: disp_obb_r,
                 };
                 self.run_detail_pass(&k, dp);
             }
@@ -1953,6 +2050,8 @@ impl GpuPreview {
                 turns,
                 flip_h,
                 flip_v,
+                obb_c,
+                obb_r,
             };
             self.ctx
                 .queue
@@ -2052,6 +2151,8 @@ impl GpuPreview {
                 turns,
                 flip_h,
                 flip_v,
+                obb_c,
+                obb_r,
             };
             self.ctx
                 .queue
@@ -2118,6 +2219,8 @@ impl GpuPreview {
                 turns,
                 flip_h,
                 flip_v,
+                obb_c,
+                obb_r,
             };
             self.ctx
                 .queue
@@ -2518,6 +2621,8 @@ impl GpuPreview {
                 c2g_w0: [0.0; 4],
                 c2g_w1: [0.0; 4],
                 c2g_t: [0.0; 4],
+                obb_c: [0.0; 4],
+                obb_r: [1.0, 0.0, 0.0, 0.0],
             };
             self.ctx
                 .queue
@@ -2602,6 +2707,8 @@ impl GpuPreview {
                 c2g_w0: [0.0; 4],
                 c2g_w1: [0.0; 4],
                 c2g_t: [0.0; 4],
+                obb_c: [0.0; 4],
+                obb_r: [1.0, 0.0, 0.0, 0.0],
             };
             self.ctx
                 .queue
@@ -2631,6 +2738,8 @@ impl GpuPreview {
                 sat_protect: 0,
                 _pad0: 0,
                 _pad1: 0,
+                obb_c: [0.0; 4],
+                obb_r: [1.0, 0.0, 0.0, 0.0],
             };
             self.ctx
                 .queue
@@ -2771,6 +2880,9 @@ impl GpuPreview {
             if fc.cms_in.is_some() {
                 pre_flags |= 4;
             }
+            let (f_obb_c, f_obb_r) = FrameObb::uniforms(f.obb);
+            let (f_disp_obb_c, f_disp_obb_r) =
+                FrameObb::uniforms(f.obb.map(|o| o.to_display(src_w, src_h, rotation)));
             let pp = PreParams {
                 src_w,
                 src_h,
@@ -2791,6 +2903,8 @@ impl GpuPreview {
                 c2g_w0,
                 c2g_w1,
                 c2g_t,
+                obb_c: f_obb_c,
+                obb_r: f_obb_r,
             };
             self.ctx
                 .queue
@@ -3033,6 +3147,8 @@ impl GpuPreview {
                 sat_protect,
                 _pad0: 0,
                 _pad1: 0,
+                obb_c: f_obb_c,
+                obb_r: f_obb_r,
             };
             self.ctx
                 .queue
@@ -3118,6 +3234,8 @@ impl GpuPreview {
                     p5: a,
                     p6: sh.limit,
                     _pad4: 0.0,
+                    obb_c: f_disp_obb_c,
+                    obb_r: f_disp_obb_r,
                 };
                 self.run_detail_pass(&k, dp);
             }
@@ -3149,6 +3267,8 @@ impl GpuPreview {
                     p5: 0.0,
                     p6: 0.0,
                     _pad4: 0.0,
+                    obb_c: f_disp_obb_c,
+                    obb_r: f_disp_obb_r,
                 };
                 self.run_detail_pass(&k, dp);
             }
@@ -3449,8 +3569,8 @@ mod tests {
             ..Default::default()
         };
         let frame_chain = Chain {
-            film_color: Some(pipeline::chain::FilmColor::new(
-                imgproc::slidefilm::SlideFilm::Ektachrome100D,
+            film_color: Some(pipeline::chain::FilmColor::from_profile(
+                &imgproc::slidefilm::SlideProfile::generic_e6(),
                 1.0,
             )),
             tone_input: ToneInput::Gamma {
@@ -3710,11 +3830,13 @@ mod tests {
             &[
                 GpuFrame {
                     rect: f1_rect,
+                    obb: None,
                     chain: &f1_chain,
                     auto_gradation: None,
                 },
                 GpuFrame {
                     rect: f2_rect,
+                    obb: None,
                     chain: &f2_chain,
                     auto_gradation: None,
                 },
@@ -3998,8 +4120,8 @@ mod tests {
             ..Default::default()
         };
         let mut frame_chain = Chain {
-            film_color: Some(pipeline::chain::FilmColor::new(
-                imgproc::slidefilm::SlideFilm::Ektachrome100D,
+            film_color: Some(pipeline::chain::FilmColor::from_profile(
+                &imgproc::slidefilm::SlideProfile::generic_e6(),
                 1.0,
             )),
             tone_input: ToneInput::Gamma {

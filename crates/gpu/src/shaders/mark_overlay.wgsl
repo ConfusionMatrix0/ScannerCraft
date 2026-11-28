@@ -19,6 +19,19 @@ struct MarkParams {
     turns: u32,
     flip_h: u32,
     flip_v: u32,
+    obb_c: vec4<f32>,
+    obb_r: vec4<f32>,
+}
+
+fn in_obb_mark(x: u32, y: u32, obb_c: vec4<f32>, obb_r: vec4<f32>) -> bool {
+    if (obb_r.z < 0.5) {
+        return true;
+    }
+    let dx = f32(x) + 0.5 - obb_c.x;
+    let dy = f32(y) + 0.5 - obb_c.y;
+    let u = dx * obb_r.x + dy * obb_r.y;
+    let v = -dx * obb_r.y + dy * obb_r.x;
+    return abs(u) <= obb_c.z && abs(v) <= obb_c.w;
 }
 
 @group(0) @binding(0) var<uniform> params: MarkParams;
@@ -94,7 +107,8 @@ fn composite_v(@builtin(global_invocation_id) gid: vec3<u32>) {
     var b = wpx.b;
 
     if (sx >= cparams.fx0 && sx < cparams.fx0 + cparams.fw
-        && sy >= cparams.fy0 && sy < cparams.fy0 + cparams.fh)
+        && sy >= cparams.fy0 && sy < cparams.fy0 + cparams.fh
+        && in_obb_mark(sx, sy, cparams.obb_c, cparams.obb_r))
     {
         let lx = i32(sx - cparams.fx0);
         let ly = i32(sy - cparams.fy0);

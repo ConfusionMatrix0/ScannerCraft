@@ -63,8 +63,9 @@ if command -v ldd >/dev/null 2>&1; then
   fi
 fi
 
-# Runtime resources (ScannerCraft searches <exe_dir>/profiles.filmdb and <exe_dir>/decoders/)
+# Runtime resources (ScannerCraft searches <exe_dir>/profiles.filmdb, slides.filmdb, and decoders/)
 cp "$ROOT_DIR/profiles.filmdb" "$STAGE_DIR/profiles.filmdb"
+cp "$ROOT_DIR/slides.filmdb" "$STAGE_DIR/slides.filmdb"
 if [[ -d "$ROOT_DIR/decoders" ]]; then
   cp -R "$ROOT_DIR/decoders" "$STAGE_DIR/decoders"
 fi

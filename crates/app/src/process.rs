@@ -19,7 +19,7 @@ use imgproc::tone::gradation::{ChannelTone, Gradation};
 use log::info;
 use pipeline::chain::{Chain, ToneInput};
 
-use crate::{FilmArg, SlideFilmArg, out_depth, parse_depth, with_suffix};
+use crate::{FilmArg, out_depth, parse_depth, with_suffix};
 
 #[derive(clap::Args)]
 pub struct ProcessArgs {
@@ -36,16 +36,16 @@ pub struct ProcessArgs {
     dpi: u32,
     #[arg(long, value_enum, default_value_t = FilmArg::Negative)]
     film: FilmArg,
-    /// Slide film color from the film's dye spectra (color adjust spec §3b); none by
-    /// default. `kodachrome64` also switches infrared dust removal to its Kodachrome mode.
-    #[arg(long, value_enum)]
-    slide_film: Option<SlideFilmArg>,
+    /// Slide film profile from `slides.filmdb` (e.g. `kodachrome64`, `velvia50`,
+    /// `Fujifilm/Velvia/50`); none by default.
+    #[arg(long)]
+    slide_film: Option<String>,
     /// Strength of the slide film color in percent.
     #[arg(long, default_value_t = 100.0)]
     film_strength: f32,
-    /// Width of the modelled scanner color channels in nm (slide film color).
-    #[arg(long, default_value_t = imgproc::slidefilm::DEFAULT_CHANNEL_FWHM_NM)]
-    channel_width: f64,
+    /// Optional override for the modelled scanner color channel width in nm.
+    #[arg(long)]
+    channel_width: Option<f64>,
 
     // --- tone input
     /// Leave the data raw: no inversion or gamma. With `--dust` this saves a cleaned
@@ -257,10 +257,23 @@ pub fn process(a: ProcessArgs) -> Result<()> {
         },
     };
 
+    let slide_db = crate::load_slide_db();
+    let slide_profile = a
+        .slide_film
+        .as_deref()
+        .and_then(|q| slide_db.find_by_name(q))
+        .cloned();
+    if let Some(q) = a.slide_film.as_deref()
+        && !q.eq_ignore_ascii_case("none")
+        && slide_profile.is_none()
+    {
+        anyhow::bail!("unknown slide film '{q}' (not found in slides.filmdb)");
+    }
+
     let dust = a.dust.then(|| dust::Settings {
         strength: a.dust_strength.clamp(1, 20),
         size: a.dust_size.clamp(1, 10),
-        mode: crate::dust_mode(a.film, a.slide_film),
+        mode: crate::dust_mode(a.film, slide_profile.as_ref()),
         dpi: a.dpi,
         ..Default::default()
     });
@@ -346,20 +359,16 @@ pub fn process(a: ProcessArgs) -> Result<()> {
         size: None,
     };
     // slide film color on the linear data (color adjust spec §3b)
-    let slide_film = match (a.slide_film, a.film) {
-        (Some(SlideFilmArg::None), _) => None,
-        (Some(SlideFilmArg::Kodachrome64), _) => Some(imgproc::slidefilm::SlideFilm::Kodachrome64),
-        (Some(SlideFilmArg::Ektachrome100d), _) => {
-            Some(imgproc::slidefilm::SlideFilm::Ektachrome100D)
-        }
-        (None, _) => None,
-    };
-    let film_color = slide_film
+    let film_color = slide_profile
+        .as_ref()
         .filter(|_| !matches!(a.film, FilmArg::Negative))
-        .map(|film| pipeline::chain::FilmColor {
-            film,
+        .map(|profile| pipeline::chain::FilmColor {
+            dyes: profile.dyes,
             strength: (a.film_strength / 100.0).clamp(0.0, 1.0),
-            channel_fwhm_nm: a.channel_width.clamp(10.0, 200.0),
+            channel_fwhm_nm: a
+                .channel_width
+                .unwrap_or(profile.channel_fwhm_nm)
+                .clamp(10.0, 200.0),
         });
     let chain = Chain {
         film_color,
