@@ -91,4 +91,5 @@ out_i = (int)( (c3_i − c_i)·Wt[g] + c_i + 0.5 )
   contrast stretching stays smooth without hard square blocks.
 - **Q2.** The original's behaviour at g = 0 (see the note above). **Ours decided:** f = 1
   (§3 notes). The original's result there (65535 or NaN) is a defect we do not reproduce.
-- **Q3.** Confirm the γ formula of §2 on hardware.
+- **Q3.** Confirm the γ formula of §2 on hardware. *Needs a comparison: the same raw through
+  both programs with shadow recovery at a few strengths (as for tone Q8).*

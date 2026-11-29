@@ -799,7 +799,8 @@ after infrared dust removal.
   exponent of 1.5, which matches the reference software's sky grain and mid-tones on that frame. Still
   open: how the reference software's own profile curves behave on such a frame; the reference software's lighter
   deep shadows. The color version is done for the generic profile (§5.2b, per-channel
-  ranges, S-curve).
+  ranges, S-curve). *The original's own curves: not needed by ScannerCraft (ours fits its
+  own, and the user keeps our look, Q9); open for full coverage.*
 - **Q9.** *Resolved except the toe placement (§5.2c):* stock profiles store each layer's density span. Each
   channel's frame density is taken back through that layer's curve. Still open:
   - where the frame's clearest level sits on the stock's curve. Measuring the true film
@@ -839,4 +840,5 @@ after infrared dust removal.
   - **Search thresholds on real holders:** verified on the 35 mm holder (12/12 negative
     frames), 35 mm half-frame holder (31/31 frames), and 120 medium-format holder (4/4 645
     frames: 38.0–38.6 / 16.0–16.7 / 8.8–9.0 %, 3 two-sided + 1 one-sided). Still open:
-    4×5 holder and loose sheets on glass.
+    4×5 holder and loose sheets on glass. *Needs hardware (README "Sheet film on the
+    glass").*

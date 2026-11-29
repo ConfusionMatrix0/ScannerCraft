@@ -220,8 +220,9 @@ sets.
   Picture Settings (§4).
 - **Q2.** *Decided:* the Region view is offered from the start.
 - **Q3.** A luminance-only mode (curve on lightness, hue kept) as an option? Not built.
+  *A product decision for the user.*
 - **Q4.** Refine Saturation's formula (§3d) is ours; compare with LightCraft's output on the
-  same picture if the look differs.
+  same picture if the look differs. *Only if the user finds the look off.*
 
 ## Sources
 

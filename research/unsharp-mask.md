@@ -178,4 +178,5 @@ final scan.
 - **Q3.** Mostly resolved: the min/max window is square, (2R + 1)², with R = the blur
   kernel size (§2) [V]. **Ours decided (2026-11-28):** clamp-to-edge for both the blur and
   the window (§2). Still open, for bit-exact output at the image edges only: what fills the
-  original's border margin.
+  original's border margin. *Not needed by ScannerCraft (ours clamps); open for full
+  coverage.*

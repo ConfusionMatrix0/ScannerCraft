@@ -401,14 +401,25 @@ side-by-side comparison with the reference software on the same E100 frame has n
 
 - **Q1.** Slots 0–2 are rendered as R, G, B and slot 3 is not passed to the RGB renderer (§2.7).
   Still open: whether slot 3 is the grey-image table, and where the UI folds master edits into
-  the per-channel settings.
+  the per-channel settings. **Ours decided:** ScannerCraft builds only the three RGB slots.
+  The Histogram panel writes a master edit straight into all three channels' settings
+  (levels and midtone) before the build, and a grey image uses channel 0's table.
+  *The original's slot 3: open for full coverage.*
 - **Q2.** Whether the "black/white range" settings are the tail values `rb`/`rw` of §2.4, and
-  their defaults.
+  their defaults. **Ours decided:** the tails stay at `rb = 0`, `rw = 1` (no setting in the
+  UI), so values outside the levels run linearly to black and white. *The original's UI
+  link: open for full coverage.*
 - **Q3.** Mostly resolved (§2.8): thresholds, cast coupling, midtone and acceptance are
   specified. Still open: the extra pass run when the "adjust" preference flag is set, the
   neutral-point (pipette) actions 6/7/9, and the exact mapping of the midtone value onto
-  `M`.
-- **Q4.** UI meaning of the gating flags F1–F5 and the midtone-shape flag.
+  `M`. **Ours decided:** no extra "adjust" pass; the neutral pipette sets up to four anchor
+  pairs (§2.5), one per click; the Histogram midtone slider v (−100..100, positive brightens)
+  maps to `M = −v / 100`. *The original's actions and mapping: open for full coverage.*
+- **Q4.** UI meaning of the gating flags F1–F5 and the midtone-shape flag. **Ours decided:**
+  four switches (tone, levels, three-zone color correction, anchors) zero the
+  groups of F1–F4, set by which of our tools is active (§3a); F5 is not modelled. The midtone shape is the
+  Histogram panel's log/parabola choice (`midtone_log`). *The original's UI wiring: open for
+  full coverage.*
 - **Q5.** *Resolved (§2.7):* round half up in float32, `trunc(T[v] + 0.5)`, limited to the
   maximum level.
 - **Q6.** The anchor endpoint value when the target black is above 0. **Resolved for ours
@@ -416,10 +427,11 @@ side-by-side comparison with the reference software on the same E100 frame has n
   `yw − yb` (§2.5 "Ours"), which matches the original at `tb = 0`. Whether the original
   really shows the step was not checked against its output.
 - **Q7.** The application's default gamma preference (1.8 or 2.2?) and the 11-character key
-  name.
+  name. **Ours decided:** 2.2 (the CLI's `--gamma` default and the app's working gamma).
+  *The original's key name: open for full coverage.*
 - **Q8.** Mostly answered: the §2.8a values apply to slides as well (saved frames, §2.8a).
   **Compared [2026-11-28]:** our chain (Positive, Auto, no detail tools) on the reference software's
-  own raw of the E100 frame (`Desktop\Slide Test\Archive\E100_Test_1_RAW_SF.tif`,
+  own raw of the E100 frame (`testdata\Slide Test\Archive\E100_Test_1_RAW_SF.tif`,
   3363 × 2211), measured against its processed output (`E100_Test_1_SF.tif`, same pixels):
   - Ours keeps deep blacks: luminance at the 1st / 50th / 99th percentile is 21 / 50 / 229
     (8-bit), against the reference software's 51 / 77 / 236. Its shadows and mid-tones are lifted
@@ -431,7 +443,8 @@ side-by-side comparison with the reference software on the same E100 frame has n
   - The user had already judged our slide automatics better than the reference software's
     (2026-11-22), so this records the difference and changes nothing.
   - Still open: whether the §2.8a values are the reference software's factory defaults for this
-    scanner.
+    scanner. *Not needed by ScannerCraft (ours ships the §2.8a values as its defaults); open
+    for full coverage.*
 - **Q9.** *Closed as a non-goal (2026-11-28):* in three of the user's four Auto slide frames,
   the reference software's saved session had red targets at `0 / 1` while green and blue took
   `0.02 / 0.98` (§2.8a). Applying asymmetric per-channel output targets introduces a red cast

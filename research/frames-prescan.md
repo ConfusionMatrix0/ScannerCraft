@@ -477,15 +477,22 @@ An interrupted run can be resumed ("Continuing last archive run").
 
 - **Q1.** *Mostly resolved (§3.3):* the default frame is the central 90 % (5 % margins), and
   the draw minimum is 2 % of the area. Still open: the minimum output-pixel size and
-  whether edits are clamped.
+  whether edits are clamped. **Ours decided:** no output-pixel minimum beyond the 2 % draw
+  minimum, which also applies while drawing. *The original's rule: open for full coverage.*
 - **Q8.** *Resolved [HW]:* a drag outside all frames, inside the prescan, draws a new frame
   (crosshair cursor). Draw Frame then drag works anywhere, even over frames.
 - **Q7.** *Resolved:* dust removal runs after inversion (pipeline-order spec).
 - **Q2.** *Partly resolved [HW]:* the scanner applies no rounding. Still open: The reference software's
   own inch-to-pixel rounding. Rounding of the pixel width/height (and of the offset when written), and whether
-  the scanner's width-multiple-of-8 rule applies (protocol spec §3).
+  the scanner's width-multiple-of-8 rule applies (protocol spec §3). **Ours decided:** a
+  frame's scan area is its bounding box floored at the start and ceiled at the end in whole
+  pixels, clamped to the scan area (`Frame::bbox_pixels`); no multiple-of-8 rounding, which
+  the GT-X980 does not need [HW] (protocol spec §2). *The original's rounding: open for full
+  coverage.*
 - **Q3.** The exact rule for the prescan resolution: the pane-fit target, and how the
-  whole-number request is chosen (266 for a 243.1 target).
+  whole-number request is chosen (266 for a 243.1 target). **Ours decided:** the pane-fit
+  target rounded up to the next resolution in our list (§2.1 step 3, `scanner::next_listed`).
+  *The original's rule: open for full coverage.*
 - **Q4.** How the original scans a fine-rotated frame: its bounding box, or a larger area
   for rotating afterwards. **Ours decided (2026-11-28):** the axis-aligned bounding box of
   the turned frame (`Frame::bbox_pixels`: the four corners turned about the frame's centre,
@@ -495,4 +502,5 @@ An interrupted run can be resumed ("Continuing last archive run").
 - **Q5.** *Mostly resolved:* output color management, final scaling and rotation (fine angle,
   quarter turns, flips) run last, after all filters (pipeline-order spec §1.1).
 - **Q6.** The reflective prescan sub-area (offset 27/44 px at 120 ppi): its source and
-  exact limits.
+  exact limits. *Needs hardware (README "Reflective (flatbed) scanning"); open for full
+  coverage.*

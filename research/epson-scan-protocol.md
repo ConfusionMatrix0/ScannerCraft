@@ -497,28 +497,41 @@ red, as the false pass made everything look like dust.]
 
 - **Q12.** Which of Event Manager's requests break a running pass, and whether stopping
   only Event Manager (not the WIA service) is enough; whether an aborted color +
-  infrared pass alone causes the infrared lock-up (§6.4).
+  infrared pass alone causes the infrared lock-up (§6.4). *Needs hardware (README
+  "Pending hardware checks"). Ours meanwhile serialises access in-process and checks every
+  infrared pass's three lines (§6.4), so a lock-up is reported, not saved.*
 - **Q1.** The mapping of the reference software's internal model ids to model names, beyond those listed in
   the appendix. *Not needed by ScannerCraft (ScannerCraft identifies scanners by USB id); open for full coverage.*
 - **Q2.** *Resolved [HW]:* 16-bit film scans arrive as 16-bit little-endian samples,
   line-sequential (§2.1).
-- **Q3.** The meaning of settings offsets 0x1E–0x21 and 0x26.
+- **Q3.** The meaning of settings offsets 0x1E–0x21 and 0x26. **Ours decided:** always
+  send the reference software's fixed values from the §3 table (0, 0, 1, `0x80`; 0x26 = 2 on
+  infrared passes, 0 otherwise). Byte 0x26 has no measurable effect [HW], and nothing
+  ScannerCraft does needs the other four. *Their meaning: open for full coverage.*
 - **Q4.** A color-correction matrix for the GT-X980. SANE has one only for the GT-X970.
-- **Q5.** The causes of the [HW] position jump and striping.
+  **Ours decided:** no fixed matrix. Film scans stay raw and color comes from the
+  negative/slide conversion and the optional input profile, which the IT8 calibration
+  (`it8-calibration.md`) builds per scanner. *A vendor matrix: open for full coverage.*
+- **Q5.** The causes of the [HW] position jump and striping. *Needs hardware: reproduce
+  with the scanner and someone watching.*
 - **Q6.** *Resolved [HW] (§6.2).* How to recover cleanly after an aborted pass (drain the remaining blocks, send
   `CAN`, or a USB reset), §6.1.
 - **Q8.** Which of the three near-identical infrared lines per row the reference software keeps (one,
-  or a mean), §2.2.
-- *Resolved 2026-11-24:* **Q9.** The exchange re-arms infrared after an aborted pass (§2.3). **Q9.** The purpose of the post-cancel `FS S` / `ESC #` exchange, and whether a
-  re-implementation needs it after cancelling a color + infrared scan, §2.3.
+  or a mean), §2.2. **Ours decided:** the mean of the three, rounded to nearest (§2.2),
+  which also lowers noise. *The reference software's choice: open for full coverage.*
+- **Q9.** *Resolved 2026-11-24:* the post-cancel `FS S` / `ESC #` exchange re-arms
+  infrared after an aborted pass, so a re-implementation sends it after cancelling a
+  color + infrared scan (§2.3).
 - **Q7.** *Resolved:* there is no fixed scanner-to-preview transform. Orientation comes
   from how the film is loaded plus the user's persistent Rot/Flip setting (§6.1).
 
 - **Q10.** The `02 12 01 00` packet returned by an unsolicited bulk-in read (§6.1a), and
   whether it explains the single out-of-step first session seen on the still-image
-  driver.
+  driver. *Needs hardware.*
 - **Q11.** Whether a pass can be cancelled while `FS G` still reports "not ready"
   (calibration), and how. No such exchange is known or tested; the only defined cancel is
   `CAN` after a data block (§2 step 12). [I] The Rust implementation therefore stops
   immediately only during the lamp and ready waits (status queries only, nothing started)
   and otherwise keeps polling `FS G` until ready, then cancels after the first block.
+  **Ours decided** as just described. *Whether an earlier cancel exists: needs hardware
+  (README "Cancel during warm-up and calibration").*

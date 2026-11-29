@@ -134,7 +134,7 @@ The merge writes into the **normal** image in place.
 ## 4b. A factor per channel (our addition, 2026-11-22)
 
 **Observation [HW, 2026-11-22].** The user scanned an E100 slide with Exposure Merge in both
-programs (`Desktop\Slide Test\E100_ME_Test_1_SC.tif` / `_SF.tif`).
+programs (`testdata\Slide Test\E100_ME_Test_1_SC.tif` / `_SF.tif`).
 - Ours looked better overall, but the darkest area, a building in deep shadow on the left,
   had a green-teal tint that looked like a light leak. The reference software's had none.
 - Aligned pixel by pixel against the reference software's file, our green-to-red ratio was higher in
@@ -201,13 +201,21 @@ measured.
     highlight saturation rises (`5.2 % → 12.5 %`).
   - Therefore **`1.0` and `4.0` are the hardware-optimal 2-pass exposure pair** for the
     GT-X980. Still open: the exact factor stored in the reference software's internal scanner table,
-    and the app constant `refDpi`.
+    and the app constant `refDpi`. *Not needed by ScannerCraft (ours requests gain 4 and
+    measures the factor from the passes, §4a); open for full coverage.*
 - **Q2.** Whether the ME block rater uses the same NCC² scoring as infrared dust removal.
+  **Ours decided:** yes; the passes are registered with the infrared dust removal's block
+  registration (`dust::register`) on the raw passes, where NCC ignores the exposure scale.
+  *The original's rater: open for full coverage.*
 - **Q3.** "MultiExposureAutoGain" and "MultiExposureShots" (more than 2 shots?): whether either
-  changes the merge.
+  changes the merge. **Ours decided:** two passes only (normal and long); the factor is
+  the setting or, by default, measured from the passes (§4a), per channel. *The original's
+  settings: open for full coverage.*
 - **Q4.** How the scanner's long pass relates to f for 16-bit scans. The protocol applies the
   gain via 8-bit-indexed tables; confirm on hardware that a 16-bit long pass really is ×f.
+  **Answered [HW]** (§4a, §4b): 16-bit long passes measured 4.00–4.18 per channel at gain 4.
 
 - ~~**Q5.**~~ **Answered [HW]** (§4b): the GT-X980's long-pass gains differ per channel, at
   about 4.00 / 4.09 / 4.18 for R / G / B on an E100 frame at 2400 ppi. Still open: whether the
-  ratios depend on resolution or on the film.
+  ratios depend on resolution or on the film. *Needs hardware; ours measures them on every
+  scan, so the answer changes no code.*

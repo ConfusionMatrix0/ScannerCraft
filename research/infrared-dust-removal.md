@@ -482,17 +482,32 @@ if user_region: RGB[outside region] = RGB_original[outside region]
   deep-shadow noise scatter by 82–86 % on the Kodachrome 64 test slide, on both CPU and
   GPU). The reference software's exact regression estimation remains unestablished.
 - **Q3.** Whether the scanner-family-dependent `minIR` scaling applies to the GT-X980.
+  **Ours decided:** no scaling; the opaque test uses `minIR` as given (§3), which works on
+  the GT-X980 test frames. *The original's family rule: open for full coverage.*
 - **Q4.** The default search range N, and the consensus clustering tolerance (§1).
+  **Ours decided:** N = ±4 px, and the consensus is the most common block offset, then the
+  rounded mean of all blocks within ±1 px of it; an offset on the search edge falls back to
+  defect matching (`dust::register`). *The original's values: open for full coverage.*
 - **Q5.** The role of the per-scanner constant (0.07–0.25). The correction-method setting is
-  now resolved (§2); its UI labels are not.
-- **Q6.** How B&W (silver) film is detected.
+  now resolved (§2); its UI labels are not. **Ours decided:** the constant is not used, and
+  our panel names the methods in its own words. *Its role in the original: open for full
+  coverage.*
+- **Q6.** How B&W (silver) film is detected. **Ours decided:** no detection. The user picks
+  the tool: Software Dust is offered for B&W silver film, and IR Dust on a silver negative is
+  the user's choice. *The original's heuristic: open for full coverage.*
 - ~~**Q7.** Whether inpainting is in-place or double-buffered.~~ Resolved: in place (§6.3).
 - **Q8.** The format of manual mask edits, and the meaning of labels 2, 8 and 0x14–0x17.
+  **Ours decided:** manual edits are our dust brush (§6.5), applied after inpainting rather
+  than as label edits; ours produces no labels 2, 8 or 0x14–0x17. *Their meaning in the
+  original: open for full coverage.*
 - **Q9.** Whether the dilation in §5.5 overwrites non-zero labels (5, 0x18) inside the disc.
+  **Ours decided:** it does; every pixel inside the disc becomes label 4
+  (`dust::detect::extend_mask`). *The original's behaviour: open for full coverage.*
 - **Q10.** Why high-contrast edges are marked on a color negative (§10, 2026-11-21):
   sub-pixel IR registration, which §1 does not cover, or dye crosstalk in the IR channel.
   Test: compare the registration offset at 1200 and 2400 ppi, and whether the marked
-  band sits on one side of every edge (registration) or on both (crosstalk).
+  band sits on one side of every edge (registration) or on both (crosstalk). *Needs
+  hardware: a 1200 and a 2400 ppi color + infrared scan of the same negative frame.*
 
 ## 9. Hardware dependency (GT-X980)
 

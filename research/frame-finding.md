@@ -440,10 +440,19 @@ shared tilt angle and frame rectangle, applied on demand via **Auto Fit** (tool 
 ## 4. Open questions
 
 - **Q1.** The pitch fitting and split/merge rules (the helpers called after the gap
-  search), and how the film format is chosen.
-- **Q2.** The adaptive threshold t of the darkness profile.
+  search), and how the film format is chosen. **Ours decided:** our own finder (§3a–3b): a
+  comb of the format's nominal pitch fitted to the gap runs with ±3 % tolerance, frames
+  split or added by that comb, and the format chosen by the user (Frame ▸ Find Frames) or the
+  holder. *The original's helpers: open for full coverage.*
+- **Q2.** The adaptive threshold t of the darkness profile. **Ours decided:** our profiles
+  are thresholded at a fraction of their own range (§3a), tuned on real holders [HW]. *The
+  original's t: open for full coverage.*
 - **Q3.** The reference software's mounted-slide and Dia6 finders: the same structure is assumed,
   with mount-edge detection instead of gap detection. Our mounted-slide finder (§3c) is
-  built; the Dia6 (medium-format slide) holder is not covered yet.
+  built; the Dia6 (medium-format slide) holder is not covered yet. *Not needed for the
+  GT-X980's four holders (§3d); open for full coverage.*
 - **Q4.** The free (glass) frame finder, used for reflective originals: probably
-  threshold, connected components and minimum-area rectangles.
+  threshold, connected components and minimum-area rectangles. **Ours decided:** sheet film
+  on the glass uses our own sheet finder (§3, "Sheet film on the glass"). *Its check on real
+  sheets needs hardware (README "Sheet film on the glass"); the reference software's free finder: open
+  for full coverage.*

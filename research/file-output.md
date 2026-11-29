@@ -432,17 +432,27 @@ processed color file embeds the internal RGB profile in the common case (rule 4)
 ## 6. Open questions
 
 - **Q1.** The DNG digest: check against a real reference software DNG to see whether it matches the
-  DNG specification's NewRawImageDigest.
+  DNG specification's NewRawImageDigest. **Ours decided:** ScannerCraft writes no
+  NewRawImageDigest. The tag is optional, and the reference software's MD5 follows its own definition,
+  not the DNG specification's (`fileout::dng`). *The original's exact definition: open for
+  full coverage.*
 - **Q2.** When the original selects BigTIFF: user option, size threshold, or never.
   **Ours decided:** automatically above 0xF000_0000 uncompressed pixel bytes (§5b). The
   original's rule only matters for matching its file layout byte for byte.
-- **Q3.** The layout of the private `RAW + IR` and `FILM` tag blobs. Not needed unless we want to
-  import the reference software settings.
-- **Q4.** The HiRePP downscale filter.
+- **Q3.** The layout of the private `RAW + IR` and `FILM` tag blobs. *Not needed by ScannerCraft
+  (it writes neither and does not import the reference software's settings); open for full coverage.*
+- **Q4.** The HiRePP downscale filter. **Ours decided:** ScannerCraft does not write the
+  HiRePP preview directory (§2.5); current viewers open large TIFFs directly. If it is added,
+  it uses our preview downscale kernel. *The original's filter: open for full coverage.*
 - **Q5.** *Mostly resolved (§1, §1.1):* 8-bit RGB uses the 4-channel 8-bit type, converted by truncation. Still open: whether the writer stores 3 or 4 samples per pixel. The bit depth and channel handling for 8-bit RGB and RGBA-with-alpha: whether
-  ExtraSamples is written.
+  ExtraSamples is written. **Ours decided:** 8-bit RGB is written as 3 samples per pixel
+  with no ExtraSamples tag, which every TIFF reader opens. *The original's sample count:
+  open for full coverage.*
 - **Q6.** The JPEG and JPEG 2000 writer settings: quality, ratio and size modes exist. PDF
-  and PSD are out of scope.
+  and PSD are out of scope. **Ours decided:** the ranges and defaults of the §5a settings
+  table (JPEG quality 0–100, our default 95 where the reference software's is 80; JPEG 2000 lossless, or lossy by quality 5–100,
+  ratio 1:1–1:1000 or target size 50–100 000 KB), encoded by `jpeg-encoder` and
+  `fileout::jp2`. Byte-identical files are not a goal.
 - **Q7.** The legacy "SF6" IR layout used by the loader. *Not needed by ScannerCraft (only for opening the reference software's older RAW + IR files); open for full coverage.*
 - **Q8.** Whether the reference software's DNG writer also emits the IR plane. **Ours decided:** never.
   A DNG holds the color image only. With "48 Bit RAW + IR" and DNG chosen, the infrared

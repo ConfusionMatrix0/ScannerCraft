@@ -160,11 +160,16 @@ The profile is assembled via LittleCMS with the following tags:
 ## 6. Open questions
 
 - **Q1.** Where the reference data comes from (bundled, downloaded or user file), and the
-  barcode format.
+  barcode format. **Ours decided:** the user supplies the target's CGATS / IT8.7 reference
+  file (`scannercraft-cli it8`, and the app's IT8 dialog); no barcode is read. *The
+  original's source and barcode: open for full coverage.*
 - ~~**Q2.** The profile model the reference software fits (matrix/TRC or LUT) and its fitting method.~~
   **Resolved [V]** (§3): weighted degree-3 + degree-2 polynomial regression, 3-iteration 3D
   Newton-Raphson greyscale pre-linearisation, ΔE/C* high-chroma safeguard blend, deep-shadow
   radial scaling below `||rgb|| = 0.3121875`, emitted as a 33×33×33 16-bit `A2B0` CLUT plus
   matrix/TRC fallback tags.
 - **Q3.** The patch sampling window and the exact deviation measure behind the 0.09
-  threshold.
+  threshold. **Ours decided** (`colormgmt::it8`): the inner 50 % of each patch (25 % margin
+  per side); per channel, a mean with the 10 % extremes trimmed at each end; the deviation
+  is the largest per-channel standard deviation of that trimmed set, on a 0–1 scale, flagged
+  above 0.09. *The original's measure: open for full coverage.*

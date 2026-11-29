@@ -494,11 +494,20 @@ clamped to 16-bit unsigned (`0..=65535`).
 - **Q5. (implemented 2026-11-26, §4f; awaiting user hand-test & hand-labeled evaluation)**
   Verify §4f on real zoom previews and scans, and test whether any film stocks or dense
   textures need a learned per-component classifier on top of the §4f features.
+  *Shelved by the user (2026-11-22; code back on the earlier detector 2026-11-26). Resume
+  only on request.*
 - **Q4.** The original's default Detection and Defect size, and whether the defect size
   is meant to scale with the scan resolution. Ours (16 / 2) over-detect on B&W grain at
-  1600 ppi (§4a).
+  1600 ppi (§4a). **Ours decided:** the app's defaults are now Detection 10, Defect size 3
+  and Extension 2, and the sizes scale with the scan resolution (`softdust::Scale`). *The
+  original's defaults: open for full coverage.*
 - **Q1.** Mostly resolved (§3.2). Still open: which settings feed r, w and the polarity;
   which downstream stage repairs the flagged pixels (the software dust removal filter only marks them, §4);
-  and whether the non-RGB16 templates differ.
-- **Q2.** The exact mapping from settings to the render fields.
-- **Q3.** "Adaptive defect detection" and "show etchings" behaviour.
+  and whether the non-RGB16 templates differ. **Ours decided:** the filter repairs its own
+  defects by patch-copy fill (§4d step 9); our settings map to the thresholds in §4.
+  *The original's wiring and other templates: open for full coverage.*
+- **Q2.** The exact mapping from settings to the render fields. *Not needed by ScannerCraft
+  (ours maps its own settings, §4); open for full coverage.*
+- **Q3.** "Adaptive defect detection" and "show etchings" behaviour. **Ours decided:**
+  neither is offered; ours has a Mark mode that highlights the defects for tuning. *Open for
+  full coverage.*

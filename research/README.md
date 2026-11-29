@@ -6,10 +6,14 @@ the Epson GT-X980 in Rust, on Windows, macOS and Linux. The rules for writing sp
 
 ## Spec documents
 
+**Open questions (triaged 2026-11-29):** every open question left in a spec is marked
+**Ours decided** (what ScannerCraft does), *Needs hardware* (listed under "Pending hardware
+checks" below), *a product decision for the user*, or *open for full coverage* (only the reference software's internals; ScannerCraft does not need the answer).
+
 | Document | Subsystem | State |
 |---|---|---|
-| [epson-scan-protocol.md](epson-scan-protocol.md) | USB / ESC/I scan protocol, settings block, focus, IR pass | Color and infrared passes verified on hardware with our own driver (block count, sample layout, endianness corrected; IR needs no handshake); 8 open questions |
-| [infrared-dust-removal.md](infrared-dust-removal.md) | Infrared dust and scratch removal | All stages specified and implemented (`imgproc::dust`); verified on real GT-X980 RGB+IR scans; Kodachrome: our per-frame fit removes the picture from the infrared (§2a); 7 open questions, mostly Kodachrome and edge cases |
+| [epson-scan-protocol.md](epson-scan-protocol.md) | USB / ESC/I scan protocol, settings block, focus, IR pass | Color and infrared passes verified on hardware with our own driver (block count, sample layout, endianness corrected; IR needs no handshake); open questions triaged |
+| [infrared-dust-removal.md](infrared-dust-removal.md) | Infrared dust and scratch removal | All stages specified and implemented (`imgproc::dust`); verified on real GT-X980 RGB+IR scans; Kodachrome: our per-frame fit removes the picture from the infrared (§2a); open questions triaged |
 | [multi-exposure.md](multi-exposure.md) | Multi-exposure merge | Preparation, saturation threshold and crossfade merge specified; implemented (`imgproc::multiexp`) with a measured factor; the reference software's GT-X980 factor is open |
 | [unsharp-mask.md](unsharp-mask.md) | Unsharp masking | Kernel, per-pixel rule, clamps, min/max window (square, radius = kernel size) and preview scaling specified; implemented (`imgproc::sharpen`); preset values and edge fill open |
 | [negative-conversion.md](negative-conversion.md) | Color-negative inversion | Table construction, spline, auto mode, in-memory curve-blob format, `<3`-point analytic fallback, GT-X980 `EpsonV800`→`EpsonV700` alias, custom user profile storage, B&W path and CMS Adobe RGB (1998) interaction all specified (no open questions); implemented & aligned (`imgproc::negative`, separate `FilmProfileDb`); film profiles of our own still needed |
@@ -150,6 +154,19 @@ when done and record the result in the relevant spec.
 - [ ] **Software Dust defaults on B&W film** (software dust removal spec Q4): 16 / 2 over-detect on
   Kentmere grain at 1600 ppi; 8 / 6 worked. Try other films and resolutions before
   changing the defaults.
+- [ ] **Epson Event Manager during a pass** (protocol spec Q12): with Event Manager running,
+  run color + infrared passes at 2400 ppi; then stop only Event Manager (not the WIA
+  service) and repeat. Also abort a color + infrared pass without the post-cancel exchange
+  and check whether the next infrared pass returns visible color.
+- [ ] **Position jump and striping** (protocol spec Q5): reproduce with someone watching and
+  note the settings and the carriage behaviour.
+- [ ] **The unsolicited `02 12 01 00` packet** (protocol spec Q10): log a first session on
+  the still-image driver and check whether the packet comes before the out-of-step start.
+- [ ] **Multi-exposure channel ratios** (multi-exposure spec Q5): measure the per-channel
+  long-pass factors at 1200 and 2400 ppi and on a second film. Ours measures them per scan,
+  so this only fills in the spec.
+- [ ] **Scanner channel responses** (color adjust spec Q4): scan an IT8 slide target (or
+  measure with a monochromator) to replace the modelled channel widths.
 
 ## Beyond the reference software (our additions)
 

@@ -178,8 +178,13 @@ largest inscribed rectangle.
 ## 3. Open questions
 
 - **Q1.** The exact kernel formulas for Hamming, Hanning, Gaussian and the Blackman variants
-  (window widths, σ).
-- **Q2.** The meaning of the boolean option passed to weight generation.
+  (window widths, σ). **Ours decided** (`imgproc::geometry::Kernel`, with a = |x|): Hamming
+  `sinc(a)·(0.54 + 0.46·cos πa)` and Hanning `sinc(a)·(0.5 + 0.5·cos πa)`, support 1;
+  Gaussian `exp(−2a²)`, support 1; Blackman-sinc `sinc(a)·B(a/3)`, support 3; Blackman-Bessel
+  `jinc(a)·B(a/3.2383)`, support 3.2383; with `B(x) = 0.42 + 0.5·cos πx + 0.08·cos 2πx`.
+  *The original's exact formulas: open for full coverage.*
+- **Q2.** The meaning of the boolean option passed to weight generation. *Not needed by
+  ScannerCraft (ours has no such option); open for full coverage.*
 - **Q3.** Resolved: the rotation renderer is 1/16-pixel fixed-point bilinear with border
   clamping (§2.2). The 8-bit and grey paths were assumed to match the RGB16 path, not
   checked individually.

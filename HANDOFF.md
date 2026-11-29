@@ -1,9 +1,21 @@
 # Session handoff (2026-11-28, synced after the half-frame Auto Fit fix)
 
-**Next job:** the remaining A/C/D open spec questions, spec by spec (see "Open spec
-questions pass" below).
+**Next job:** the hardware items in `research/README.md` "Pending hardware checks" at the
+next scanner session; otherwise continue the component roadmap. Product decisions waiting
+for the user: a luminance-only mode for Curves (curves spec Q3).
 
-## Latest work: negative Q9, the reference software's bluer look (2026-11-28)
+## Latest work: open spec questions pass finished (2026-11-29)
+
+- Every open question in `research/` now carries a verdict: **Ours decided** (written down
+  from what the code does), *Needs hardware* (added to README "Pending hardware checks":
+  Event Manager, position jump, the `02 12 01 00` packet, ME channel ratios, scanner channel
+  responses), *a product decision for the user*, or *open for full coverage*
+  (reference software internals only). README states the scheme above the spec table.
+- No code changes, apart from the test folders moving: the user's Desktop "<Film> Test"
+  folders now live in `testdata\` (git-ignored); the soft-dust sweep test default and
+  doc references point there.
+
+## Previous: negative Q9, the reference software's bluer look (2026-11-28)
 
 - Measured on the Portra 400 frame with our chain run on the reference software's own raw
   (pixel-aligned with its output). It is a grey-axis tilt, not saturation: ours is
@@ -39,7 +51,7 @@ Delete or update it when the work below is done.
   Auto Fit receives (16-bit TIFF) plus the fit result (`.txt`). The example
   `cargo run --release -p fileout --example autofit_probe -- neg <out_dir> <tif>...`
   re-runs the fit on dumps and draws it (`PROBE_FULL=1` adds 1:1 corner/edge tiles).
-  Dumps of the 4 test frames are in `Desktop\Half Frame Test\autofit`.
+  Dumps of the 4 test frames are in `testdata\Half Frame Test\autofit`.
 - **User-tested in the app [HW 2026-11-28]:** 3 more half-frames, 2 good, 1 borderline
   (accepted). The borderline fit sits within 1–2 px of the edge midpoints. The edges fade
   over ~8 px, the gate is slightly out of square (edge tilts 0.17–0.38°) and its corners
@@ -245,8 +257,8 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
   after the positive gamma, as the reference software applies them; display and color-space profiles
   keep the before-gamma rule (file input spec §5a). Checked on the E100 raw: colors match
   the reference software's output again. User-checked in the app (2026-11-28).
-- ~~Negative Q9~~ **Done 2026-11-28** (kept ours, see above). **Next:** the remaining A/C/D
-  questions spec by spec.
+- ~~Negative Q9~~ **Done 2026-11-28** (kept ours, see above). ~~The remaining A/C/D
+  questions~~ **Done 2026-11-29** (see "Open spec questions pass finished").
 
 ## Earlier milestones (2026-11-27 – 2026-11-28)
 
@@ -695,7 +707,7 @@ fallback comparison, and decides whether the Software Dust defaults change.
   frame density back through that layer's own curve (negative spec §5.2c). Portra 400:
   green shift gone, neutral wall within 1 a*/b* of the reference software's; about 3 L* light in the
   lower mid-tones on this overexposed frame. Next idea: measure the true film base on the
-  rebate between frames (negative Q9). Test files: `Desktop\Colour Test\
+  rebate between frames (negative Q9). Test files: `testdata\Colour Test\
   P400_Test_1_*.tif`; diagnostic: the ignored `gui` test `color_raw_compare`
   (`SCANNERCRAFT_COL_RAW`, `SCANNERCRAFT_COL_OUT`, and `SCANNERCRAFT_FILMDB` pointing at
   `profiles.filmdb`, since tests otherwise load no film database).
@@ -802,7 +814,7 @@ resume unless the user asks. Commit `87ddf35` holds this version; it was not pus
 shelved.
 
 
-Prototype `tools/dust_proto.py` on the user's `Desktop\BW Test\Dust` frames (Kentmere
+Prototype `tools/dust_proto.py` on the user's `testdata\BW Test\Dust` frames (Kentmere
 400, 1600 ppi, with RAW versions), then ported to `imgproc::softdust`: detection on the
 raw scan (dust blocks light), context rules per component, patch-copy fill that keeps real
 grain. Defects gains Auto (default). Matches the prototype within 0.2 % of the pixels and

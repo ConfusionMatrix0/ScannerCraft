@@ -142,8 +142,11 @@ else:
 
 - **Q1.** ~~Grey conversion weights.~~ Resolved: Rec. 601 (see USM §2).
 - **Q2.** The power slider codec: how slider position maps to stored p, and so the typical
-  working range of the gain k.
+  working range of the gain k. **Ours decided:** the Grain Reduction slider (0–100) is
+  `p = slider / 100`, so k = 16·p reaches 16 at full strength. *The original's codec: open for
+  full coverage.*
 - **Q3.** Whether the dialog stores the "dark limit" slider directly as D or as 1 − slider.
-- **Q4.** Which filter a default the reference software install uses for "grain reduction" with a given licence or
-  GPU. A legacy/current switch exists ("Transformed wrong gane filter to correct gane
-  filter"), but its rule is not established.
+  **Ours decided:** no dark-limit control; D stays 1.0, so every tone is filtered. *Open for
+  full coverage.*
+- **Q4.** Which of the two filters is the default. *Not needed by ScannerCraft (ours has one
+  classic filter); open for full coverage.*

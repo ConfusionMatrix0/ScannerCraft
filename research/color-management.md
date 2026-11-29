@@ -276,4 +276,6 @@ output spec §5d).
 - ~~**Q4.** Whether the copy-alpha flag is used.~~ **Resolved [V]** (§2): never set; alpha is
   not copied by LittleCMS or by the 4-channel bitmap matcher.
 - **Q5.** The exact LittleCMS 2.x minor version linked (confirmed LittleCMS 2 from `cmsio0.c`
-  error strings, minor version number not pinned).
+  error strings, minor version number not pinned). *Not needed by ScannerCraft (it links
+  LittleCMS 2 through the `lcms2` crate at the version in `Cargo.lock`); open for full
+  coverage.*

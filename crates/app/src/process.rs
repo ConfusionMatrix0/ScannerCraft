@@ -475,7 +475,7 @@ mod tests {
     use std::time::Instant;
 
     /// Sweep Detection 1–20 and Defect size 1–10 on real B&W RAW test frames
-    /// (`SOFT_DUST_SWEEP_DIR`, default `%USERPROFILE%\Desktop\BW Test\Dust`), asserting
+    /// (`SOFT_DUST_SWEEP_DIR`, default `testdata/BW Test/Dust` in the workspace), asserting
     /// monotonicity in both sliders, bounded runtime, and capped component size.
     ///
     /// Run with:
@@ -486,8 +486,7 @@ mod tests {
         let dir = std::env::var_os("SOFT_DUST_SWEEP_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
-                    .join("Desktop")
+                PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata"))
                     .join("BW Test")
                     .join("Dust")
             });
@@ -606,8 +605,7 @@ mod tests {
         let dir = std::env::var_os("SOFT_DUST_SWEEP_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
-                    .join("Desktop")
+                PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata"))
                     .join("BW Test")
                     .join("Dust")
             });
