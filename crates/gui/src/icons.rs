@@ -12,9 +12,9 @@ pub enum Icon {
     ColorToGray,
     Scan,
     BatchScan,
-    /// Save on an opened file: a floppy disk (clipped corner, shutter, hub).
+    /// Save on an opened file: a page with a folded corner and a down arrow onto a tray.
     Save,
-    /// Batch Save: a second disk behind and up-right of the first.
+    /// Batch Save: the same with a second page behind, up and to the left.
     BatchSave,
     Info,
     RotFlip,
@@ -155,43 +155,42 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             }
         }
         Icon::Save => {
-            let disk: Vec<Pos2> = [
-                (4.0, 4.0),
-                (17.0, 4.0),
-                (20.0, 7.0),
-                (20.0, 20.0),
-                (4.0, 20.0),
-            ]
-            .iter()
-            .map(|&(x, y)| at(x, y))
-            .collect();
-            p.add(Shape::closed_line(disk, st));
-            rect(7.5, 4.0, 15.5, 9.0);
-            circle(12.0, 14.5, 2.6);
+            // a page with a folded corner, cut away at the lower right where an arrow
+            // points down onto a tray
+            line(&[
+                (12.0, 20.0),
+                (5.0, 20.0),
+                (5.0, 2.5),
+                (13.0, 2.5),
+                (19.0, 8.5),
+                (19.0, 11.0),
+            ]);
+            line(&[(13.0, 2.5), (13.0, 8.5), (19.0, 8.5)]);
+            line(&[(18.0, 13.0), (18.0, 20.5)]);
+            line(&[(15.0, 17.5), (18.0, 20.5), (21.0, 17.5)]);
+            line(&[(14.0, 22.8), (22.0, 22.8)]);
         }
         Icon::BatchSave => {
-            // the back disk, showing only where the front one does not cover it
+            // the same with a second page behind, up and to the left
             line(&[
-                (7.0, 6.5),
-                (7.0, 3.0),
-                (18.0, 3.0),
-                (21.0, 6.0),
-                (21.0, 17.0),
-                (17.5, 17.0),
+                (7.5, 18.0),
+                (4.0, 18.0),
+                (4.0, 1.5),
+                (10.5, 1.5),
+                (13.5, 4.5),
             ]);
-            let disk: Vec<Pos2> = [
-                (3.0, 7.0),
-                (14.0, 7.0),
-                (17.0, 10.0),
-                (17.0, 21.0),
-                (3.0, 21.0),
-            ]
-            .iter()
-            .map(|&(x, y)| at(x, y))
-            .collect();
-            p.add(Shape::closed_line(disk, st));
-            rect(6.0, 7.0, 12.5, 11.0);
-            circle(10.0, 16.0, 2.2);
+            line(&[
+                (12.0, 21.0),
+                (7.5, 21.0),
+                (7.5, 4.5),
+                (13.5, 4.5),
+                (19.0, 10.0),
+                (19.0, 12.0),
+            ]);
+            line(&[(13.5, 4.5), (13.5, 10.0), (19.0, 10.0)]);
+            line(&[(18.5, 13.5), (18.5, 20.5)]);
+            line(&[(15.5, 17.5), (18.5, 20.5), (21.5, 17.5)]);
+            line(&[(14.5, 22.8), (22.5, 22.8)]);
         }
         Icon::Info => {
             circle(12.0, 12.0, 9.0);
