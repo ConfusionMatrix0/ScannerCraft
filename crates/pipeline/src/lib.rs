@@ -170,40 +170,68 @@ impl RawPass {
     }
 }
 
-/// Largest relative difference between the medians of an infrared pass's three sensor
-/// lines [I: real infrared agreed within 1 %; the false pass differed by a factor of about
-/// 2 (protocol spec §6.4)].
+/// Largest relative difference between an infrared pass's three sensor lines, as the
+/// median of their per-pixel ratios [I: real infrared agreed within 1 %; the false
+/// passes differed by a factor of 2 or more (protocol spec §6.4)].
 const INFRARED_LINE_TOLERANCE: f64 = 0.10;
 
-/// Check that an infrared pass really is infrared (protocol spec §6.4): the medians of its
-/// three sensor lines (every 7th sample) must agree within [`INFRARED_LINE_TOLERANCE`].
-/// Passes darker than 1 % of full scale are not judged.
+/// A sample is judged only when its brightest line reaches this fraction of full scale,
+/// so the lines' own black offsets do not count on dark areas [I: ours].
+const INFRARED_BRIGHT: f64 = 0.05;
+
+/// Fewest bright samples (and at least 1 % of all samples taken) for a pass to be judged.
+const INFRARED_MIN_SAMPLES: usize = 8;
+
+fn median(mut v: Vec<f64>) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let m = v.len() / 2;
+    *v.select_nth_unstable_by(m, f64::total_cmp).1
+}
+
+/// Check that an infrared pass really is infrared (protocol spec §6.4): on every 7th
+/// sample whose brightest line reaches [`INFRARED_BRIGHT`], the median ratios of lines 2
+/// and 3 to line 1 must lie within [`INFRARED_LINE_TOLERANCE`] of each other and of 1.
+/// A pass with too few bright samples is not judged. [HW 2026-11-29: comparing the
+/// lines' plain medians refused a real infrared pass over the whole 35 mm holder area,
+/// which is nearly all dark: medians 1.06 / 1.18 / 1.24 % differ by black offset alone.]
 fn check_infrared(stream: &[u16], width: usize) -> Result<(), Error> {
     if width == 0 {
         return Ok(());
     }
-    let mut lines: [Vec<u16>; 3] = Default::default();
+    let floor = INFRARED_BRIGHT * 65535.0;
+    let mut taken = 0usize;
+    let mut bright: [Vec<f64>; 3] = Default::default();
+    let mut ratio: [Vec<f64>; 2] = Default::default();
     for row in stream.chunks_exact(3 * width) {
-        for (k, line) in lines.iter_mut().enumerate() {
-            line.extend(row[k * width..(k + 1) * width].iter().step_by(7));
+        let (a, rest) = row.split_at(width);
+        let (b, c) = rest.split_at(width);
+        for x in (0..width).step_by(7) {
+            taken += 1;
+            let v = [f64::from(a[x]), f64::from(b[x]), f64::from(c[x])];
+            if v.iter().copied().fold(0.0, f64::max) < floor {
+                continue;
+            }
+            for k in 0..3 {
+                bright[k].push(v[k]);
+            }
+            ratio[0].push((v[1] + 1.0) / (v[0] + 1.0));
+            ratio[1].push((v[2] + 1.0) / (v[0] + 1.0));
         }
     }
-    let med = lines.map(|mut v| {
-        if v.is_empty() {
-            return 0.0;
-        }
-        let m = v.len() / 2;
-        f64::from(*v.select_nth_unstable(m).1)
-    });
-    let (lo, hi) = (
-        med.iter().copied().fold(f64::MAX, f64::min),
-        med.iter().copied().fold(0.0, f64::max),
-    );
-    if hi < 0.01 * 65535.0 || hi <= lo * (1.0 + INFRARED_LINE_TOLERANCE) {
+    let n = bright[0].len();
+    if n < INFRARED_MIN_SAMPLES.max(taken / 100) {
         return Ok(());
     }
-    let pct = med.map(|m| m / 655.35);
-    warn!("infrared pass is not infrared: line medians {pct:?} %");
+    let r = ratio.map(median);
+    let hi = r.iter().copied().fold(1.0, f64::max);
+    let lo = r.iter().copied().fold(1.0, f64::min);
+    if hi <= lo * (1.0 + INFRARED_LINE_TOLERANCE) {
+        return Ok(());
+    }
+    let pct = bright.map(|v| median(v) / 655.35);
+    warn!("infrared pass is not infrared: line ratios {r:?}, bright-sample medians {pct:?} %");
     Err(Error::NotInfrared(pct[0], pct[1], pct[2]))
 }
 
@@ -325,6 +353,48 @@ mod tests {
             p.push(y, &row);
         }
         assert!(p.into_image().is_ok());
+    }
+
+    #[test]
+    fn a_dark_full_bed_infrared_pass_is_accepted() {
+        // protocol spec §6.4 [HW 2026-11-29]: mostly dark (holder), the lines' black
+        // offsets differing by 15 %, a bright quarter where the lines agree
+        let mut st = settings(16, ColorMode::Color);
+        st.source = Source::TpuInfrared;
+        st.width = 56;
+        st.height = 8;
+        let mut p = RawPass::new(&st);
+        for y in 0..8u32 {
+            let mut row = Vec::new();
+            for (k, off) in [690u16, 770, 810].into_iter().enumerate() {
+                for x in 0..56 {
+                    let v = if x < 14 { 50000 + k as u16 * 100 } else { off };
+                    row.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            p.push(y, &row);
+        }
+        assert!(p.into_image().is_ok());
+    }
+
+    #[test]
+    fn a_color_negative_sent_as_infrared_is_refused() {
+        // the lock-up seen on a color negative: lines 34.7 / 12.2 / 6.3 %
+        let mut st = settings(16, ColorMode::Color);
+        st.source = Source::TpuInfrared;
+        st.width = 56;
+        st.height = 8;
+        let mut p = RawPass::new(&st);
+        for y in 0..8u32 {
+            let mut row = Vec::new();
+            for v in [22740u16, 7995, 4129] {
+                for _ in 0..56 {
+                    row.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            p.push(y, &row);
+        }
+        assert!(matches!(p.into_image(), Err(Error::NotInfrared(..))));
     }
 
     #[test]

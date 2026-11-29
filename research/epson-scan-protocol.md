@@ -493,6 +493,16 @@ the scanner and how to clear it. [HW 2026-11-24: recurred with another vendor's 
 application and Epson Scan open beside ScannerCraft; IR Dust then marked the whole frame
 red, as the false pass made everything look like dust.]
 
+**Revised (2026-11-29) [I].** Comparing the lines' plain medians refused a real infrared
+pass over the whole 35 mm holder area at 2400 ppi [HW 2026-11-29]: that area is nearly all
+dark in infrared, so the medians (1.06 / 1.18 / 1.24 %) sat just above the 1 % floor and
+differed by the lines' black offsets alone. The check now works per sample: on every 7th
+sample of each row whose brightest line reaches 5 % of full scale, it takes the ratios of
+lines 2 and 3 to line 1 ((v + 1) / (v₁ + 1)). The median of each ratio, together with 1,
+must lie within 10 % (highest ≤ lowest × 1.10). A pass with fewer than max(8, 1 % of the
+samples taken) bright samples is not judged. Both recorded false passes still fail: lines
+220 / 114 / 127 give ratios 0.52 / 0.58, and 34.7 / 12.2 / 6.3 % give 0.35 / 0.18.
+
 ## 7. Open questions
 
 - **Q12.** Which of Event Manager's requests break a running pass, and whether stopping
