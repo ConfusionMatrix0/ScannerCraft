@@ -608,7 +608,9 @@ tuned on real scans.
 | Preview | active frame outline | **dashed** instead of solid while Auto found no base for the active frame, so a failed search shows without opening the Negative panel |
 
 - **Availability.** The status-bar buttons are greyed out unless the active frame is a
-  negative that is not saved as RAW.
+  negative. A negative saved as RAW keeps them (design 2026-11-29): its base is not used
+  in the saved data, but it is written into the file for later inversion (file-output
+  spec §5f).
 - **When Auto runs:**
   - for each negative frame found by Find Frames (every found frame starts on Auto,
     even if the frame it was made from had a picked base);
@@ -667,8 +669,12 @@ prescan of the 35 mm holder (`hw-2026-11-21`), with the app's frames from its si
 
 **Fallbacks.**
 - A file opened from disk has no surroundings beyond the frame, unless it was saved with
-  them. The search runs on what there is, and otherwise the in-frame clear end is used.
-- With a slide, a positive or RAW output, the film base does not apply.
+  them. A RAW negative saved by ScannerCraft carries the base measured at scan time in its
+  XMP (file-output spec §5f), and that value is used. Otherwise the search runs on what
+  there is, and then the in-frame clear end is used.
+- With a slide or a positive, the film base does not apply. With RAW output of a negative
+  it does not change the saved data, but it is measured and embedded in the file
+  (file-output spec §5f).
 
 ### 5.5 Curve spline [V]
 

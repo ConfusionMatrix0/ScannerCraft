@@ -133,6 +133,20 @@ fn read_ascii_tag<R: std::io::Read + Seek>(
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// TIFF tag 700: the XMP packet (BYTE or UNDEFINED).
+const TAG_XMP: u16 = 700;
+
+/// The XMP packet as text: UTF-8, trailing NULs and padding dropped; `None` if empty or
+/// not UTF-8.
+pub(crate) fn xmp_text(bytes: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    let s = s
+        .trim_end_matches(char::is_whitespace)
+        .trim_end_matches('\0')
+        .trim_end();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
 /// Read a TIFF file (main image, optional embedded infrared IFD, DPI, and Make/Model).
 pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
     let mut dec = open_tiff_decoder(path)?;
@@ -143,6 +157,10 @@ pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
         .get_tag_u8_vec(Tag::IccProfile)
         .ok()
         .filter(|b| !b.is_empty());
+    let xmp = dec
+        .get_tag_u8_vec(Tag::Unknown(TAG_XMP))
+        .ok()
+        .and_then(|b| xmp_text(&b));
     let image = decode_current(&mut dec)?;
     let mut infrared = None;
     while dec.more_images() {
@@ -163,6 +181,7 @@ pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
         infrared,
         dpi,
         icc,
+        xmp,
         info: SourceInfo {
             format_name: "TIFF".into(),
             decoder_id: "builtin-tiff".into(),

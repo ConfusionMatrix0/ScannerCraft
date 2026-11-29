@@ -351,8 +351,64 @@ pub fn tone_input(s: &FrameSettings, db: &FilmProfileDb) -> ToneInput {
 pub const POSITIVE_GAMMA: (f64, f64) = (1.0, 2.2);
 
 /// True for a B&W negative: negative mode with a monochrome film profile.
-fn is_bw_negative(s: &FrameSettings, db: &FilmProfileDb) -> bool {
+pub(crate) fn is_bw_negative(s: &FrameSettings, db: &FilmProfileDb) -> bool {
     s.image_type == ImageType::Negative && negative_profile(db, s).is_monochrome
+}
+
+/// The film base block written into a RAW negative file (output spec §5f), for a file of
+/// `channels` (3 = RGB, 1 = grey output). `None` for a positive, or when the frame has no
+/// measured levels to record.
+///
+/// [I] The prescan and the final scan use the same exposure, so the scale is 1.0
+/// (negative spec §5.4b, "to check on hardware").
+pub fn film_base_xmp(
+    s: &FrameSettings,
+    db: &FilmProfileDb,
+    channels: usize,
+) -> Option<fileout::film_base::FilmBaseXmp> {
+    use crate::state::BaseSource;
+    use fileout::film_base::{FilmBaseState, FilmBaseXmp};
+    if s.image_type != ImageType::Negative {
+        return None;
+    }
+    let levels = s.neg_levels.as_ref()?;
+    let nb = &s.neg_base;
+    // to the file's channels: grey output takes the same luma weights as the grey RAW
+    // conversion (Rec. 709)
+    let fit = |v: [f64; 3]| -> Vec<f64> {
+        let v: Vec<f64> = if channels == 1 {
+            vec![0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]]
+        } else {
+            v.to_vec()
+        };
+        v.into_iter().map(|x| x.clamp(1.0 / 65535.0, 1.0)).collect()
+    };
+    let (state, sides) = match (nb.source, nb.value) {
+        (BaseSource::Picked, Some(_)) if nb.readings == 0 => (FilmBaseState::PickedSquare, 0),
+        (BaseSource::Picked, Some(_)) => (FilmBaseState::Picked, 0),
+        (BaseSource::Auto { sides }, Some(_)) => (FilmBaseState::Auto, sides.min(4)),
+        (BaseSource::FromFile { auto: true, sides }, Some(_)) => {
+            (FilmBaseState::Auto, sides.min(4))
+        }
+        (BaseSource::FromFile { auto: false, .. }, Some(_)) => (FilmBaseState::Picked, 0),
+        _ => (FilmBaseState::NotFound, 0),
+    };
+    let base = (state != FilmBaseState::NotFound)
+        .then(|| nb.value.map(fit))
+        .flatten();
+    Some(FilmBaseXmp {
+        grey_film: is_bw_negative(s, db),
+        base,
+        state,
+        readings: match state {
+            FilmBaseState::Auto | FilmBaseState::Picked => nb.readings,
+            _ => 0,
+        },
+        sides,
+        scale: 1.0,
+        clear_end: fit(nb.frame_clear.unwrap_or(levels.white)),
+        dense_end: fit(levels.black),
+    })
 }
 
 /// The automatics for every frame, slides and negatives alike: the default
@@ -736,6 +792,59 @@ pub fn pre_gradation_rgb(
 mod tests {
     use super::*;
     use crate::state::Depth;
+
+    #[test]
+    fn film_base_block_follows_the_frame() {
+        // output spec §5f: the block records the frame's base and its state, in the
+        // file's channels; positives and unmeasured frames carry none
+        use crate::state::{BaseSource, FilmBase, NegLevels};
+        use fileout::film_base::FilmBaseState;
+        let db = FilmProfileDb::new();
+        let levels = NegLevels {
+            white: [0.25, 0.08, 0.04],
+            black: [0.01, 0.004, 0.002],
+            neutralize: [1.0; 3],
+        };
+        let mut s = FrameSettings {
+            image_type: ImageType::Negative,
+            neg_levels: Some(levels.clone()),
+            neg_base: FilmBase {
+                source: BaseSource::Auto { sides: 2 },
+                value: Some([0.306, 0.114, 0.074]),
+                frame_clear: Some([0.25, 0.08, 0.04]),
+                readings: 58,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let f = film_base_xmp(&s, &db, 3).unwrap();
+        assert_eq!(f.state, FilmBaseState::Auto);
+        assert_eq!(f.base, Some(vec![0.306, 0.114, 0.074]));
+        assert_eq!((f.readings, f.sides), (58, 2));
+        assert_eq!(f.clear_end, vec![0.25, 0.08, 0.04]);
+        // grey output: one luma level
+        let g = film_base_xmp(&s, &db, 1).unwrap();
+        let want = 0.2126 * 0.306 + 0.7152 * 0.114 + 0.0722 * 0.074;
+        assert!((g.base.unwrap()[0] - want).abs() < 1e-12);
+        // a picked 1 mm square
+        s.neg_base.source = BaseSource::Picked;
+        s.neg_base.readings = 0;
+        assert_eq!(
+            film_base_xmp(&s, &db, 3).unwrap().state,
+            FilmBaseState::PickedSquare
+        );
+        // Auto found nothing: the state is recorded, with no base
+        s.neg_base.source = BaseSource::Auto { sides: 0 };
+        s.neg_base.value = None;
+        let n = film_base_xmp(&s, &db, 3).unwrap();
+        assert_eq!((n.state, n.base), (FilmBaseState::NotFound, None));
+        // no levels measured, or a positive: no block
+        s.neg_levels = None;
+        assert!(film_base_xmp(&s, &db, 3).is_none());
+        s.neg_levels = Some(levels);
+        s.image_type = ImageType::Positive;
+        assert!(film_base_xmp(&s, &db, 3).is_none());
+    }
 
     #[test]
     fn raw_profile_is_linear_for_positives_and_absent_for_negatives() {

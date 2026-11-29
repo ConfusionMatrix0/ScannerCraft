@@ -406,6 +406,151 @@ processed color file embeds the internal RGB profile in the common case (rule 4)
 - Before 2026-11-28 the app embedded nothing in processed grey files, and the CLI embedded
   sRGB (an RGB profile, invalid for one-channel data).
 
+## 5f. Film base in RAW negative files (ours, 2026-11-29) [I]
+
+**Problem.** A RAW negative is saved uninverted, for inversion later in ScannerCraft or
+another program. The inversion needs the film base (the clear end, negative spec §5.4b).
+When the frame is cropped inside the picture, the saved file holds no bare film, so the
+base cannot be measured from the file again. ScannerCraft measures it from the overview
+prescan, around the frame, at scan time. That reading must travel with the file.
+
+**Is there a standard? No** (survey, 2026-11-29; sources below).
+- **TIFF 6.0, Exif, IPTC:** no field for a film base, a mask color or a negative flag.
+- **DNG (to 1.7):** no film-base or negative tag. DNG describes camera raw data. A negative
+  in a Linear DNG is just LinearRaw data that happens to be inverted.
+- **Other programs keep it in their own private settings, not in the image:**
+  - RawTherapee's Film Negative tool keeps its reference values in its `.pp3` sidecar
+    profile, so one profile can be pasted across a roll;
+  - darktable keeps its negative module's settings (film base color among them) in its
+    per-image `.xmp` sidecar, as an encoded parameter blob in its own namespace;
+  - Negative Lab Pro keeps its conversion settings in the Lightroom catalog (third-party
+    tools exist only to copy them to sidecars);
+  - the reference software writes an XMP namespace of its own (§4) with a negative flag,
+    film type and raw gamma. We have not seen a film base value in it.
+- So every program uses **its own namespace or file**, and none reads another's. The
+  common mechanism is XMP, which every TIFF and DNG tool carries through.
+
+**Rule (ours).** When a **negative** frame is saved at a **RAW** depth (TIFF or DNG), the
+writer puts a ScannerCraft XMP block with the frame's film base into the XMP packet (tag
+700) of the file. In a DNG it goes in IFD0's packet, as DNG requires for XMP.
+- It is written whether or not the user filled any metadata fields. It is processing data,
+  not user metadata, and is not controlled by the metadata options.
+- It is written for every film base state, including Not found, so a reader knows the
+  search ran and failed.
+- No film base block is written for a positive, a slide, a processed (non-RAW) file or the
+  `_ir.tif` sibling.
+- **No sidecar file is written.** TIFF and DNG carry XMP inside the file, and photo
+  managers (Lightroom, Capture One, darktable, digiKam) keep unknown XMP namespaces when
+  they write their own metadata back. [I: to check that Lightroom keeps it when it writes
+  metadata into a TIFF or DNG.]
+
+**Namespace.**
+
+| Item | Value |
+|---|---|
+| Namespace URI | `http://confusionmatrix0.github.io/scannercraft/ns/film/1.0/` |
+| Preferred prefix | `scfilm` |
+
+The URI follows the app's ID (`io.github.confusionmatrix0.ScannerCraft`). It need not resolve;
+it only has to be unique and must never change. A new incompatible layout gets a new URI
+(`.../2.0/`). Readers match on the URI, never on the prefix.
+
+**Properties** (all simple properties of the top-level `rdf:Description`):
+
+| Property | XMP type | Meaning |
+|---|---|---|
+| `scfilm:Version` | Integer | layout version, `1` |
+| `scfilm:Negative` | Boolean | `True` (the data is an uninverted negative) |
+| `scfilm:FilmType` | Text | `Color` or `Grey` (B&W) |
+| `scfilm:Channels` | Integer | `3` for RGB data, `1` for grey |
+| `scfilm:Encoding` | Text | `Linear` (RAW data is linear scanner values, §5d) |
+| `scfilm:FilmBase` | Seq of Real | the base, one item per channel in file order (R, G, B, or one grey) |
+| `scfilm:FilmBaseState` | Text | `Auto`, `Picked`, `PickedSquare` or `NotFound` |
+| `scfilm:FilmBaseReadings` | Integer | number of strips the median came from (0 for a 1 mm square or NotFound) |
+| `scfilm:FilmBaseSides` | Integer | frame sides that contributed (0–4; 0 when picked or NotFound) |
+| `scfilm:FilmBaseScale` | Real | exposure ratio applied from prescan to final scan (`1.0` when the same) |
+| `scfilm:FilmBaseClearEnd` | Seq of Real | the in-frame clear end (§5.4 Auto), same units, as a fallback |
+| `scfilm:FilmBaseDenseEnd` | Seq of Real | the in-frame dense end `OrangeMaskBlack`, same units |
+
+- `FilmBase` is absent when the state is `NotFound`; `FilmBaseClearEnd` and
+  `FilmBaseDenseEnd` are always present.
+- **Units.** Each value is the channel's level divided by the file's full scale (65535 for
+  16-bit data), the units of `OrangeMaskWhite` (negative spec §5.4b). It refers to the
+  **stored sample values of this file**, after the exposure scale. A reader multiplies by
+  its own full scale to compare with pixel values.
+- **Number format.** Each Real is written with a `.` decimal point, no exponent, no
+  grouping, and exactly 6 decimals (`0.306012`), whatever the system locale. 6 decimals is
+  1/15 of one 16-bit step, so a round trip through the file does not change the 16-bit
+  level. The writer rounds the exact binary value to the nearest 6-decimal number; the
+  reader parses to `f64`.
+- **Grey output.** A grey RAW file (16 Bit RAW) gets one level per item, made from the RGB
+  base with the same Rec. 709 weights as the grey conversion of the pixels
+  (0.2126 R + 0.7152 G + 0.0722 B).
+- Booleans are `True` / `False` as XMP requires.
+
+Example (RGB, Auto):
+
+```xml
+<rdf:Description rdf:about=""
+    xmlns:scfilm="http://confusionmatrix0.github.io/scannercraft/ns/film/1.0/">
+  <scfilm:Version>1</scfilm:Version>
+  <scfilm:Negative>True</scfilm:Negative>
+  <scfilm:FilmType>Color</scfilm:FilmType>
+  <scfilm:Channels>3</scfilm:Channels>
+  <scfilm:Encoding>Linear</scfilm:Encoding>
+  <scfilm:FilmBase><rdf:Seq>
+    <rdf:li>0.306012</rdf:li><rdf:li>0.114003</rdf:li><rdf:li>0.074001</rdf:li>
+  </rdf:Seq></scfilm:FilmBase>
+  <scfilm:FilmBaseState>Auto</scfilm:FilmBaseState>
+  <scfilm:FilmBaseReadings>58</scfilm:FilmBaseReadings>
+  <scfilm:FilmBaseSides>2</scfilm:FilmBaseSides>
+  <scfilm:FilmBaseScale>1.000000</scfilm:FilmBaseScale>
+  ...
+</rdf:Description>
+```
+
+**Reading on load.** When ScannerCraft opens a TIFF or DNG, it looks for the namespace URI
+in the XMP packet (tag 700 of IFD0). If it is not there, it looks for a sidecar written by
+another tool: `<name>.xmp`, then `<name>.<ext>.xmp`.
+- A valid block (`Version` ≥ 1, `Negative` = `True`, `Channels` equal to the file's channel
+  count, every level finite and in `(0, 1]`, `FilmBase` present unless the state is
+  `NotFound`) sets the frame to Negative. `FilmType` is recorded but does not change the
+  film profile: the user chooses it, as for any opened file.
+- A grey file's single level is used for all three channels, as the grey pixels are
+  shown as RGB.
+- The film base then comes from, in order:
+  1. a base the user picks on the opened file (it overrides everything, as on a scan);
+  2. `FilmBase` from the block, shown as "From file (Auto, N readings)" or
+     "From file (Picked)";
+  3. the bare-film search on the file itself (negative spec §5.4b, Fallbacks);
+  4. the in-frame clear end.
+- Film base Auto on an opened file runs the search on the file. If the search finds
+  nothing, it goes back to the value from the file instead of the in-frame clear end.
+- A block that fails validation is ignored as a whole, with a note in the log. An unknown
+  `Version` with the same URI is read only for the properties listed here.
+- **Re-saving.** An opened file cannot be saved at a RAW depth (the RAW depths are for
+  scans only), and a processed file gets no block, so the block is not written again.
+- **Implementation:** `fileout::film_base` (writer, reader, sidecar lookup); TIFF and DNG
+  writers take it in their options; `filein` returns the IFD0 XMP packet as
+  `LoadedImage::xmp`; the GUI builds the block in `build::film_base_xmp` and applies a read
+  one as the frame's base ("From file").
+
+**Not used: other places a base could go.**
+- **DNG AsShotNeutral** set to the base would make other raw converters white-balance the
+  mask out on open. It is not done: it changes the meaning of a standard tag and of the
+  DNG's existing color rendering, and it holds only the base's ratios, not its level. It
+  stays an option (Q9).
+- **A private TIFF tag** would need a registered tag number, is dropped by most editors
+  when they rewrite the file, and cannot be read by general tools.
+- **ImageDescription or a text comment** is shown to users and overwritten by editors.
+- **Keeping a strip of bare film in the file** (saving a margin outside the crop) works for
+  any converter, but changes the image the user framed. It remains the user's choice of
+  crop.
+
+Sources: RawTherapee's Film Negative documentation and its forum thread on reference values
+in `.pp3` profiles; the Negative Lab Pro catalog-sync tool `nlpx`; ExifTool's DNG tag
+tables; the DNG 1.7 specification (no film-base tag).
+
 ## 5a. Other output formats [V]
 
 | Option (persisted key) | Range | Default | Notes |
@@ -462,3 +607,10 @@ processed color file embeds the internal RGB profile in the common case (rule 4)
   pass, the RAW file is unfiltered, and dropping the plane would lose the only record of
   the dust. Fixed 2026-11-28 after a batch scan saved no `_ir.tif` in that case.
   *Ours decided; not observed on the reference software.*
+- **Q9.** Whether a RAW negative DNG should also set AsShotNeutral to the film base's
+  ratios, so other converters neutralise the mask on open (§5f). *Open; ours does not.*
+- **Q10.** Whether Lightroom, Capture One and darktable keep the `scfilm` XMP block when they
+  write metadata back into a TIFF or DNG (§5f). *Open; to test on each.*
+- **Q11.** A RAW file edited in another program (levels changed, resampled to 8-bit) keeps
+  a block whose values no longer match its pixels. The block holds no check for that.
+  *Open; ours trusts the block and lets the user pick or run Auto.*

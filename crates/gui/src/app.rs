@@ -134,6 +134,28 @@ fn inscribe_aspect(w: f32, h: f32, target_ratio: f32) -> (f32, f32) {
 
 /// Downscale an `egui::ColorImage` if either side exceeds the GPU's `max_texture_dimension_2d`,
 /// preventing `egui-wgpu` from panicking on oversized CPU-fallback previews.
+/// The film base read from an opened RAW negative's file, as the frame's base (output spec
+/// §5f). `None` when the file records that no base was found. A grey file's one level is
+/// used for all three channels, as its pixels are.
+fn from_file_base(fb: &fileout::film_base::FilmBaseXmp) -> Option<crate::state::FilmBase> {
+    use fileout::film_base::FilmBaseState;
+    let b = fb.base.as_ref()?;
+    let value = match b.as_slice() {
+        [g] => [*g; 3],
+        [r, g, b] => [*r, *g, *b],
+        _ => return None,
+    };
+    Some(crate::state::FilmBase {
+        source: crate::state::BaseSource::FromFile {
+            auto: fb.state == FilmBaseState::Auto,
+            sides: fb.sides,
+        },
+        value: Some(value),
+        readings: fb.readings,
+        ..Default::default()
+    })
+}
+
 fn clamp_color_image(image: egui::ColorImage, max_dim: usize) -> egui::ColorImage {
     let [w, h] = image.size;
     if w <= max_dim && h <= max_dim {
@@ -1126,6 +1148,13 @@ impl App {
                     .collect(),
             };
         }
+        // Auto found nothing on an opened RAW negative: back to the base saved in the file
+        // (output spec §5f, Reading on load)
+        if base.not_found()
+            && let Some(fb) = src.film_base.as_ref().and_then(from_file_base)
+        {
+            base = fb;
+        }
         base.frame_clear = inframe.as_ref().map(|l| l.white);
         let levels = match base.value {
             Some(b) => build::negative_levels(&crop, &f.settings, &self.film_db, Some(b)),
@@ -1137,12 +1166,11 @@ impl App {
         self.dirty = true;
     }
 
-    /// True when the active frame takes a film base: a negative not saved as RAW, with a
-    /// prescan to read it from.
+    /// True when the active frame takes a film base: a negative with a prescan to read it
+    /// from. A RAW negative takes one too: it is not applied to the saved data but is
+    /// written into the file for inversion later (output spec §5f).
     pub(super) fn film_base_applies(&self) -> bool {
-        self.source.is_some()
-            && self.settings().image_type == ImageType::Negative
-            && !self.active_is_raw()
+        self.source.is_some() && self.settings().image_type == ImageType::Negative
     }
 
     /// The open light `O_c` of the prescan, cached (negative spec §5.4b step 4).
@@ -1919,6 +1947,14 @@ impl App {
                         next_settings.histogram_on = false;
                         if matches!(next_settings.depth, Depth::Raw48 | Depth::Raw48Ir) {
                             next_settings.set_depth(Depth::Bits48);
+                        }
+                        // a RAW negative saved by ScannerCraft: Negative, with the film
+                        // base measured at scan time (output spec §5f)
+                        if let Some(fb) = self.source.as_ref().and_then(|s| s.film_base.as_ref()) {
+                            next_settings.image_type = ImageType::Negative;
+                            if let Some(base) = from_file_base(fb) {
+                                next_settings.neg_base = base;
+                            }
                         }
                         [0.0, 0.0, 1.0, 1.0]
                     } else {

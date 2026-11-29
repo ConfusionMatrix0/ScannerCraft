@@ -84,6 +84,9 @@ pub struct LoadedImage {
     pub dpi: Option<u32>,
     /// ICC profile embedded in the file (tag 34675), if any (file input spec §5a).
     pub icc: Option<Vec<u8>>,
+    /// The XMP packet of the first directory (tag 700), if any, as UTF-8 text. ScannerCraft
+    /// reads its film base from it (file output spec §5f).
+    pub xmp: Option<String>,
     /// Source format and camera metadata.
     pub info: SourceInfo,
 }
@@ -423,6 +426,7 @@ mod tests {
             icc: None,
             is_srgb: false,
             compression: fileout::dng::DngCompression::Uncompressed,
+            film_base: None,
         };
         fileout::dng::save_linear_dng(&path, &img, &dng_opts).unwrap();
 
@@ -435,6 +439,60 @@ mod tests {
         assert_eq!(loaded.dpi, Some(2400));
         assert_eq!(loaded.info.camera_model.as_deref(), Some("Epson GT-X980"));
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn film_base_block_survives_tiff_and_dng() {
+        // output spec §5f: a RAW negative carries its film base in the XMP packet of
+        // IFD0, read back on load from both TIFF and DNG.
+        use fileout::film_base::{FilmBaseState, FilmBaseXmp};
+        let fb = FilmBaseXmp {
+            grey_film: false,
+            base: Some(vec![0.306012, 0.114003, 0.074001]),
+            state: FilmBaseState::Auto,
+            readings: 58,
+            sides: 2,
+            scale: 1.0,
+            clear_end: vec![0.249, 0.083, 0.042],
+            dense_end: vec![0.01, 0.004, 0.002],
+        };
+        let dir = std::env::temp_dir().join(format!("filein-film-base-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = Image16::from_vec(4, 2, 3, (0..24).map(|i| i * 1000).collect()).unwrap();
+        let tif = dir.join("neg.tif");
+        let opts = fileout::TiffOptions {
+            film_base: Some(&fb),
+            ..fileout::TiffOptions::new(2400)
+        };
+        fileout::save(&tif, &img, &opts).unwrap();
+        let dng = dir.join("neg.dng");
+        let dopts = fileout::dng::DngOptions {
+            dpi: 2400,
+            model: "Epson GT-X980",
+            software: "ScannerCraft Test",
+            icc: None,
+            is_srgb: false,
+            compression: fileout::dng::DngCompression::LosslessJpeg,
+            film_base: Some(&fb),
+        };
+        fileout::dng::save_linear_dng(&dng, &img, &dopts).unwrap();
+        let reg = DecoderRegistry::new_builtin();
+        for p in [&tif, &dng] {
+            let loaded = reg.load_default(p).unwrap();
+            let xmp = loaded.xmp.as_deref().expect("XMP packet");
+            assert_eq!(
+                FilmBaseXmp::from_xmp(xmp, 3).unwrap(),
+                fb,
+                "{}",
+                p.display()
+            );
+        }
+        // a file without a block reads as absent
+        let plain = dir.join("plain.tif");
+        fileout::save_tiff16(&plain, &img, 2400).unwrap();
+        let loaded = reg.load_default(&plain).unwrap();
+        assert!(loaded.xmp.is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -461,6 +519,7 @@ mod tests {
                 software: "ScannerCraft Test",
                 icc: Some(&icc),
                 is_srgb: false,
+                film_base: None,
                 compression: fileout::dng::DngCompression::LosslessJpeg,
             };
             fileout::dng::save_linear_dng(&path, &img, &opts).unwrap();

@@ -1178,6 +1178,19 @@ fn load(
     );
 
     let loaded = main_res.with_context(|| format!("reading {}", path.display()))?;
+    // a RAW negative's film base, from its XMP or a sidecar (output spec §5f)
+    let film_base = match fileout::film_base::read_for_file(
+        path,
+        loaded.xmp.as_deref(),
+        loaded.image.channels() as usize,
+    ) {
+        Ok(f) => Some(f),
+        Err(fileout::film_base::ParseError::Absent) => None,
+        Err(e) => {
+            log::warn!("{}: ignoring the film base: {e}", path.display());
+            None
+        }
+    };
     let (full, embedded_ir, dpi) = (loaded.image, loaded.infrared, loaded.dpi);
     // an embedded RGB input profile describes 3-channel data only (file input spec §5a)
     let embedded = loaded
@@ -1208,6 +1221,7 @@ fn load(
     let dpi = dpi.unwrap_or(2400);
     let mut src = Source::new(full, ir, long, dpi, Some(path.to_path_buf()), false);
     src.embedded = embedded;
+    src.film_base = film_base;
     Ok(src)
 }
 
@@ -1770,6 +1784,12 @@ fn export(
             frame_meta.film_stock = format!("{} {} {}", s.neg_vendor, s.neg_type, s.neg_iso);
         }
         let meta_ref = (!frame_meta.is_empty()).then_some(&frame_meta);
+        // a RAW negative carries its film base for inversion later (output spec §5f)
+        let film_base = if is_raw {
+            build::film_base_xmp(s, &e.film_db, out_img.channels() as usize)
+        } else {
+            None
+        };
 
         let out = SaveArgs {
             img: out_img,
@@ -1779,6 +1799,7 @@ fn export(
             meta: meta_ref,
             jpeg_quality: s.jpeg_quality,
             is_raw,
+            film_base: film_base.as_ref(),
             output: &e.output,
         };
         save_file(s.file_type, &path, &out)?;
@@ -1860,6 +1881,8 @@ struct SaveArgs<'a> {
     jpeg_quality: u8,
     /// Un-rendered HDR RAW output (TIFF/DNG only).
     is_raw: bool,
+    /// Film base block of a RAW negative (output spec §5f).
+    film_base: Option<&'a fileout::film_base::FilmBaseXmp>,
     output: &'a Output,
 }
 
@@ -1875,6 +1898,7 @@ fn save_file(ft: FileType, path: &std::path::Path, a: &SaveArgs) -> anyhow::Resu
                 icc: if a.is_raw { None } else { a.icc },
                 is_srgb: !a.is_raw,
                 compression: a.output.dng_compression.to_fileout(),
+                film_base: if a.is_raw { a.film_base } else { None },
             };
             fileout::dng::save_linear_dng(path, a.img, &o)?;
         }
@@ -1915,6 +1939,7 @@ fn save_file(ft: FileType, path: &std::path::Path, a: &SaveArgs) -> anyhow::Resu
                 icc: a.icc,
                 infrared: None,
                 metadata: a.meta,
+                film_base: if a.is_raw { a.film_base } else { None },
                 ..fileout::TiffOptions::new(a.ppi)
             };
             fileout::save(path, a.img, &opts)?;

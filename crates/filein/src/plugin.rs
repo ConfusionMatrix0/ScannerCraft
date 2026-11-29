@@ -287,6 +287,7 @@ impl InputDecoder for ExternalDecoder {
                     infrared: None,
                     dpi: None,
                     icc: None,
+                    xmp: None,
                     info: SourceInfo::default(),
                 }
             }

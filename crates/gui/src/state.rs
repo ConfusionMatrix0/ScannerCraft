@@ -275,6 +275,9 @@ pub enum BaseSource {
     AutoPending,
     /// Picked by the user with the Pick film base pipette.
     Picked,
+    /// Read from the opened RAW negative's own file (output spec §5f): `auto` when it
+    /// was found automatically at scan time (with its `sides`), else picked.
+    FromFile { auto: bool, sides: u8 },
 }
 
 /// A frame's film base: the raw level of the bare film per channel (raw ÷ 65535), and
@@ -323,6 +326,12 @@ impl FilmBase {
                 self.readings,
                 if self.readings == 1 { "" } else { "s" }
             ),
+            BaseSource::FromFile { auto: true, .. } => format!(
+                "From file (Auto, {} reading{})",
+                self.readings,
+                if self.readings == 1 { "" } else { "s" }
+            ),
+            BaseSource::FromFile { auto: false, .. } => "From file (Picked)".into(),
         }
     }
 
@@ -1621,6 +1630,8 @@ pub struct Source {
     /// The ICC profile embedded in the opened file, if it is a usable RGB input profile
     /// (file input spec §5a).
     pub embedded: Option<EmbeddedInfo>,
+    /// The film base block of an opened RAW negative (output spec §5f), already checked.
+    pub film_base: Option<fileout::film_base::FilmBaseXmp>,
 }
 
 /// An opened file's embedded RGB input profile (file input spec §5a).
@@ -1720,6 +1731,7 @@ impl Source {
             ui_proxy,
             ui_proxy_scale,
             embedded: None,
+            film_base: None,
         }
     }
 

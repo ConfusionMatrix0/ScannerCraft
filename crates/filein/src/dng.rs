@@ -123,6 +123,7 @@ impl InputDecoder for LinearDngDecoder {
             infrared: None,
             dpi: info.dpi,
             icc: info.icc,
+            xmp: info.xmp,
             info: SourceInfo {
                 format_name: "Linear DNG".into(),
                 decoder_id: "builtin-linear-dng".into(),
@@ -250,6 +251,8 @@ struct LinearDngLayout {
     dpi: Option<u32>,
     /// ICC profile from IFD0 (tag 34675), if any.
     icc: Option<Vec<u8>>,
+    /// XMP packet from IFD0 (tag 700), if any.
+    xmp: Option<String>,
     make: Option<String>,
     model: Option<String>,
 }
@@ -523,6 +526,7 @@ fn try_extract_linear_raw<R: Read + Seek>(
         seg_h,
         dpi,
         icc: None,
+        xmp: None,
         make: make.clone(),
         model: model.clone(),
     }))
@@ -555,9 +559,13 @@ fn inspect_linear_dng(path: &Path) -> Result<Option<LinearDngLayout>, Error> {
     let icc = find_tag(&ifd0, TAG_ICC_PROFILE)
         .and_then(|e| entry_bytes(&mut f, le, e).ok())
         .filter(|b| !b.is_empty());
+    let xmp = find_tag(&ifd0, 700)
+        .and_then(|e| entry_bytes(&mut f, le, e).ok())
+        .and_then(|b| crate::tiff::xmp_text(&b));
     let with_icc = |l: Option<LinearDngLayout>| {
         l.map(|mut l| {
             l.icc = icc.clone();
+            l.xmp = xmp.clone();
             l
         })
     };

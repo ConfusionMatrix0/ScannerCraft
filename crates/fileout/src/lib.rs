@@ -17,6 +17,7 @@ use tiff::encoder::{Rational, TiffEncoder, TiffKind, TiffValue};
 use tiff::tags::{ResolutionUnit, Tag};
 
 pub mod dng;
+pub mod film_base;
 pub mod formats;
 pub mod jp2;
 pub mod meta;
@@ -68,6 +69,9 @@ pub struct TiffOptions<'a> {
     pub infrared: Option<&'a Image16>,
     /// Optional IPTC/EXIF/XMP metadata embedded as TIFF tags + XMP packet (tag 700).
     pub metadata: Option<&'a meta::Metadata>,
+    /// Film base of a RAW negative, written into the XMP packet whether or not there is
+    /// user metadata (output spec §5f).
+    pub film_base: Option<&'a film_base::FilmBaseXmp>,
 }
 
 impl<'a> TiffOptions<'a> {
@@ -129,7 +133,11 @@ where
                 dir.write_tag(Tag::Make, "EPSON")?;
                 dir.write_tag(Tag::Model, m.scanner_model.trim())?;
             }
-            let xmp = m.xmp_packet();
+        }
+        // XMP (tag 700): the user's metadata and/or the film base block (output spec §5f)
+        let meta = opts.metadata.filter(|m| !m.is_empty());
+        if meta.is_some() || opts.film_base.is_some() {
+            let xmp = film_base::xmp_packet(meta, opts.film_base);
             dir.write_tag(Tag::Unknown(700), xmp.as_bytes())?;
         }
     }

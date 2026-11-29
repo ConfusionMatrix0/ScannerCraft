@@ -188,6 +188,9 @@ pub struct DngOptions<'a> {
     pub is_srgb: bool,
     /// Compression for the `LinearRaw` SubIFD (`LosslessJpeg` by default).
     pub compression: DngCompression,
+    /// Film base of a RAW negative, written as an XMP packet (tag 700) in IFD0
+    /// (output spec §5f).
+    pub film_base: Option<&'a crate::film_base::FilmBaseXmp>,
 }
 
 /// Format current UTC time as EXIF/TIFF `DateTime` (`"YYYY:MM:DD HH:MM:SS"`).
@@ -584,6 +587,9 @@ pub fn save_linear_dng(path: &Path, image: &Image16, o: &DngOptions<'_>) -> Resu
         .map(|v| ((v * 1e7).round() as i32, 10_000_000))
         .collect();
 
+    let xmp = o
+        .film_base
+        .map(|f| crate::film_base::xmp_packet(None, Some(f)));
     let ifd0 = |sub_offsets: &[u32]| {
         let make = o.model.split_whitespace().next().unwrap_or("Scanner");
         let mut e = vec![
@@ -625,6 +631,10 @@ pub fn save_linear_dng(path: &Path, image: &Image16, o: &DngOptions<'_>) -> Resu
         }
         if let Some(icc) = o.icc {
             e.push(undefined(34675, icc));
+        }
+        // DNG keeps XMP in IFD0 (output spec §5f)
+        if let Some(xmp) = &xmp {
+            e.push(bytes(700, xmp.as_bytes()));
         }
         e
     };
@@ -770,6 +780,7 @@ mod tests {
             icc: None,
             is_srgb: false,
             compression: DngCompression::Uncompressed,
+            film_base: None,
         };
         save_linear_dng(&path, &im, &o).unwrap();
 
@@ -1068,6 +1079,7 @@ mod tests {
             software: "ScannerCraft test",
             icc: None,
             is_srgb: false,
+            film_base: None,
             compression: DngCompression::Uncompressed,
         };
         save_linear_dng(&p_raw, &im, &base_opts).unwrap();
