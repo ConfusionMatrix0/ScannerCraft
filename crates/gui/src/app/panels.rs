@@ -3088,12 +3088,13 @@ impl App {
                     );
                     let _ = writeln!(
                         r,
-                        "    RGB: {}  Red: {}  Green: {}  Blue: {}  Refine Saturation: {:.0}",
+                        "    RGB: {}  Red: {}  Green: {}  Blue: {}  Refine Saturation: {:.0}  Luminance only: {}",
                         pts(&c.rgb),
                         pts(&c.red),
                         pts(&c.green),
                         pts(&c.blue),
-                        c.refine_saturation
+                        c.refine_saturation,
+                        c.luminance
                     );
                 }
                 Tool::MultiExposure => {

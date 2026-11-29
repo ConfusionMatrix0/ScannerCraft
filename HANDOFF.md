@@ -1,10 +1,25 @@
 # Session handoff (2026-11-28, synced after the half-frame Auto Fit fix)
 
 **Next job:** the hardware items in `research/README.md` "Pending hardware checks" at the
-next scanner session; otherwise continue the component roadmap. Product decisions waiting
-for the user: a luminance-only mode for Curves (curves spec Q3).
+next scanner session; otherwise continue the component roadmap.
 
-## Latest work: open spec questions pass finished (2026-11-29)
+## Latest work: Curves "Luminance only" (2026-11-29)
+
+- On the user's request (curves spec Q3): a **Luminance only** checkbox in the Curves panel,
+  above Refine Saturation, shown once a curve is shaped. The Region and RGB curves then
+  change each pixel's luma and move R, G and B together, keeping hue and chroma; channels
+  pushed out of range are pulled back towards the new luma. Red/Green/Blue curves still
+  run per channel afterwards (curves spec §3f).
+- `imgproc::curves` (`luminance_shift`, `CurveTables::luminance`), GPU post pass (flag
+  bit 5, a fourth table in the curve buffer), `CurvesSettings::luminance` (saved with the
+  frame). Tests: `luminance_mode_keeps_hue_and_chroma`,
+  `luminance_mode_matches_normal_mode_on_grey_and_keeps_luma_when_clipping`, and
+  `gpu_curves_match_cpu` now also covers the mode (within 1 level of 8 bits). 317 tests.
+- Also fixed in the spec: the GPU uses the same 65 536-entry tables as the CPU (it said
+  1024-entry `f32`).
+- **Not yet checked by hand in the app.**
+
+## Previous: open spec questions pass finished (2026-11-29)
 
 - Every open question in `research/` now carries a verdict: **Ours decided** (written down
   from what the code does), *Needs hardware* (added to README "Pending hardware checks":

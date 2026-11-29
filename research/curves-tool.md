@@ -54,7 +54,10 @@ Highlights) with three movable split points. LightCraft has both kinds.
 - **One slider:** **Refine Saturation** under the footer, 0–100, default 100 (§3d), as a
   slider with a typed value box (never a drag-to-change number field). It is hidden until
   a curve is shaped (any point curve or region amount off the identity; user's choice,
-  2026-11-28); its value is kept meanwhile. The Region curve
+  2026-11-28); its value is kept meanwhile.
+- **Luminance only** (checkbox, off by default, §3f) sits just above Refine Saturation and,
+  like it, shows once a curve is shaped (added on the user's request, 2026-11-29). The
+  Region curve
   has no sliders of its own: its four amounts (Shadows, Darks, Lights, Highlights,
   −100 … +100) are set by dragging the curve, the value shows at the graph's upper left,
   and the splits stay at 25 %, 50 %, 75 % (user feedback 2026-11-28: too many sliders).
@@ -177,9 +180,11 @@ For each channel `c` of R, G, B:
 The region curve first, then the composite RGB point curve, then the channel's own point
 curve; a curve at identity is skipped. LightCraft samples each composed curve into a
 1024-entry table. **Ours [O]:** 65 536-entry `u16` tables for the 16-bit CPU path, entry
-`i = round_half_up(65535 · f(i / 65535))` (rounding as tone spec §2.7), and 1024-entry
-`f32` tables with linear reading on the GPU; parity test within 1 level of 16 bits. A grey
-image uses the RGB and Region curves only.
+`i = round_half_up(65535 · f(i / 65535))` (rounding as tone spec §2.7), the same tables on
+the GPU (two 16-bit entries per 32-bit word); parity test within 1 level of 8 bits
+(`gpu_curves_match_cpu`). A grey image uses the RGB and Region curves only. In luminance
+mode (§3f) the Region and RGB part goes to luma instead, and the channel tables hold the
+channel curves alone.
 
 ### 3d. Refine Saturation [O; behaviour as LC]
 
@@ -206,6 +211,29 @@ Right-click deletes a user preset. The drop-down shows the matching preset's nam
 "Custom". The footer's Reset clears every curve but keeps Refine Saturation; the panel
 header's Reset icon restores all Curves settings.
 
+### 3f. Luminance only [O, 2026-11-29]
+
+An option (Q3) that applies the Region and composite RGB curves to brightness only, so a
+contrast curve does not raise saturation or shift hues. Per pixel, in `f32` on 16-bit
+levels:
+
+1. `y0 = 0.299·R + 0.587·G + 0.114·B` (Rec. 601, as Refine Saturation).
+2. `y1 = L[round_half_up(y0)]`, where `L` is the composed Region-then-RGB table of §3c
+   (the grey table).
+3. Every channel moves by the same amount: `c' = c + (y1 − y0)`. Channel differences, and so
+   hue and chroma (max − min), are kept.
+4. Out of range, pulled back towards `y1`, which keeps the new luma:
+   - if `min < 0` (and `y1 > min`): `c' = y1 + (c' − y1) · y1 / (y1 − min)`;
+   - then, with the new maximum, if `max > 65535` (and `max > y1`):
+     `c' = y1 + (c' − y1) · (65535 − y1) / (max − y1)`.
+5. Round half up, clamp to 0..65535.
+6. The Red, Green and Blue curves then run per channel on that result, and Refine Saturation
+   (§3d) compares the pixel before step 1 with the final result.
+
+A grey pixel comes out the same as in normal mode (within rounding); grey images ignore the
+option. On the GPU the luma table is the fourth table of the post pass's curve buffer and
+post flag bit 5 selects the mode.
+
 ## 4. Pipeline position [O, 2026-11-28]
 
 After the Picture Settings (basic tone, shadow recovery, saturation) and selective color,
@@ -219,8 +247,8 @@ sets.
 - **Q1.** *Decided 2026-11-28 (defaults taken when the user asked to build it):* after the
   Picture Settings (§4).
 - **Q2.** *Decided:* the Region view is offered from the start.
-- **Q3.** A luminance-only mode (curve on lightness, hue kept) as an option? Not built.
-  *A product decision for the user.*
+- **Q3.** *Decided and built (user, 2026-11-29):* a **Luminance only** option (§3f).
+  Not yet checked by hand in the app.
 - **Q4.** Refine Saturation's formula (§3d) is ours; compare with LightCraft's output on the
   same picture if the look differs. *Only if the user finds the look off.*
 

@@ -317,14 +317,21 @@ pub struct GpuIrDustInput<'a> {
 }
 
 impl GpuPreview {
-    /// Upload the Curves tables for the next post pass and set its flag (bit 4); returns
-    /// Refine Saturation (1.0 when there are no curves). Curves spec §3c, §3d.
+    /// Upload the Curves tables for the next post pass and set its flag (bit 4; bit 5 for
+    /// luminance mode, whose luma table is the fourth); returns Refine Saturation (1.0 when
+    /// there are no curves). Curves spec §3c, §3d, §3f.
     fn upload_curves(&self, curves: Option<&imgproc::curves::Curves>, flags: &mut u32) -> f32 {
         let Some(c) = curves else {
             return 1.0;
         };
         let t = c.tables();
-        let packed = pack_lut3(&t.rgb);
+        let mut packed = pack_lut3(&t.rgb);
+        if let Some(lum) = &t.luminance {
+            for pair in lum.as_chunks::<2>().0 {
+                packed.push(u32::from(pair[0]) | (u32::from(pair[1]) << 16));
+            }
+            *flags |= 32;
+        }
         self.ctx
             .queue
             .write_buffer(&self.curve_lut_buf, 0, bytemuck::cast_slice(&packed));
@@ -764,7 +771,8 @@ impl GpuPreview {
         let base_lut_buf = mk_sto("base_lut", lut_bytes);
         let frame_tone_lut_buf = mk_sto("frame_tone_lut", lut_bytes);
         let frame_grad_lut_buf = mk_sto("frame_grad_lut", lut_bytes);
-        let curve_lut_buf = mk_sto("curve_lut", lut_bytes);
+        // three channel tables plus the luminance-mode luma table (curves spec §3f)
+        let curve_lut_buf = mk_sto("curve_lut", lut_bytes / 3 * 4);
         let film_lut_buf = mk_sto("film_lut", 33 * 33 * 33 * 4 * std::mem::size_of::<f32>());
         let kernel_buf = mk_sto("detail_kernel", 64 * std::mem::size_of::<f32>());
         let detail_range_buf = mk_sto("detail_range", 2 * std::mem::size_of::<u32>());

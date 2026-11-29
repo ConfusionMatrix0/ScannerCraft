@@ -860,6 +860,9 @@ pub struct CurvesSettings {
     pub blue: Vec<[f32; 2]>,
     /// Refine Saturation 0 … 100 (100 = the curves' own saturation).
     pub refine_saturation: f32,
+    /// Luminance only: Region and RGB curves change lightness, not hue or saturation
+    /// (curves spec §3f).
+    pub luminance: bool,
 }
 
 impl Default for CurvesSettings {
@@ -872,6 +875,7 @@ impl Default for CurvesSettings {
             green: Vec::new(),
             blue: Vec::new(),
             refine_saturation: 100.0,
+            luminance: false,
         }
     }
 }
@@ -939,6 +943,7 @@ impl CurvesSettings {
             green: chan(&self.green),
             blue: chan(&self.blue),
             refine_saturation: f64::from(self.refine_saturation) / 100.0,
+            luminance: self.luminance,
         }
     }
 

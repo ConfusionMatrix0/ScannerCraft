@@ -236,6 +236,9 @@ pub struct Curves {
     pub blue: Vec<(f64, f64)>,
     /// Refine Saturation 0..1 (1 = the curves' own saturation; curves spec §3d).
     pub refine_saturation: f64,
+    /// Luminance only: the Region and composite RGB curves change each pixel's luma and
+    /// keep its hue and saturation (curves spec §3f).
+    pub luminance: bool,
 }
 
 impl Default for Curves {
@@ -248,6 +251,7 @@ impl Default for Curves {
             green: Vec::new(),
             blue: Vec::new(),
             refine_saturation: 1.0,
+            luminance: false,
         }
     }
 }
@@ -256,9 +260,12 @@ impl Default for Curves {
 /// composite only) for one-channel images.
 #[derive(Debug, Clone)]
 pub struct CurveTables {
+    /// Per output channel. In luminance mode these hold the channel curves only.
     pub rgb: [Vec<u16>; 3],
     pub grey: Vec<u16>,
     pub refine_saturation: f64,
+    /// Luminance mode: the Region and composite table applied to luma (curves spec §3f).
+    pub luminance: Option<Vec<u16>>,
 }
 
 /// Round half up to a 16-bit level (tone spec §2.7).
@@ -290,12 +297,22 @@ impl Curves {
             .map(|i| base(i as f64 / (TABLE_LEN - 1) as f64))
             .collect();
         let grey: Vec<u16> = base_t.iter().map(|&v| to_level(v)).collect();
+        // Luminance mode: the channel tables hold the channel curves alone, and the composed
+        // Region/composite table goes to luma (curves spec §3f).
+        let identity: Vec<f64> = (0..TABLE_LEN)
+            .map(|i| i as f64 / (TABLE_LEN - 1) as f64)
+            .collect();
+        let (inner_t, inner) = if self.luminance {
+            (&identity, identity.iter().map(|&v| to_level(v)).collect())
+        } else {
+            (&base_t, grey.clone())
+        };
         let chan = |pts: &Vec<(f64, f64)>| -> Vec<u16> {
             if is_identity_points(pts) {
-                grey.clone()
+                inner.clone()
             } else {
                 let c = MonotoneCurve::new(pts);
-                base_t.iter().map(|&v| to_level(c.eval(v))).collect()
+                inner_t.iter().map(|&v| to_level(c.eval(v))).collect()
             }
         };
         let rs = if self.refine_saturation.is_finite() {
@@ -305,7 +322,8 @@ impl Curves {
         };
         CurveTables {
             rgb: [chan(&self.red), chan(&self.green), chan(&self.blue)],
-            grey: grey.clone(),
+            luminance: self.luminance.then(|| grey.clone()),
+            grey,
             refine_saturation: rs,
         }
     }
@@ -333,10 +351,14 @@ impl CurveTables {
         let r = self.refine_saturation;
         for px in data.chunks_exact_mut(ch) {
             let before = [px[0], px[1], px[2]];
+            let mid = match &self.luminance {
+                Some(t) => luminance_shift(before, t),
+                None => before,
+            };
             let after = [
-                self.rgb[0][before[0] as usize],
-                self.rgb[1][before[1] as usize],
-                self.rgb[2][before[2] as usize],
+                self.rgb[0][mid[0] as usize],
+                self.rgb[1][mid[1] as usize],
+                self.rgb[2][mid[2] as usize],
             ];
             let o = if r < 1.0 {
                 refine_saturation(before, after, r)
@@ -347,6 +369,34 @@ impl CurveTables {
         }
         out
     }
+}
+
+/// Luminance mode (curves spec §3f): look the pixel's Rec. 601 luma up in `table` and move
+/// all three channels by the same amount, which keeps hue and chroma (max − min). A channel
+/// pushed past 0 or 65535 is pulled back towards the new luma, keeping the luma. All in
+/// `f32`, rounded half up at the end, as on the GPU.
+pub fn luminance_shift(p: [u16; 3], table: &[u16]) -> [u16; 3] {
+    let c = p.map(f32::from);
+    let y0 = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    let yi = ((y0 + 0.5).floor() as i32).clamp(0, 65535) as usize;
+    let y1 = f32::from(table[yi]);
+    let mut c = c.map(|v| v + (y1 - y0));
+    let mn = c[0].min(c[1]).min(c[2]);
+    let mx = c[0].max(c[1]).max(c[2]);
+    if mn < 0.0 && y1 > mn {
+        let f = y1 / (y1 - mn);
+        c = c.map(|v| y1 + (v - y1) * f);
+    }
+    let mx = if mn < 0.0 {
+        c[0].max(c[1]).max(c[2])
+    } else {
+        mx
+    };
+    if mx > 65535.0 && mx > y1 {
+        let f = (65535.0 - y1) / (mx - y1);
+        c = c.map(|v| y1 + (v - y1) * f);
+    }
+    c.map(|v| ((v + 0.5).floor()).clamp(0.0, 65535.0) as u16)
 }
 
 /// Pull the saturation after the curves back towards the saturation before them (curves spec
@@ -475,5 +525,86 @@ mod tests {
         };
         let o = c.apply(&img);
         assert!((i32::from(o.data()[1]) - 16384).abs() < 100);
+    }
+    #[test]
+    fn luminance_mode_keeps_hue_and_chroma() {
+        // a contrast curve on a colored mid-tone: normal mode widens the channel spread,
+        // luminance mode moves all channels together (curves spec §3f)
+        let rgb = vec![
+            (0.0, 0.0),
+            (0.25, 0.15),
+            (0.5, 0.5),
+            (0.75, 0.85),
+            (1.0, 1.0),
+        ];
+        let px = [42_000u16, 30_000, 18_000];
+        let img = Image16::from_vec(1, 1, 3, px.to_vec()).unwrap();
+        let normal = Curves {
+            rgb: rgb.clone(),
+            ..Default::default()
+        }
+        .apply(&img);
+        let lum = Curves {
+            rgb,
+            luminance: true,
+            ..Default::default()
+        };
+        let o = lum.apply(&img);
+        let spread = |d: &[u16]| i32::from(d[0]) - i32::from(d[2]);
+        assert!(
+            spread(normal.data()) > spread(&px) + 2000,
+            "{:?}",
+            normal.data()
+        );
+        // same channel differences (±1 for rounding), so hue and chroma are kept
+        for c in 0..3 {
+            let d_in = i32::from(px[c]) - i32::from(px[1]);
+            let d_out = i32::from(o.data()[c]) - i32::from(o.data()[1]);
+            assert!((d_in - d_out).abs() <= 1, "{:?}", o.data());
+        }
+        // and the new luma is the curve's value for the old luma
+        let y =
+            |d: &[u16]| 0.299 * f64::from(d[0]) + 0.587 * f64::from(d[1]) + 0.114 * f64::from(d[2]);
+        let want = f64::from(lum.tables().grey[y(&px).round() as usize]);
+        assert!(
+            (y(o.data()) - want).abs() <= 1.0,
+            "{} vs {want}",
+            y(o.data())
+        );
+    }
+
+    #[test]
+    fn luminance_mode_matches_normal_mode_on_grey_and_keeps_luma_when_clipping() {
+        let c = Curves {
+            region_amounts: [30.0, 0.0, 0.0, 40.0],
+            rgb: vec![(0.0, 0.1), (0.6, 0.8), (1.0, 1.0)],
+            luminance: true,
+            ..Default::default()
+        };
+        let normal = Curves {
+            luminance: false,
+            ..c.clone()
+        };
+        let grey = Image16::from_vec(1, 1, 3, vec![20_000; 3]).unwrap();
+        let (a, b) = (c.apply(&grey), normal.apply(&grey));
+        for k in 0..3 {
+            assert!(
+                a.data()[k].abs_diff(b.data()[k]) <= 1,
+                "{:?} {:?}",
+                a.data(),
+                b.data()
+            );
+        }
+        // a saturated bright pixel would leave the range: it is pulled in at the same luma
+        let t = c.tables();
+        let px = [64_000u16, 50_000, 5_000];
+        let o = luminance_shift(px, t.luminance.as_ref().unwrap());
+        let y = |d: [u16; 3]| {
+            0.299 * f64::from(d[0]) + 0.587 * f64::from(d[1]) + 0.114 * f64::from(d[2])
+        };
+        let y0 = 0.299 * 64_000.0 + 0.587 * 50_000.0 + 0.114 * 5_000.0;
+        let want = f64::from(t.grey[(y0 + 0.5_f64).floor() as usize]);
+        assert!((y(o) - want).abs() <= 1.5, "{o:?} {want}");
+        assert!(o[0] >= o[1] && o[1] >= o[2], "hue order kept: {o:?}");
     }
 }

@@ -259,6 +259,9 @@ impl App {
             if !shaped {
                 return;
             }
+            ui.checkbox(&mut c.luminance, "Luminance only").on_hover_text(
+                "Apply the Region and RGB curves to brightness only, so colors keep their                  hue and saturation. The Red, Green and Blue curves still work per channel.",
+            );
             super::panels::slider_row_def(
                 ui,
                 "Refine Saturation",

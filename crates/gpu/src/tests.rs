@@ -951,8 +951,9 @@ fn gpu_curves_match_cpu() {
         ..Default::default()
     };
     let mut gpu = GpuPreview::new(ctx);
-    // region + composite + one channel curve, with and without Refine Saturation
-    for refine in [1.0, 0.3] {
+    // region + composite + one channel curve, with and without Refine Saturation, in normal
+    // and luminance mode (curves spec §3f)
+    for (refine, luminance) in [(1.0, false), (0.3, false), (1.0, true), (0.3, true)] {
         let frame_chain = Chain {
             tone_input: ToneInput::None,
             saturation: Some(imgproc::color::Saturation {
@@ -964,6 +965,7 @@ fn gpu_curves_match_cpu() {
                 rgb: vec![(0.0, 0.05), (0.3, 0.2), (0.7, 0.85), (1.0, 0.95)],
                 red: vec![(0.0, 0.0), (0.5, 0.6), (1.0, 1.0)],
                 refine_saturation: refine,
+                luminance,
                 ..Default::default()
             }),
             ..Default::default()
@@ -992,7 +994,7 @@ fn gpu_curves_match_cpu() {
         }
         assert!(
             max_diff <= 1,
-            "GPU Curves (refine {refine}) differed from CPU by {max_diff}"
+            "GPU Curves (refine {refine}, luminance {luminance}) differed from CPU by {max_diff}"
         );
     }
 }

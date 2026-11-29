@@ -297,6 +297,7 @@ struct PostParams {
     // bit 2: has_saturation
     // bit 3: frame_only (multi-frame)
     // bit 4: has_curves (curves spec §3c, after saturation)
+    // bit 5: curves in luminance mode (curves spec §3f; luma table is curve_lut table 3)
     flags: u32,
     exposure_gain: f32,
     blacks: f32,
@@ -317,7 +318,8 @@ struct PostParams {
 @group(0) @binding(2) var blur_in: texture_2d<f32>;
 @group(0) @binding(3) var working_out: texture_storage_2d<rgba16uint, write>;
 @group(0) @binding(4) var display_out: texture_storage_2d<rgba8unorm, write>;
-// Curves tables (3 × 65536 u16, two per word), composed as in curves spec §3c
+// Curves tables (4 × 65536 u16, two per word), composed as in curves spec §3c; the
+// fourth is the luma table of luminance mode (§3f)
 @group(0) @binding(5) var<storage, read> curve_lut: array<u32>;
 
 fn curve_lut_at(ch: u32, idx: u32) -> u32 {
@@ -441,10 +443,29 @@ fn post_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         if ((q.flags & 16u) != 0u) {
             let c0 = vec3<f32>(f32(r), f32(g), f32(b));
+            // Luminance mode (curves spec §3f): move all channels by the luma change, then
+            // pull out-of-range channels back towards the new luma
+            var m = vec3<u32>(r, g, b);
+            if ((q.flags & 32u) != 0u) {
+                let y0 = 0.299 * c0.x + 0.587 * c0.y + 0.114 * c0.z;
+                let yi = u32(clamp(floor(y0 + 0.5), 0.0, 65535.0));
+                let y1 = f32(curve_lut_at(3u, yi));
+                var cs = c0 + vec3<f32>(y1 - y0);
+                let mn = min(cs.x, min(cs.y, cs.z));
+                if (mn < 0.0 && y1 > mn) {
+                    cs = vec3<f32>(y1) + (cs - vec3<f32>(y1)) * (y1 / (y1 - mn));
+                }
+                let mx = max(cs.x, max(cs.y, cs.z));
+                if (mx > 65535.0 && mx > y1) {
+                    cs = vec3<f32>(y1) + (cs - vec3<f32>(y1)) * ((65535.0 - y1) / (mx - y1));
+                }
+                let cr = clamp(floor(cs + vec3<f32>(0.5)), vec3<f32>(0.0), vec3<f32>(65535.0));
+                m = vec3<u32>(u32(cr.x), u32(cr.y), u32(cr.z));
+            }
             var c1 = vec3<f32>(
-                f32(curve_lut_at(0u, r)),
-                f32(curve_lut_at(1u, g)),
-                f32(curve_lut_at(2u, b)),
+                f32(curve_lut_at(0u, m.x)),
+                f32(curve_lut_at(1u, m.y)),
+                f32(curve_lut_at(2u, m.z)),
             );
             // Refine Saturation (curves spec §3d)
             if (q.curve_refine < 1.0) {
