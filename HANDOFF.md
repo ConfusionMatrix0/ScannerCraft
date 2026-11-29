@@ -1,6 +1,7 @@
 # Session handoff (2026-11-29, opened-file mode)
 
-**Next job:** the user checks opened-file mode in the app (below). Also the hardware items
+**Next job:** merge `claude/bold-ritchie-798c4d` (opened-file mode, user-checked) into
+main when the user asks. Then the hardware items
 in `research/README.md` "Pending hardware checks" at the next scanner session; otherwise
 continue the component roadmap.
 
@@ -26,10 +27,21 @@ continue the component roadmap.
 - Code: `fileout::scan_area`, `film_base::xmp_packet_blocks`, `SourceKind` in `app.rs`,
   `image_dimension_rows` in `app/panels.rs`, `worker::load` / `export`. Tests:
   `scan_area` unit tests, `filein` round trip, `gui` `full_bed_file_is_recognised_and_turned_back`.
-- **Not yet checked in the app or on hardware.** To check: open an ordinary scan (Save,
-  hidden controls, Image Dimensions); scan the whole 35 mm holder area as 48 Bit RAW + IR
-  with Rot/Flip turned, open it, and check holder, orientation, found frames, Batch Save
-  of RAW frames. Open questions: ui spec Q5, output spec Q12.
+- **User-checked 2026-11-29 in the app and on hardware**: a full-bed 48 Bit RAW + IR scan
+  of the 35 mm holder at 2400 ppi saved, reopened with 12 frames found, zoom + IR Dust
+  worked. Open questions: ui spec Q5, output spec Q12.
+- Fixes from that check:
+  - Opening the 14160 × 23280 px file crashed (GPU out of memory, 1:1 preview). Full-bed
+    files are now previewed like a prescan (1400 px), other files over 50 MP on a 50 MP
+    copy; zoom and Save read the full file (ui spec §5g).
+  - The infrared check refused a real, nearly all-dark full-bed infrared pass (line
+    medians 1.06 / 1.18 / 1.24 %). It now compares per-sample line ratios on samples
+    whose brightest line is ≥ 5 % (protocol spec §6.4, `pipeline::check_infrared`).
+  - Infrared beside a DNG is now `<name>_ir.dng` (one-channel Linear DNG), read back on
+    open (output spec Q8, input spec §1).
+  - Aspect As Shot on a full-bed file keeps the frame's own aspect, so Auto Fit no longer
+    narrows frames (ui spec §5g).
+  - Save / Batch Save have their own toolbar icons (a page with a down arrow; two pages).
 
 ## Previous: film base in RAW negatives (2026-11-29)
 
