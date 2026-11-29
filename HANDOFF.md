@@ -1,10 +1,13 @@
-# Session handoff (2026-11-28, synced after zoom-frame-fit and macOS USB hardware test)
+# Session handoff (2026-11-28, synced after the half-frame Auto Fit fix)
+
+**Next job:** negative Q9, why the reference software's blues are more saturated (see "Open spec
+questions pass" below), then the remaining A/C/D questions spec by spec.
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest work: Auto Fit on half-frames (branch `claude/auto-fit-half-frames-dff0c7`, 2026-11-28)
+## Previous milestone: Auto Fit on half-frames (`ed9f7ce`, on `main` and `origin/main`, 2026-11-28)
 
 - **Problem:** on the 35 mm half-frame holder, Auto Fit put the left/right edges on the
   dark holder edge instead of the picture edge, or dropped a side (3 edges found). The
@@ -27,7 +30,7 @@ Delete or update it when the work below is done.
   are rounded. Possible follow-up: place edges at the picture-side end of the fade instead
   of its midpoint.
 
-## Previous work: tester feedback round (branch `claude/scanner-ui-tweaks-55b0ae`, 2026-11-28)
+## Earlier: tester feedback round (`582b8fa`, on `main`, 2026-11-28)
 
 From a list of bugs and tester feedback. Built; fmt, clippy and all 314 tests pass. **Not yet checked by
 hand in the app or on the scanner.**
