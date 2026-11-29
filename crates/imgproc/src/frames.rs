@@ -2096,8 +2096,12 @@ fn find_profile_edge(
         found: false,
     };
 
-    // Must start in surround (at least 2 of the first 4 valid samples below 0.35 picture).
-    let outer_surround = seq.iter().take(4).filter(|&&i| p[i] < 0.35).count();
+    // Must start in surround: at least 2 samples below 0.35 picture within the outer lead.
+    // The lead allows for a short picture-like run outside the surround, such as the
+    // out-of-focus ramp of a dark holder edge in front of a narrow film-base strip
+    // (half-frame rebates; frame-finding spec §3e step 4 [I]).
+    let lead = 4 + seq.len() / 40;
+    let outer_surround = seq.iter().take(lead).filter(|&&i| p[i] < 0.35).count();
     if outer_surround < 2 {
         return fallback;
     }
@@ -2120,9 +2124,20 @@ fn find_profile_edge(
 
     // Determine local log-luminance step sign across the transition (handles bright film base,
     // dark mount, dark holder, or open light seamlessly).
+    // The outside reference is the surround run directly outside the crossing only, so a
+    // narrow film-base strip is not averaged together with the dark holder beyond it
+    // (frame-finding spec §3e step 4 [I]).
     let band = (seq.len() / 50).clamp(3, 8);
-    let out_start = cross.saturating_sub(band + 1);
-    let out_end = cross.max(out_start + 1);
+    let mut run_start = cross;
+    while run_start > 0 && p[seq[run_start - 1]] < 0.50 {
+        run_start -= 1;
+    }
+    let (out_start, out_end) = if run_start < cross {
+        (run_start.max(cross.saturating_sub(band + 1)), cross)
+    } else {
+        let s = cross.saturating_sub(band + 1);
+        (s, cross.max(s + 1))
+    };
     let in_start = (cross + 1).min(seq.len() - 1);
     let in_end = (in_start + band).min(seq.len());
     let g_out =
@@ -2135,7 +2150,13 @@ fn find_profile_edge(
     // Narrow 1-pixel directional step peaks sharpest when the rotation angle matches the edge.
     let bw = 1usize;
     let win = (seq.len() / 35).clamp(4, 14);
-    let lo = cross.saturating_sub(win).max(bw);
+    // Do not search outward past that surround run (its outer boundary is another edge).
+    let run_floor = if run_start < cross {
+        run_start.saturating_sub(1)
+    } else {
+        0
+    };
+    let lo = cross.saturating_sub(win).max(run_floor).max(bw);
     let hi = (cross + win).min(seq.len().saturating_sub(bw + 1));
     if lo > hi {
         return SideEdge {
@@ -3364,6 +3385,59 @@ mod tests {
             }
         }
         im
+    }
+
+    #[test]
+    fn fit_zoomed_frame_finds_half_frame_edges_inside_narrow_rebate() {
+        // Modelled on a GT-X980 half-frame zoom prescan [HW 2026-11-28]: the film-base strip
+        // between picture and holder is only 12 px wide, and the out-of-focus holder edge is
+        // a 20–27 px ramp (which classifies as picture). Left: holder, ramp, base, picture;
+        // right: picture, base, ramp running into the crop edge (frame-finding spec §3e).
+        let (w, h) = (1600u32, 1164u32);
+        let base = [25_300.0f32, 11_000.0, 5_470.0];
+        let holder = 50.0f32;
+        let (pic_x0, pic_x1, pic_y0, pic_y1) = (61u32, 1561u32, 37u32, 1127u32);
+        let mut im = Image16::new(w, h, 3);
+        for y in 0..h {
+            let row = im.row_mut(y);
+            for x in 0..w {
+                let k = if x < 29 {
+                    0.0
+                } else if x < 49 {
+                    (x - 29) as f32 / 20.0
+                } else if x < 1573 {
+                    1.0
+                } else {
+                    1.0 - (x - 1573) as f32 / 27.0
+                };
+                let inside = (pic_x0..pic_x1).contains(&x) && (pic_y0..pic_y1).contains(&y);
+                let o = (x * 3) as usize;
+                for c in 0..3 {
+                    let v = if inside {
+                        let tex = ((x * 17 + y * 31) % 900) as f32 / 900.0;
+                        base[c] * (0.30 + 0.10 * tex)
+                    } else {
+                        holder + (base[c] - holder) * k
+                    };
+                    row[o + c] = v as u16;
+                }
+            }
+        }
+        let fit = fit_zoomed_frame(
+            &im,
+            &ZoomFitOptions {
+                polarity: Polarity::Negative,
+                inset_pct: 0.0,
+                max_angle_deg: 10.0,
+            },
+        )
+        .expect("should fit the half-frame");
+        assert_eq!(fit.edges_found, 4, "{fit:?}");
+        assert!(fit.angle_deg.abs() < 0.1, "{fit:?}");
+        assert!((fit.cx - 811.0).abs() < 4.0, "{fit:?}");
+        assert!((fit.w - 1500.0).abs() < 8.0, "{fit:?}");
+        assert!((fit.cy - 582.0).abs() < 4.0, "{fit:?}");
+        assert!((fit.h - 1090.0).abs() < 8.0, "{fit:?}");
     }
 
     #[test]

@@ -413,6 +413,18 @@ shared tilt angle and frame rectangle, applied on demand via **Auto Fit** (tool 
      crossing into picture ($\ge 50\%$ picture fraction, within the outer 42 % of the span),
      then locate the sub-pixel peak of the narrow ($\pm 1$ px) directional log-luminance
      step in a small window around that crossing.
+   - A side counts as starting in surround when at least 2 of its outer
+     $4 + \lfloor n/40 \rfloor$ valid samples ($n$ = valid profile length) are below 35 %
+     picture. The lead tolerates a short picture-like run in front of the surround: an
+     out-of-focus holder edge is a soft ramp between holder black and film base whose
+     mid-tones classify as picture.
+   - The step direction compares the picture just inside the crossing with the
+     **surround run directly outside it** only (up to the band width, stopping at the first
+     sample $\ge 50\%$ picture), and the step search does not extend outward past that run.
+     On half-frames [HW 2026-11-28, GT-X980 35 mm half-frame holder] the film-base strip
+     between picture and holder is only ~10–15 px at zoom resolution (2–4 working pixels).
+     A wider outside band reached into the holder, flipped the expected step sign and
+     locked the side onto the much stronger holder→base step instead of base→picture.
    - Sum the step-normalized edge sharpness across all detected sides; angles within
      $\pm 0.05^\circ$ of zero snap to $0^\circ$.
 5. Re-evaluate the four sides at the optimum angle $\theta^*$ using the updated central 70 %

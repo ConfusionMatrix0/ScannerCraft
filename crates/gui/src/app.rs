@@ -3963,7 +3963,26 @@ impl App {
             inset_pct: self.find_prefs.zoom_fit_inset,
             ..Default::default()
         };
-        let Some(fit) = imgproc::frames::fit_zoomed_frame(&zc.raw, &opts) else {
+        let fit = imgproc::frames::fit_zoomed_frame(&zc.raw, &opts);
+        // Debug aid: with SCANNERCRAFT_AUTOFIT_DUMP=<dir>, save the zoomed image and result.
+        if let Some(dir) = std::env::var_os("SCANNERCRAFT_AUTOFIT_DUMP") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let base = dir.join(format!("autofit_{stamp}"));
+            let _ = fileout::save_tiff16(&base.with_extension("tif"), &zc.raw, 96);
+            let _ = std::fs::write(
+                base.with_extension("txt"),
+                format!(
+                    "polarity={polarity:?}\ninset={}\nzoom_rect={:?}\nframe_rect={:?}\nfit={fit:?}\n",
+                    opts.inset_pct, zc.rect, self.frames[self.active].rect
+                ),
+            );
+        }
+        let Some(fit) = fit else {
             self.status = "Auto Fit: could not detect frame edges in the zoomed view.".into();
             return;
         };

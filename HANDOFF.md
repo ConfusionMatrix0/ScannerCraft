@@ -4,7 +4,30 @@ For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest work: tester feedback round (branch `claude/scanner-ui-tweaks-55b0ae`, 2026-11-28)
+## Latest work: Auto Fit on half-frames (branch `claude/auto-fit-half-frames-dff0c7`, 2026-11-28)
+
+- **Problem:** on the 35 mm half-frame holder, Auto Fit put the left/right edges on the
+  dark holder edge instead of the picture edge, or dropped a side (3 edges found). The
+  film-base strip between picture and holder is only ~10–15 px at zoom resolution, and the
+  out-of-focus holder edge is a soft ramp that classifies as picture.
+- **Fix (`imgproc::frames::find_profile_edge`, frames spec §3e step 4):** the
+  start-in-surround test looks over a longer outer lead; the step direction is taken
+  against the surround run directly outside the crossing only, and the step search does
+  not go outward past that run. On 4 real dumps all edges now sit inside the picture.
+  Test `fit_zoomed_frame_finds_half_frame_edges_inside_narrow_rebate` (fails on the old
+  logic). Large-frame tests unchanged.
+- **Debug aids:** `SCANNERCRAFT_AUTOFIT_DUMP=<dir>` makes the app save each zoomed image
+  Auto Fit receives (16-bit TIFF) plus the fit result (`.txt`). The example
+  `cargo run --release -p fileout --example autofit_probe -- neg <out_dir> <tif>...`
+  re-runs the fit on dumps and draws it (`PROBE_FULL=1` adds 1:1 corner/edge tiles).
+  Dumps of the 4 test frames are in `Desktop\Half Frame Test\autofit`.
+- **User-tested in the app [HW 2026-11-28]:** 3 more half-frames, 2 good, 1 borderline
+  (accepted). The borderline fit sits within 1–2 px of the edge midpoints. The edges fade
+  over ~8 px, the gate is slightly out of square (edge tilts 0.17–0.38°) and its corners
+  are rounded. Possible follow-up: place edges at the picture-side end of the fade instead
+  of its midpoint.
+
+## Previous work: tester feedback round (branch `claude/scanner-ui-tweaks-55b0ae`, 2026-11-28)
 
 From a list of bugs and tester feedback. Built; fmt, clippy and all 314 tests pass. **Not yet checked by
 hand in the app or on the scanner.**
