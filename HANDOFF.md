@@ -17,7 +17,7 @@ next scanner session; otherwise continue the component roadmap.
   `gpu_curves_match_cpu` now also covers the mode (within 1 level of 8 bits). 317 tests.
 - Also fixed in the spec: the GPU uses the same 65 536-entry tables as the CPU (it said
   1024-entry `f32`).
-- **Not yet checked by hand in the app.**
+- **User-checked in the app (2026-11-29)**; on `main` and `origin/main` as `5a96928`.
 
 ## Previous: open spec questions pass finished (2026-11-29)
 
