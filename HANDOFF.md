@@ -1,9 +1,24 @@
 # Session handoff (2026-11-28, synced after the half-frame Auto Fit fix)
 
-**Next job:** the hardware items in `research/README.md` "Pending hardware checks" at the
-next scanner session; otherwise continue the component roadmap.
+**Next job:** opened-file mode (`HANDOFF-opened-file-mode.md`). Also the hardware items in
+`research/README.md` "Pending hardware checks" at the next scanner session; otherwise
+continue the component roadmap.
 
-## Latest work: Curves "Luminance only" (2026-11-29)
+## Latest work: film base in RAW negatives (2026-11-29)
+
+- A RAW negative (TIFF or DNG) cropped inside the picture holds no bare film, so the base
+  measured around the frame on the prescan is written into the file: an XMP block in our
+  own namespace (`http://confusionmatrix0.github.io/scannercraft/ns/film/1.0/`, prefix
+  `scfilm`) in IFD0's packet. No industry standard exists for this (output spec §5f).
+- On open, a valid block sets the frame to Negative with that base ("From file (Auto, N
+  readings)"); a picked base overrides it, and Auto falls back to it when the search finds
+  nothing. Film base controls now work on RAW negative frames.
+- `fileout::film_base`, `filein::LoadedImage::xmp`, `build::film_base_xmp`. Tests include
+  `raw_negative_film_base_end_to_end` (ignored; needs `SCANNERCRAFT_TESTDATA`).
+- **User-checked on hardware (2026-11-29)**; on `main` and `origin/main`.
+- **Next job:** opened-file mode, see `HANDOFF-opened-file-mode.md`.
+
+## Previous: Curves "Luminance only" (2026-11-29)
 
 - On the user's request (curves spec Q3): a **Luminance only** checkbox in the Curves panel,
   above Refine Saturation, shown once a curve is shaped. The Region and RGB curves then
