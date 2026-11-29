@@ -182,6 +182,26 @@ pub enum Holder {
 }
 
 impl Holder {
+    /// The scan area this holder uses (output spec §5g).
+    pub fn bed(self) -> fileout::scan_area::BedArea {
+        use fileout::scan_area::BedArea;
+        match self {
+            Holder::Reflective => BedArea::Reflective,
+            Holder::Film => BedArea::FilmHolder,
+            Holder::Glass => BedArea::FilmGlass,
+        }
+    }
+
+    /// The holder that scans `area` (output spec §5g).
+    pub fn from_bed(area: fileout::scan_area::BedArea) -> Self {
+        use fileout::scan_area::BedArea;
+        match area {
+            BedArea::Reflective => Holder::Reflective,
+            BedArea::FilmHolder => Holder::Film,
+            BedArea::FilmGlass => Holder::Glass,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Holder::Reflective => "Reflective",
@@ -1632,6 +1652,9 @@ pub struct Source {
     pub embedded: Option<EmbeddedInfo>,
     /// The film base block of an opened RAW negative (output spec §5f), already checked.
     pub film_base: Option<fileout::film_base::FilmBaseXmp>,
+    /// Set when the opened file is a full-bed scan (output spec §5g, ui spec §5g). A marked
+    /// file has already been turned back into the scanner's orientation.
+    pub full_bed: Option<fileout::scan_area::FullBed>,
 }
 
 /// An opened file's embedded RGB input profile (file input spec §5a).
@@ -1732,6 +1755,7 @@ impl Source {
             ui_proxy_scale,
             embedded: None,
             film_base: None,
+            full_bed: None,
         }
     }
 
@@ -2042,11 +2066,72 @@ impl Orientation {
     pub fn swaps(self) -> bool {
         self.turns % 2 == 1
     }
+
+    /// The orientation that undoes this one (`inverse().to_display(to_display(p)) == p`).
+    pub fn inverse(self) -> Self {
+        let probes = [(0.1f32, 0.2f32), (0.7, 0.35)];
+        for turns in 0..4 {
+            for flip_h in [false, true] {
+                for flip_v in [false, true] {
+                    let c = Orientation {
+                        turns,
+                        flip_h,
+                        flip_v,
+                    };
+                    let back = probes.iter().all(|&(u, v)| {
+                        let (du, dv) = self.to_display(u, v);
+                        let (bu, bv) = c.to_display(du, dv);
+                        (bu - u).abs() < 1e-5 && (bv - v).abs() < 1e-5
+                    });
+                    if back {
+                        return c;
+                    }
+                }
+            }
+        }
+        Orientation::default()
+    }
+
+    /// The same turn as recorded in a full-bed marker (output spec §5g).
+    pub fn from_turned(t: fileout::scan_area::Turned) -> Self {
+        Orientation {
+            turns: t.turns % 4,
+            flip_h: t.flip_h,
+            flip_v: t.flip_v,
+        }
+    }
+
+    pub fn to_turned(self) -> fileout::scan_area::Turned {
+        fileout::scan_area::Turned {
+            turns: self.turns % 4,
+            flip_h: self.flip_h,
+            flip_v: self.flip_v,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orientation_inverse_undoes_every_turn() {
+        for turns in 0..4 {
+            for flip_h in [false, true] {
+                for flip_v in [false, true] {
+                    let o = Orientation {
+                        turns,
+                        flip_h,
+                        flip_v,
+                    };
+                    let inv = o.inverse();
+                    let (u, v) = o.to_display(0.2, 0.9);
+                    let (bu, bv) = inv.to_display(u, v);
+                    assert!((bu - 0.2).abs() < 1e-5 && (bv - 0.9).abs() < 1e-5, "{o:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn usm_preset_name_matches_values_or_custom() {

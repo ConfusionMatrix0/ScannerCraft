@@ -528,8 +528,10 @@ another tool: `<name>.xmp`, then `<name>.<ext>.xmp`.
   nothing, it goes back to the value from the file instead of the in-frame clear end.
 - A block that fails validation is ignored as a whole, with a note in the log. An unknown
   `Version` with the same URI is read only for the properties listed here.
-- **Re-saving.** An opened file cannot be saved at a RAW depth (the RAW depths are for
-  scans only), and a processed file gets no block, so the block is not written again.
+- **Re-saving.** An ordinary opened file cannot be saved at a RAW depth (the RAW depths
+  are for scans only), and a processed file gets no block, so the block is not written
+  again. A **full-bed file** (§5g) can: each negative frame cut from it at a RAW depth
+  gets its own block, built from the frame's film base as on a scan.
 - **Implementation:** `fileout::film_base` (writer, reader, sidecar lookup); TIFF and DNG
   writers take it in their options; `filein` returns the IFD0 XMP packet as
   `LoadedImage::xmp`; the GUI builds the block in `build::film_base_xmp` and applies a read
@@ -550,6 +552,110 @@ another tool: `<name>.xmp`, then `<name>.<ext>.xmp`.
 Sources: RawTherapee's Film Negative documentation and its forum thread on reference values
 in `.pp3` profiles; the Negative Lab Pro catalog-sync tool `nlpx`; ExifTool's DNG tag
 tables; the DNG 1.7 specification (no film-base tag).
+
+## 5g. Full-bed marker (ours, 2026-11-29) [I]
+
+**Problem.** A user may scan the whole scan area once (one frame covering all of it),
+save it, usually at 48 Bit RAW or 48 Bit RAW + IR, and cut and invert the frames later.
+When ScannerCraft opens such a file it should treat it as a prescan of that holder (ui
+spec §5g). The file must say so; its pixel size alone is only a guess, and it does not
+say which way the image was turned when saved.
+
+**Rule (ours).** When a frame is scanned (not saved from an opened file) and covers the
+holder's whole scan area, the TIFF or DNG file gets a ScannerCraft XMP block that marks it
+as a full-bed scan. "Whole area": the scanned rectangle starts within 2 pixels of the
+area's top-left corner and is within 4 pixels of its full width and height, and the frame
+is not turned (angle 0).
+- Written at **every depth** (not only RAW), in the main file and in a second file of
+  TIFF or DNG format. Not written in JPEG, PNG, PSD, JPEG 2000 or PDF (they are found by
+  size), nor in the `_ir.tif` sibling.
+- In the same XMP packet (tag 700; IFD0 of a DNG) as the user's metadata and the film base
+  block (§5f), each in its own `rdf:Description`. Not controlled by the metadata options.
+- No sidecar is written. A sidecar written by another tool is read (below).
+
+**Namespace.**
+
+| Item | Value |
+|---|---|
+| Namespace URI | `http://confusionmatrix0.github.io/scannercraft/ns/scan/1.0/` |
+| Preferred prefix | `scscan` |
+
+Same rules as §5f: readers match on the URI, never on the prefix; a new incompatible
+layout gets a new URI.
+
+**Properties** (simple properties of the top-level `rdf:Description`):
+
+| Property | XMP type | Meaning |
+|---|---|---|
+| `scscan:Version` | Integer | layout version, `1` |
+| `scscan:FullBed` | Boolean | `True` |
+| `scscan:Area` | Text | `FilmHolder` (film area, TPU), `FilmGlass` (film area for film on the glass, TPU2) or `Reflective` (flatbed) |
+| `scscan:Resolution` | Integer | scan resolution in ppi (the file's own resolution) |
+| `scscan:AreaWidth` | Integer | the scanned width in pixels, in the scanner's orientation |
+| `scscan:AreaHeight` | Integer | the scanned height in pixels, in the scanner's orientation |
+| `scscan:Turns` | Integer | Rot/Flip at save time: quarter turns clockwise, `0`–`3` |
+| `scscan:FlipH` | Boolean | then mirrored left-right |
+| `scscan:FlipV` | Boolean | then mirrored top-bottom |
+
+- **Orientation.** The stored image is the scanner-orientation image turned `Turns`
+  quarter turns clockwise, then mirrored left-right if `FlipH`, then top-bottom if
+  `FlipV` (the order of Rot/Flip, ui-layout spec). A quarter turn clockwise maps the
+  scanner image's top-left corner to the stored image's top-right corner. With an odd
+  `Turns` the stored width is `AreaHeight` and the stored height `AreaWidth`.
+
+Example (35 mm holder at 2400 ppi, turned once counterclockwise):
+
+```xml
+<rdf:Description rdf:about=""
+    xmlns:scscan="http://confusionmatrix0.github.io/scannercraft/ns/scan/1.0/">
+  <scscan:Version>1</scscan:Version>
+  <scscan:FullBed>True</scscan:FullBed>
+  <scscan:Area>FilmHolder</scscan:Area>
+  <scscan:Resolution>2400</scscan:Resolution>
+  <scscan:AreaWidth>14160</scscan:AreaWidth>
+  <scscan:AreaHeight>23280</scscan:AreaHeight>
+  <scscan:Turns>3</scscan:Turns>
+  <scscan:FlipH>False</scscan:FlipH>
+  <scscan:FlipV>False</scscan:FlipV>
+</rdf:Description>
+```
+
+**Scan areas** (GT-X980, protocol spec §6.1, verified on hardware), in pixels at the
+base resolution 4800 ppi, scanner orientation:
+
+| Area | Width × height (base pixels) | At `dpi` |
+|---|---|---|
+| Reflective (flatbed) | 40 800 × 56 160 | `⌊40 800 × dpi / 4800⌋ × ⌊56 160 × dpi / 4800⌋` |
+| FilmHolder (TPU) | 28 320 × 46 560 | likewise (2400 ppi: 14 160 × 23 280) |
+| FilmGlass (TPU2) | 38 400 × 48 000 | likewise |
+
+All integer arithmetic, rounded down, as the scanner reports its area (protocol spec §1).
+
+**Reading on load.** When ScannerCraft opens any file, it decides whether it is a
+full-bed scan, in this order:
+1. **The block** in the file's embedded XMP packet (TIFF tag 700, DNG IFD0), else in a
+   sidecar (`<name>.xmp`, then `<name>.<ext>.xmp`, as §5f). It is valid when `Version` ≥ 1,
+   `FullBed` = `True`, `Area` is one of the three values, `Resolution`, `AreaWidth` and
+   `AreaHeight` are positive integers, `Turns` is `0`–`3` (absent = 0; absent flips =
+   `False`), and the stored pixel size equals `AreaWidth × AreaHeight` (swapped for an odd
+   `Turns`). A block that fails any check is ignored with a note in the log, and the file
+   opens as an ordinary image: the size fallback is **not** tried, because the file was
+   evidently cropped or resized after saving.
+2. **Its size**, when there is no block and the file states a resolution: the file is a
+   full-bed scan when its width and height are each within 1 % (at least 2 pixels) of a
+   scan area's at that resolution, either way round. The film areas are tried first
+   (FilmHolder, then FilmGlass), then Reflective. A file without a resolution is never
+   taken by size.
+
+A marked file is turned back into the scanner's orientation (the inverse of the recorded
+turn, exact pixel moves, no resampling), and its sibling infrared and long-exposure
+planes with it; the app then shows it with the recorded Rot/Flip (ui spec §5g). A file
+found by size is used as stored.
+
+**Implementation:** `fileout::scan_area` (block writer and reader, area table, size
+match, `recognise`); TIFF and DNG writers take it in their options (`scan_area`); the GUI
+writes it from `worker::export` when the scanned rectangle covers the area, and reads it
+in `worker::load`.
 
 ## 5a. Other output formats [V]
 
@@ -614,3 +720,6 @@ tables; the DNG 1.7 specification (no film-base tag).
 - **Q11.** A RAW file edited in another program (levels changed, resampled to 8-bit) keeps
   a block whose values no longer match its pixels. The block holds no check for that.
   *Open; ours trusts the block and lets the user pick or run Auto.*
+- **Q12.** Full-bed marker (§5g): a frame drawn by hand to cover the whole area may miss
+  the 2- and 4-pixel tolerances; whether to widen them, or to mark any frame whose
+  rectangle is the area's (`[0, 0, 1, 1]`) regardless of pixel rounding. *Ours, open.*

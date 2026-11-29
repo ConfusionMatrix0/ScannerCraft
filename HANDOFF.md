@@ -1,10 +1,37 @@
-# Session handoff (2026-11-28, synced after the half-frame Auto Fit fix)
+# Session handoff (2026-11-29, opened-file mode)
 
-**Next job:** opened-file mode (`HANDOFF-opened-file-mode.md`). Also the hardware items in
-`research/README.md` "Pending hardware checks" at the next scanner session; otherwise
+**Next job:** the user checks opened-file mode in the app (below). Also the hardware items
+in `research/README.md` "Pending hardware checks" at the next scanner session; otherwise
 continue the component roadmap.
 
-## Latest work: film base in RAW negatives (2026-11-29)
+## Latest work: opened-file mode (2026-11-29)
+
+- When a file is opened instead of scanned (ui spec §5g): Scan becomes **Save**; Batch
+  Scan, Exp. Merge, the Transparency (holder) button and Image ▸ Scanmode, the Frame button
+  and menu, and the Navigator are hidden; Scan Dimensions is titled **Image Dimensions**,
+  with read-only Image / Resolution / Size / Output rows in place of Preset and Res., and
+  no Expert Settings. Opening a file sets the output resolution to the file's, Zoom % 100.
+- **Full-bed files** (one frame covering the whole scan area, saved to cut later) keep
+  Frame and the Navigator, offer **Batch Save** (same Output folder and naming as Batch
+  Scan), keep the RAW depths, set the holder, and find frames on load as after a prescan
+  (on a 300 ppi working copy for large files).
+- Recognised by a new XMP block in our own namespace
+  (`http://confusionmatrix0.github.io/scannercraft/ns/scan/1.0/`, prefix `scscan`: area, ppi,
+  area size, Rot/Flip at save), written into TIFF/DNG whenever a scanned frame covers the
+  whole area (any depth); a marked file is turned back to the scanner's orientation and
+  shown with the recorded Rot/Flip. Fallback: pixel size = a scan area at the file's ppi
+  (±1 %), used as stored (output spec §5g).
+- Decisions settled with the user: marker + size fallback; Batch Save = Batch Scan's
+  folder and naming; Image Dimensions shows pixel size, ppi and physical size.
+- Code: `fileout::scan_area`, `film_base::xmp_packet_blocks`, `SourceKind` in `app.rs`,
+  `image_dimension_rows` in `app/panels.rs`, `worker::load` / `export`. Tests:
+  `scan_area` unit tests, `filein` round trip, `gui` `full_bed_file_is_recognised_and_turned_back`.
+- **Not yet checked in the app or on hardware.** To check: open an ordinary scan (Save,
+  hidden controls, Image Dimensions); scan the whole 35 mm holder area as 48 Bit RAW + IR
+  with Rot/Flip turned, open it, and check holder, orientation, found frames, Batch Save
+  of RAW frames. Open questions: ui spec Q5, output spec Q12.
+
+## Previous: film base in RAW negatives (2026-11-29)
 
 - A RAW negative (TIFF or DNG) cropped inside the picture holds no bare film, so the base
   measured around the frame on the prescan is written into the file: an XMP block in our
@@ -16,7 +43,6 @@ continue the component roadmap.
 - `fileout::film_base`, `filein::LoadedImage::xmp`, `build::film_base_xmp`. Tests include
   `raw_negative_film_base_end_to_end` (ignored; needs `SCANNERCRAFT_TESTDATA`).
 - **User-checked on hardware (2026-11-29)**; on `main` and `origin/main`.
-- **Next job:** opened-file mode, see `HANDOFF-opened-file-mode.md`.
 
 ## Previous: Curves "Luminance only" (2026-11-29)
 

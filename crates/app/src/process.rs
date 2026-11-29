@@ -447,6 +447,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
             is_srgb: true,
             compression: fileout::dng::DngCompression::LosslessJpeg,
             film_base: None,
+            scan_area: None,
         };
         fileout::dng::save_linear_dng(&a.out, &img, &o)?;
     } else {

@@ -199,10 +199,17 @@ impl FilmBaseXmp {
 
 /// A complete XMP packet holding the user's metadata, the film base block, or both.
 pub fn xmp_packet(meta: Option<&Metadata>, film: Option<&FilmBaseXmp>) -> String {
-    let Some(film) = film else {
+    let blocks: Vec<String> = film.map(FilmBaseXmp::rdf_description).into_iter().collect();
+    xmp_packet_blocks(meta, &blocks)
+}
+
+/// A complete XMP packet holding the user's metadata (if any) and our own
+/// `rdf:Description` blocks (output spec §5f, §5g). Empty when there is neither.
+pub fn xmp_packet_blocks(meta: Option<&Metadata>, blocks: &[String]) -> String {
+    if blocks.is_empty() {
         return meta.map(Metadata::xmp_packet).unwrap_or_default();
-    };
-    let desc = film.rdf_description();
+    }
+    let desc: String = blocks.concat();
     match meta {
         Some(m) if !m.is_empty() => {
             let s = m.xmp_packet();
@@ -260,7 +267,7 @@ pub fn read_for_file(
 // properties may be attributes of `rdf:Description`, and quotes may be single or double.
 
 /// The prefix bound to `uri` by an `xmlns:` declaration, if any.
-fn prefix_for(xmp: &str, uri: &str) -> Option<String> {
+pub(crate) fn prefix_for(xmp: &str, uri: &str) -> Option<String> {
     let mut rest = xmp;
     while let Some(i) = rest.find("xmlns:") {
         let after = &rest[i + 6..];
@@ -282,7 +289,7 @@ fn prefix_for(xmp: &str, uri: &str) -> Option<String> {
 
 /// The text content of element `<p:name>` (inner XML, for a Seq), or the value of the
 /// attribute `p:name="…"`.
-fn property(xmp: &str, p: &str, name: &str) -> Option<String> {
+pub(crate) fn property(xmp: &str, p: &str, name: &str) -> Option<String> {
     let qn = format!("{p}:{name}");
     let open = format!("<{qn}");
     let mut from = 0;

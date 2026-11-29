@@ -22,6 +22,7 @@ pub mod formats;
 pub mod jp2;
 pub mod meta;
 pub mod pdf;
+pub mod scan_area;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -72,6 +73,9 @@ pub struct TiffOptions<'a> {
     /// Film base of a RAW negative, written into the XMP packet whether or not there is
     /// user metadata (output spec §5f).
     pub film_base: Option<&'a film_base::FilmBaseXmp>,
+    /// Full-bed marker, written into the XMP packet when the file holds a whole scan area
+    /// (output spec §5g).
+    pub scan_area: Option<&'a scan_area::ScanAreaXmp>,
 }
 
 impl<'a> TiffOptions<'a> {
@@ -136,8 +140,14 @@ where
         }
         // XMP (tag 700): the user's metadata and/or the film base block (output spec §5f)
         let meta = opts.metadata.filter(|m| !m.is_empty());
-        if meta.is_some() || opts.film_base.is_some() {
-            let xmp = film_base::xmp_packet(meta, opts.film_base);
+        let blocks: Vec<String> = opts
+            .film_base
+            .map(film_base::FilmBaseXmp::rdf_description)
+            .into_iter()
+            .chain(opts.scan_area.map(scan_area::ScanAreaXmp::rdf_description))
+            .collect();
+        if meta.is_some() || !blocks.is_empty() {
+            let xmp = film_base::xmp_packet_blocks(meta, &blocks);
             dir.write_tag(Tag::Unknown(700), xmp.as_bytes())?;
         }
     }

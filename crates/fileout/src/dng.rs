@@ -191,6 +191,8 @@ pub struct DngOptions<'a> {
     /// Film base of a RAW negative, written as an XMP packet (tag 700) in IFD0
     /// (output spec §5f).
     pub film_base: Option<&'a crate::film_base::FilmBaseXmp>,
+    /// Full-bed marker (output spec §5g), in the same IFD0 XMP packet.
+    pub scan_area: Option<&'a crate::scan_area::ScanAreaXmp>,
 }
 
 /// Format current UTC time as EXIF/TIFF `DateTime` (`"YYYY:MM:DD HH:MM:SS"`).
@@ -587,9 +589,16 @@ pub fn save_linear_dng(path: &Path, image: &Image16, o: &DngOptions<'_>) -> Resu
         .map(|v| ((v * 1e7).round() as i32, 10_000_000))
         .collect();
 
-    let xmp = o
+    let blocks: Vec<String> = o
         .film_base
-        .map(|f| crate::film_base::xmp_packet(None, Some(f)));
+        .map(crate::film_base::FilmBaseXmp::rdf_description)
+        .into_iter()
+        .chain(
+            o.scan_area
+                .map(crate::scan_area::ScanAreaXmp::rdf_description),
+        )
+        .collect();
+    let xmp = (!blocks.is_empty()).then(|| crate::film_base::xmp_packet_blocks(None, &blocks));
     let ifd0 = |sub_offsets: &[u32]| {
         let make = o.model.split_whitespace().next().unwrap_or("Scanner");
         let mut e = vec![
@@ -781,6 +790,7 @@ mod tests {
             is_srgb: false,
             compression: DngCompression::Uncompressed,
             film_base: None,
+            scan_area: None,
         };
         save_linear_dng(&path, &im, &o).unwrap();
 
@@ -1080,6 +1090,7 @@ mod tests {
             icc: None,
             is_srgb: false,
             film_base: None,
+            scan_area: None,
             compression: DngCompression::Uncompressed,
         };
         save_linear_dng(&p_raw, &im, &base_opts).unwrap();

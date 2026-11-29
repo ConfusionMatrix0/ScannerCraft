@@ -395,7 +395,7 @@ impl App {
                             {
                                 ev.reset = true;
                             }
-                            if title == "Scan Dimensions" {
+                            if title == "Scan Dimensions" || title == "Image Dimensions" {
                                 if icon_small(
                                     ui,
                                     Icon::Info,
@@ -446,23 +446,32 @@ impl App {
     }
 
     pub(super) fn left_column(&mut self, ui: &mut egui::Ui) {
-        // four drop-down buttons: Holder, image type, color depth, Frame
+        // four drop-down buttons: Holder, image type, color depth, Frame. An opened file
+        // has no holder, and an ordinary one no Frame (ui spec §5g).
+        let kind = self.source_kind();
+        let show_holder = !kind.is_file();
+        let show_frame = kind != SourceKind::File;
         ui.horizontal(|ui| {
             let sp = ui.spacing().item_spacing.x;
-            let w = ((ui.available_width() - 3.0 * sp) / 4.0).max(52.0);
-            let r = self.icon_button(
-                ui,
-                Icon::Holder,
-                self.holder.label().split(':').next().unwrap_or(""),
-                w,
-            );
-            egui::Popup::menu(&r).show(|ui| self.holder_menu(ui));
+            let n = 2.0 + f32::from(u8::from(show_holder)) + f32::from(u8::from(show_frame));
+            let w = ((ui.available_width() - (n - 1.0) * sp) / n).max(52.0);
+            if show_holder {
+                let r = self.icon_button(
+                    ui,
+                    Icon::Holder,
+                    self.holder.label().split(':').next().unwrap_or(""),
+                    w,
+                );
+                egui::Popup::menu(&r).show(|ui| self.holder_menu(ui));
+            }
             let r = self.icon_button(ui, Icon::ImageType, self.settings().image_type.label(), w);
             egui::Popup::menu(&r).show(|ui| self.type_menu(ui));
             let r = self.icon_button(ui, Icon::Depth, self.settings().depth.label(), w);
             egui::Popup::menu(&r).show(|ui| self.depth_menu(ui));
-            let r = self.icon_button(ui, Icon::Frame, "Frame", w);
-            egui::Popup::menu(&r).show(|ui| self.frame_menu(ui));
+            if show_frame {
+                let r = self.icon_button(ui, Icon::Frame, "Frame", w);
+                egui::Popup::menu(&r).show(|ui| self.frame_menu(ui));
+            }
         });
         ui.separator();
 
@@ -474,7 +483,13 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let prev_eff_ppi = self.output.effective_ppi();
-                let ev = self.panel(ui, "Scan Dimensions", None, false, true, true, |a, ui| {
+                // Image Dimensions on an opened file (ui spec §5g)
+                let dims_title = if kind.is_file() {
+                    "Image Dimensions"
+                } else {
+                    "Scan Dimensions"
+                };
+                let ev = self.panel(ui, dims_title, None, false, true, true, |a, ui| {
                     a.scan_dimensions(ui)
                 });
                 if self.output.effective_ppi() != prev_eff_ppi
@@ -495,8 +510,11 @@ impl App {
                 if ev.reset {
                     let def = Output::default();
                     let fdef = FrameSettings::default();
-                    self.output.ppi = def.ppi;
-                    self.output.zoom_pct = def.zoom_pct;
+                    // an opened file keeps its own resolution (ui spec §5g)
+                    if !kind.is_file() {
+                        self.output.ppi = def.ppi;
+                        self.output.zoom_pct = def.zoom_pct;
+                    }
                     self.output.embed_profile = def.embed_profile;
                     let s = self.settings_mut();
                     s.file_type = fdef.file_type;
@@ -516,12 +534,15 @@ impl App {
                     }
                 }
                 // The Densitometer's functions moved to the Loupe and the preview status bar
-                // (ui spec §5a). The Navigator starts collapsed (TC-10, screenshot 01).
-                let ev = self.panel(ui, "Navigator", None, false, false, false, |a, ui| {
-                    a.navigator(ui)
-                });
-                if ev.focused {
-                    self.cancel_interactive_modes();
+                // (ui spec §5a). The Navigator starts collapsed (TC-10, screenshot 01). An
+                // ordinary opened file has no Navigator (ui spec §5g).
+                if kind != SourceKind::File {
+                    let ev = self.panel(ui, "Navigator", None, false, false, false, |a, ui| {
+                        a.navigator(ui)
+                    });
+                    if ev.focused {
+                        self.cancel_interactive_modes();
+                    }
                 }
                 if self.settings().image_type == ImageType::Negative {
                     let ev = self.panel(ui, "Negative", None, false, true, true, |a, ui| {
@@ -651,12 +672,14 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        queued_n > 0 && !self.busy,
-                        small_btn(touch(ui), format!("Batch Scan ({queued_n})")),
-                    )
-                    .clicked()
+                // Batch Save on a full-bed file; none on an ordinary file (ui spec §5g)
+                if self.batch_offered()
+                    && ui
+                        .add_enabled(
+                            queued_n > 0 && !self.busy,
+                            small_btn(touch(ui), format!("{} ({queued_n})", self.batch_label())),
+                        )
+                        .clicked()
                 {
                     self.show_batch_dialog = true;
                 }
@@ -1058,67 +1081,74 @@ impl App {
                 }
             });
             ui.end_row();
-            // Preset resolution + typed PPI/PPCM box (TC-07, screenshot 08)
-            ui.label("Preset");
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("res_preset")
-                    .selected_text(format!("{} ppi", self.output.ppi))
-                    .width(92.0)
-                    .show_ui(ui, |ui| {
-                        for &(label, ppi) in RES_PRESETS {
-                            ui.selectable_value(&mut self.output.ppi, ppi, label);
-                        }
-                    });
-                let mut shown_res = if self.ppi_unit_ppcm {
-                    (self.output.ppi as f32 / 2.54).round().max(1.0) as u32
-                } else {
-                    self.output.ppi
-                };
-                if typed_u32(ui, "dim_ppi_box", &mut shown_res, 20..=12800, 48.0) {
-                    self.output.ppi = if self.ppi_unit_ppcm {
-                        (shown_res as f32 * 2.54).round().clamp(50.0, 12800.0) as u32
+            if self.source_kind().is_file() {
+                // an opened file: its size and resolution, read-only (ui spec §5g)
+                self.image_dimension_rows(ui);
+            } else {
+                // Preset resolution + typed PPI/PPCM box (TC-07, screenshot 08)
+                ui.label("Preset");
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("res_preset")
+                        .selected_text(format!("{} ppi", self.output.ppi))
+                        .width(92.0)
+                        .show_ui(ui, |ui| {
+                            for &(label, ppi) in RES_PRESETS {
+                                ui.selectable_value(&mut self.output.ppi, ppi, label);
+                            }
+                        });
+                    let mut shown_res = if self.ppi_unit_ppcm {
+                        (self.output.ppi as f32 / 2.54).round().max(1.0) as u32
                     } else {
-                        shown_res.clamp(50, 12800)
+                        self.output.ppi
                     };
-                }
-                egui::ComboBox::from_id_salt("ppi_unit")
-                    .selected_text(if self.ppi_unit_ppcm { "ppcm" } else { "ppi" })
-                    .width(48.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.ppi_unit_ppcm, false, "ppi");
-                        ui.selectable_value(&mut self.ppi_unit_ppcm, true, "ppcm");
-                    });
-            });
-            ui.end_row();
-            // Res.: a slider over the listed resolutions, value and file size beside it
-            ui.label("Res.");
-            ui.horizontal(|ui| {
-                let mut idx = OUTPUT_PPI
-                    .iter()
-                    .position(|&r| r >= self.output.ppi)
-                    .unwrap_or(OUTPUT_PPI.len() - 1);
-                if ui
-                    .add(egui::Slider::new(&mut idx, 0..=OUTPUT_PPI.len() - 1).show_value(false))
-                    .changed()
-                {
-                    self.output.ppi = OUTPUT_PPI[idx];
-                }
-                ui.label(format!("{}ppi", self.output.ppi));
-                if let Some((w, h, uncomp, est, is_est)) = self.output_size() {
-                    let txt = if is_est {
-                        format!("~{}", human_mib(est))
-                    } else {
-                        human_mib(uncomp)
-                    };
-                    let tip = if is_est {
-                        format!("{w} × {h} pixels (uncompressed: {})", human_mib(uncomp))
-                    } else {
-                        format!("{w} × {h} pixels")
-                    };
-                    ui.weak(txt).on_hover_text(tip);
-                }
-            });
-            ui.end_row();
+                    if typed_u32(ui, "dim_ppi_box", &mut shown_res, 20..=12800, 48.0) {
+                        self.output.ppi = if self.ppi_unit_ppcm {
+                            (shown_res as f32 * 2.54).round().clamp(50.0, 12800.0) as u32
+                        } else {
+                            shown_res.clamp(50, 12800)
+                        };
+                    }
+                    egui::ComboBox::from_id_salt("ppi_unit")
+                        .selected_text(if self.ppi_unit_ppcm { "ppcm" } else { "ppi" })
+                        .width(48.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.ppi_unit_ppcm, false, "ppi");
+                            ui.selectable_value(&mut self.ppi_unit_ppcm, true, "ppcm");
+                        });
+                });
+                ui.end_row();
+                // Res.: a slider over the listed resolutions, value and file size beside it
+                ui.label("Res.");
+                ui.horizontal(|ui| {
+                    let mut idx = OUTPUT_PPI
+                        .iter()
+                        .position(|&r| r >= self.output.ppi)
+                        .unwrap_or(OUTPUT_PPI.len() - 1);
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut idx, 0..=OUTPUT_PPI.len() - 1).show_value(false),
+                        )
+                        .changed()
+                    {
+                        self.output.ppi = OUTPUT_PPI[idx];
+                    }
+                    ui.label(format!("{}ppi", self.output.ppi));
+                    if let Some((w, h, uncomp, est, is_est)) = self.output_size() {
+                        let txt = if is_est {
+                            format!("~{}", human_mib(est))
+                        } else {
+                            human_mib(uncomp)
+                        };
+                        let tip = if is_est {
+                            format!("{w} × {h} pixels (uncompressed: {})", human_mib(uncomp))
+                        } else {
+                            format!("{w} × {h} pixels")
+                        };
+                        ui.weak(txt).on_hover_text(tip);
+                    }
+                });
+                ui.end_row();
+            }
         });
         if let Some((idx, portrait)) = apply_preset_orient
             && let Some((_, short_mm, long_mm)) = self.format_list().get(idx).cloned()
@@ -1145,7 +1175,12 @@ impl App {
             self.do_action(Action::FlipOrientation, &ui.ctx().clone());
         }
         // Expert Settings: editable Input / Zoom % / Output dimensions + Unit selector
-        // matching the reference software `08 - Scan Dimensions.png`.
+        // in Scan Dimensions. An opened file is
+        // saved at its own resolution, so it has none (ui spec §5g).
+        if self.source_kind().is_file() {
+            ui.checkbox(&mut self.output.embed_profile, "Embed color profile");
+            return;
+        }
         egui::CollapsingHeader::new("Expert Settings")
             .default_open(false)
             .show(ui, |ui| {
@@ -1283,6 +1318,61 @@ impl App {
                 }
             });
         ui.checkbox(&mut self.output.embed_profile, "Embed color profile");
+    }
+
+    /// Image Dimensions on an opened file (ui spec §5g): the image's pixel size,
+    /// resolution and physical size, and the active frame's output, as text. Nothing here
+    /// can be changed: a file is saved at its own resolution.
+    fn image_dimension_rows(&mut self, ui: &mut egui::Ui) {
+        let Some(src) = self.source.as_ref() else {
+            return;
+        };
+        let (mut w, mut h) = (src.full.width(), src.full.height());
+        if self.orientation.swaps() {
+            std::mem::swap(&mut w, &mut h);
+        }
+        let dpi = src.dpi.max(1);
+        let full_bed = src.full_bed.is_some();
+        ui.label("Image");
+        ui.label(format!("{w} × {h} px"))
+            .on_hover_text(if full_bed {
+                "The whole scan area, as saved; frames are cut from it"
+            } else {
+                "The opened image's size in pixels"
+            });
+        ui.end_row();
+        ui.label("Resolution");
+        let res = if self.ppi_unit_ppcm {
+            format!("{} ppcm", (dpi as f32 / 2.54).round())
+        } else {
+            format!("{dpi} ppi")
+        };
+        ui.label(res)
+            .on_hover_text("The file's own resolution; frames are saved at it");
+        ui.end_row();
+        let (win, hin) = (w as f32 / dpi as f32, h as f32 / dpi as f32);
+        let size = match self.dim_unit {
+            1 => format!("{:.2} × {:.2} cm", win * 2.54, hin * 2.54),
+            2 => format!("{win:.2} × {hin:.2} in"),
+            _ => format!("{:.1} × {:.1} mm", win * 25.4, hin * 25.4),
+        };
+        ui.label("Size");
+        ui.label(size);
+        ui.end_row();
+        if let Some((mut ow, mut oh, uncomp, est, is_est)) = self.output_size() {
+            if self.orientation.swaps() {
+                std::mem::swap(&mut ow, &mut oh);
+            }
+            ui.label("Output");
+            let txt = if is_est {
+                format!("{ow} × {oh} px, ~{}", human_mib(est))
+            } else {
+                format!("{ow} × {oh} px, {}", human_mib(uncomp))
+            };
+            ui.label(txt)
+                .on_hover_text("The active frame as it will be saved");
+            ui.end_row();
+        }
     }
 
     /// Physical (width, height) of the active frame in inches in display orientation.

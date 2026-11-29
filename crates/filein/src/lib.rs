@@ -427,6 +427,7 @@ mod tests {
             is_srgb: false,
             compression: fileout::dng::DngCompression::Uncompressed,
             film_base: None,
+            scan_area: None,
         };
         fileout::dng::save_linear_dng(&path, &img, &dng_opts).unwrap();
 
@@ -461,8 +462,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let img = Image16::from_vec(4, 2, 3, (0..24).map(|i| i * 1000).collect()).unwrap();
         let tif = dir.join("neg.tif");
+        // a full-bed marker beside it (output spec §5g), sized to this tiny image
+        let bed = fileout::scan_area::ScanAreaXmp {
+            area: fileout::scan_area::BedArea::FilmHolder,
+            resolution: 2400,
+            width: 4,
+            height: 2,
+            turned: Default::default(),
+        };
         let opts = fileout::TiffOptions {
             film_base: Some(&fb),
+            scan_area: Some(&bed),
             ..fileout::TiffOptions::new(2400)
         };
         fileout::save(&tif, &img, &opts).unwrap();
@@ -475,6 +485,7 @@ mod tests {
             is_srgb: false,
             compression: fileout::dng::DngCompression::LosslessJpeg,
             film_base: Some(&fb),
+            scan_area: Some(&bed),
         };
         fileout::dng::save_linear_dng(&dng, &img, &dopts).unwrap();
         let reg = DecoderRegistry::new_builtin();
@@ -484,6 +495,12 @@ mod tests {
             assert_eq!(
                 FilmBaseXmp::from_xmp(xmp, 3).unwrap(),
                 fb,
+                "{}",
+                p.display()
+            );
+            assert_eq!(
+                fileout::scan_area::ScanAreaXmp::from_xmp(xmp, 4, 2).unwrap(),
+                bed,
                 "{}",
                 p.display()
             );
@@ -520,6 +537,7 @@ mod tests {
                 icc: Some(&icc),
                 is_srgb: false,
                 film_base: None,
+                scan_area: None,
                 compression: fileout::dng::DngCompression::LosslessJpeg,
             };
             fileout::dng::save_linear_dng(&path, &img, &opts).unwrap();

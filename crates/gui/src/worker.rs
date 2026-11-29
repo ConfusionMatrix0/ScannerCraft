@@ -1218,10 +1218,41 @@ fn load(
     let same = |i: &Image16| (i.width(), i.height()) == (full.width(), full.height());
     let ir = ir.filter(same);
     let long = long.filter(same);
-    let dpi = dpi.unwrap_or(2400);
+    // a full-bed scan: its marker, else its size at its resolution (output spec §5g)
+    let full_bed = match fileout::scan_area::recognise(
+        path,
+        loaded.xmp.as_deref(),
+        full.width(),
+        full.height(),
+        dpi,
+    ) {
+        Ok(fb) => fb,
+        Err(e) => {
+            log::warn!("{}: ignoring the scan-area block: {e}", path.display());
+            None
+        }
+    };
+    // a marked file is turned back into the scanner's orientation, so frames are found on
+    // it as on a prescan; the app shows it with the recorded Rot/Flip (ui spec §5g)
+    let (full, ir, long) = match &full_bed {
+        Some(fileout::scan_area::FullBed::Marked(m)) if m.turned != Default::default() => {
+            let back = build::rotation(Orientation::from_turned(m.turned).inverse());
+            (
+                back.apply(&full),
+                ir.map(|i| back.apply(&i)),
+                long.map(|l| back.apply(&l)),
+            )
+        }
+        _ => (full, ir, long),
+    };
+    let dpi = match &full_bed {
+        Some(fileout::scan_area::FullBed::Marked(m)) => m.resolution,
+        _ => dpi.unwrap_or(2400),
+    };
     let mut src = Source::new(full, ir, long, dpi, Some(path.to_path_buf()), false);
     src.embedded = embedded;
     src.film_base = film_base;
+    src.full_bed = full_bed;
     Ok(src)
 }
 
@@ -1621,8 +1652,9 @@ fn export(
             anyhow::bail!("cancelled");
         }
 
-        // the frame's raw data at its working resolution
-        let (raw, ir, long, dpi) = if let Some(sc) = scanner.as_mut() {
+        // the frame's raw data at its working resolution; `whole` is the scanned size when
+        // the frame covers the holder's whole scan area (output spec §5g)
+        let (raw, ir, long, dpi, whole) = if let Some(sc) = scanner.as_mut() {
             let ppi = effective_ppi;
             let (fw, fh) = scanner::scan_area(sc, e.holder, ppi)?;
             let (x, y, w, h) = if is_raw {
@@ -1674,7 +1706,9 @@ fn export(
             } else {
                 None
             };
-            (raw, ir, long, ppi)
+            let covers = x <= 2 && y <= 2 && w + 4 >= fw && h + 4 >= fh && frame.angle == 0.0;
+            let whole = covers.then_some((raw.width(), raw.height()));
+            (raw, ir, long, ppi, whole)
         } else {
             // a turned frame is read as its bounding box and straightened at the end; the
             // raw formats have no fine rotation (frames spec §1)
@@ -1689,6 +1723,7 @@ fn export(
                 e.ir.as_deref().map(crop),
                 e.long.as_deref().map(crop),
                 e.dpi,
+                None,
             )
         };
 
@@ -1791,6 +1826,16 @@ fn export(
             None
         };
 
+        // a frame covering the whole scan area is marked as a full-bed scan, so it opens
+        // later as one to cut frames from (output spec §5g)
+        let scan_area = whole.map(|(w, h)| fileout::scan_area::ScanAreaXmp {
+            area: e.holder.bed(),
+            resolution: effective_ppi,
+            width: w,
+            height: h,
+            turned: e.orientation.to_turned(),
+        });
+
         let out = SaveArgs {
             img: out_img,
             depth: out_depth,
@@ -1800,6 +1845,7 @@ fn export(
             jpeg_quality: s.jpeg_quality,
             is_raw,
             film_base: film_base.as_ref(),
+            scan_area: scan_area.as_ref(),
             output: &e.output,
         };
         save_file(s.file_type, &path, &out)?;
@@ -1883,6 +1929,8 @@ struct SaveArgs<'a> {
     is_raw: bool,
     /// Film base block of a RAW negative (output spec §5f).
     film_base: Option<&'a fileout::film_base::FilmBaseXmp>,
+    /// Full-bed marker (output spec §5g), for TIFF and DNG.
+    scan_area: Option<&'a fileout::scan_area::ScanAreaXmp>,
     output: &'a Output,
 }
 
@@ -1899,6 +1947,7 @@ fn save_file(ft: FileType, path: &std::path::Path, a: &SaveArgs) -> anyhow::Resu
                 is_srgb: !a.is_raw,
                 compression: a.output.dng_compression.to_fileout(),
                 film_base: if a.is_raw { a.film_base } else { None },
+                scan_area: a.scan_area,
             };
             fileout::dng::save_linear_dng(path, a.img, &o)?;
         }
@@ -1940,6 +1989,7 @@ fn save_file(ft: FileType, path: &std::path::Path, a: &SaveArgs) -> anyhow::Resu
                 infrared: None,
                 metadata: a.meta,
                 film_base: if a.is_raw { a.film_base } else { None },
+                scan_area: a.scan_area,
                 ..fileout::TiffOptions::new(a.ppi)
             };
             fileout::save(path, a.img, &opts)?;
@@ -1951,6 +2001,80 @@ fn save_file(ft: FileType, path: &std::path::Path, a: &SaveArgs) -> anyhow::Resu
 mod tests {
     use super::*;
     use crate::state::{FrameSettings, ImageType};
+
+    #[test]
+    fn full_bed_file_is_recognised_and_turned_back() {
+        // output spec §5g: a marked full-bed file saved turned (Rot/Flip one turn
+        // counterclockwise) opens in the scanner's orientation with its holder and turn;
+        // the same pixels with no marker are recognised by size alone, as stored
+        use fileout::scan_area::{BedArea, FullBed, ScanAreaXmp};
+        let dir = std::env::temp_dir().join(format!("gui-full-bed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dpi = 50;
+        let (w, h) = BedArea::FilmHolder.pixels_at(dpi); // 295 × 485
+        // a scanner-orientation image with a marked top-left pixel
+        let mut data = vec![1000u16; (w * h * 3) as usize];
+        data[0] = 60000;
+        let scan = Image16::from_vec(w, h, 3, data).unwrap();
+        let turn = Orientation {
+            turns: 3,
+            flip_h: false,
+            flip_v: false,
+        };
+        let saved = build::rotation(turn).apply(&scan);
+        assert_eq!((saved.width(), saved.height()), (h, w));
+        let mark = ScanAreaXmp {
+            area: BedArea::FilmHolder,
+            resolution: dpi,
+            width: w,
+            height: h,
+            turned: turn.to_turned(),
+        };
+        let marked = dir.join("bed.tif");
+        let opts = fileout::TiffOptions {
+            scan_area: Some(&mark),
+            ..fileout::TiffOptions::new(dpi)
+        };
+        fileout::save(&marked, &saved, &opts).unwrap();
+        let wb = filein::WhiteBalanceMode::AsShot;
+        let reg = filein::DecoderRegistry::new_builtin();
+        let src = load(&marked, &reg, wb).unwrap();
+        assert!(matches!(&src.full_bed, Some(FullBed::Marked(m)) if *m == mark));
+        assert_eq!((src.full.width(), src.full.height()), (w, h));
+        assert_eq!(
+            src.full.data()[0],
+            60000,
+            "turned back to the scanner's orientation"
+        );
+        assert_eq!(src.dpi, dpi);
+
+        let plain = dir.join("plain.tif");
+        fileout::save(&plain, &saved, &fileout::TiffOptions::new(dpi)).unwrap();
+        let src = load(&plain, &reg, wb).unwrap();
+        assert_eq!(
+            src.full_bed,
+            Some(FullBed::BySize {
+                area: BedArea::FilmHolder,
+                swapped: true
+            })
+        );
+        assert_eq!(
+            (src.full.width(), src.full.height()),
+            (h, w),
+            "left as stored"
+        );
+
+        // an ordinary crop is not a bed
+        let crop = dir.join("crop.tif");
+        fileout::save(
+            &crop,
+            &scan.crop(0, 0, 100, 150),
+            &fileout::TiffOptions::new(dpi),
+        )
+        .unwrap();
+        assert!(load(&crop, &reg, wb).unwrap().full_bed.is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn sibling_ir_skips_a_color_file_named_like_infrared() {

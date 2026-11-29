@@ -120,6 +120,23 @@ enum Action {
     Redo,
 }
 
+/// What is loaded, for the controls that depend on it (ui spec §5g).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourceKind {
+    /// A scanner prescan, or nothing yet: the scan controls.
+    Scanner,
+    /// An opened image file: Save, no scan controls.
+    File,
+    /// An opened full-bed scan: Save, and frames cut from it as from a prescan.
+    FullBed,
+}
+
+impl SourceKind {
+    pub(super) fn is_file(self) -> bool {
+        self != SourceKind::Scanner
+    }
+}
+
 /// Largest `(w', h')` with `w' / h' == target_ratio` inscribed inside `(w, h)`.
 fn inscribe_aspect(w: f32, h: f32, target_ratio: f32) -> (f32, f32) {
     if w <= 0.0 || h <= 0.0 || !target_ratio.is_finite() || target_ratio <= 0.0 {
@@ -1909,8 +1926,21 @@ impl App {
                         None => "Prescan done".into(),
                     };
                     if src.path.is_some() {
+                        // an opened file is saved at its own resolution (ui spec §5g)
                         self.output.ppi = src.dpi;
+                        self.output.zoom_pct = 100.0;
                     }
+                    // a full-bed file stands in for a prescan of its holder, shown with the
+                    // Rot/Flip it was saved with (ui spec §5g, output spec §5g)
+                    if !src.from_scanner
+                        && let Some(fb) = &src.full_bed
+                    {
+                        self.holder = Holder::from_bed(fb.area());
+                        if let fileout::scan_area::FullBed::Marked(m) = fb {
+                            self.orientation = Orientation::from_turned(m.turned);
+                        }
+                    }
+                    let full_bed = !src.from_scanner && src.full_bed.is_some();
                     self.me_factor = match (&src.preview_long, &src.preview) {
                         (Some(l), p) => Some(build::me_factor(p, l)),
                         _ => None,
@@ -1945,7 +1975,10 @@ impl App {
                         next_settings.reset_slide_film();
                         next_settings.reset_picture();
                         next_settings.histogram_on = false;
-                        if matches!(next_settings.depth, Depth::Raw48 | Depth::Raw48Ir) {
+                        // RAW depths stay available on a full-bed file, whose frames are
+                        // cut from it as from a scan (ui spec §5g)
+                        if !full_bed && matches!(next_settings.depth, Depth::Raw48 | Depth::Raw48Ir)
+                        {
                             next_settings.set_depth(Depth::Bits48);
                         }
                         // a RAW negative saved by ScannerCraft: Negative, with the film
@@ -1974,6 +2007,7 @@ impl App {
                     // after a scanner prescan, find the frames straight away, like the
                     // original's setup thread (frames spec §1)
                     if self.source.as_ref().is_some_and(|s| s.from_scanner)
+                        || full_bed
                         || std::env::var_os("SCANNERCRAFT_DEMO_FIND").is_some()
                     {
                         self.find_frames(FindKind::Strip(None, None));
@@ -2083,7 +2117,7 @@ impl App {
                 .filter(|(_, f)| f.queued)
                 .collect();
             if queued.is_empty() {
-                self.status = "No frames are in the Job Queue for Batch Scan.".into();
+                self.status = format!("No frames are in the Job Queue for {}.", self.batch_label());
                 return;
             }
             queued
@@ -2109,6 +2143,7 @@ impl App {
         }
         let mut output = self.output.clone();
         output.folder = folder;
+        let from_file = !src.from_scanner;
         let e = Export {
             frames,
             full: src.full.clone(),
@@ -2122,10 +2157,13 @@ impl App {
             film_db: self.film_db.clone(),
             slide_db: self.slide_db.clone(),
         };
-        self.start_task(
-            Task::Export(Box::new(e)),
-            if all { "Batch scan" } else { "Scan" },
-        );
+        let what = match (all, from_file) {
+            (true, false) => "Batch scan",
+            (false, false) => "Scan",
+            (true, true) => "Batch save",
+            (false, true) => "Save",
+        };
+        self.start_task(Task::Export(Box::new(e)), what);
     }
 
     /// Re-orient the cached overview and bottom-left Scanner Status thumbnail when
@@ -2257,7 +2295,10 @@ impl App {
             }
             Action::Scan => self.export(false),
             Action::BatchScan => {
-                if self.source.is_none() {
+                if !self.batch_offered() {
+                    self.status =
+                        "Batch Save needs a full-bed scan; use Save for this file.".into();
+                } else if self.source.is_none() {
                     self.status =
                         "Nothing to scan: open a raw scan or make a prescan first.".into();
                 } else {
@@ -3026,7 +3067,42 @@ impl App {
     /// Whether `t` can be used on the active frame. The Input Histogram is hidden and its
     /// toolbar button and menu entry are greyed out for RAW scans
     /// (ui spec §5d). IR Dust is unavailable when a file is opened without an infrared plane.
+    /// What is loaded (ui spec §5g).
+    pub(super) fn source_kind(&self) -> SourceKind {
+        match &self.source {
+            Some(s) if !s.from_scanner && s.full_bed.is_some() => SourceKind::FullBed,
+            Some(s) if !s.from_scanner => SourceKind::File,
+            _ => SourceKind::Scanner,
+        }
+    }
+
+    /// The Scan / Batch Scan labels, or Save / Batch Save on an opened file (ui spec §5g).
+    pub(super) fn scan_label(&self) -> &'static str {
+        if self.source_kind().is_file() {
+            "Save"
+        } else {
+            "Scan"
+        }
+    }
+
+    pub(super) fn batch_label(&self) -> &'static str {
+        if self.source_kind().is_file() {
+            "Batch Save"
+        } else {
+            "Batch Scan"
+        }
+    }
+
+    /// Batch Scan / Batch Save is offered: not on an ordinary opened file (ui spec §5g).
+    pub(super) fn batch_offered(&self) -> bool {
+        self.source_kind() != SourceKind::File
+    }
+
     pub(super) fn tool_available(&self, t: Tool) -> bool {
+        // Exposure Merge needs a second scanner pass: hidden for an opened file (ui spec §5g)
+        if t == Tool::MultiExposure && self.source_kind().is_file() {
+            return false;
+        }
         if matches!(t, Tool::Histogram | Tool::Curves) && self.active_is_raw() {
             return false;
         }
@@ -3058,8 +3134,11 @@ impl App {
                 });
                 ui.separator();
                 self.menu_item(ui, "Prescan", Action::Prescan);
-                self.menu_item(ui, "Scan", Action::Scan);
-                self.menu_item(ui, "Batch Scan", Action::BatchScan);
+                // Save / Batch Save on an opened file (ui spec §5g)
+                self.menu_item(ui, self.scan_label(), Action::Scan);
+                if self.batch_offered() {
+                    self.menu_item(ui, self.batch_label(), Action::BatchScan);
+                }
                 if ui.button("Clear Cached Prescan").clicked() {
                     crate::persist::clear_cached_prescan(self.holder);
                     if self.source.as_ref().is_some_and(|s| s.from_scanner) {
@@ -3077,7 +3156,10 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
-                ui.menu_button("Scanmode", |ui| self.holder_menu(ui));
+                // the holder belongs to the scanner: hidden for an opened file (ui spec §5g)
+                if !self.source_kind().is_file() {
+                    ui.menu_button("Scanmode", |ui| self.holder_menu(ui));
+                }
                 ui.menu_button("Image Type", |ui| self.type_menu(ui));
                 ui.menu_button("Color Depth", |ui| self.depth_menu(ui));
                 let blocked = self.rot_flip_blocked().is_some();
@@ -3138,7 +3220,10 @@ impl App {
                     ui.close();
                 }
             });
-            ui.menu_button("Frame", |ui| self.frame_menu(ui));
+            // frames are cut from a prescan or a full-bed file only (ui spec §5g)
+            if self.source_kind() != SourceKind::File {
+                ui.menu_button("Frame", |ui| self.frame_menu(ui));
+            }
             ui.menu_button("Tools", |ui| {
                 ui.menu_button("Filters", |ui| {
                     self.menu_item(
@@ -3153,7 +3238,9 @@ impl App {
                 });
                 ui.menu_button("Scanner", |ui| {
                     self.menu_item(ui, "IR Dust Removal", Action::OpenTool(Tool::IrDust));
-                    self.menu_item(ui, "Exposure Merge", Action::OpenTool(Tool::MultiExposure));
+                    if !self.source_kind().is_file() {
+                        self.menu_item(ui, "Exposure Merge", Action::OpenTool(Tool::MultiExposure));
+                    }
                     ui.separator();
                     if ui.button("IT8 Calibration…").clicked() {
                         self.show_it8 = true;
@@ -3339,7 +3426,8 @@ impl App {
 
     fn depth_menu(&mut self, ui: &mut egui::Ui) {
         let cur = self.settings().depth;
-        let loaded_file = self.source.as_ref().is_some_and(|s| !s.from_scanner);
+        // RAW depths stay on for a full-bed file (ui spec §5g)
+        let loaded_file = self.source_kind() == SourceKind::File;
         for (i, d) in Depth::ALL.into_iter().enumerate() {
             if i == 4 {
                 ui.separator();
@@ -3451,10 +3539,15 @@ impl App {
                 ),
                 // Curves sits right of the Histogram (user's placement, 2026-11-28)
                 (Icon::Curves, "Curves", Action::OpenTool(Tool::Curves)),
-                (Icon::Scan, "Scan", Action::Scan),
-                (Icon::BatchScan, "Batch Scan", Action::BatchScan),
+                (Icon::Scan, self.scan_label(), Action::Scan),
+                (Icon::BatchScan, self.batch_label(), Action::BatchScan),
             ];
             for (g, l, a) in items {
+                // Save / Batch Save on an opened file; no Batch Save for an ordinary file
+                // (ui spec §5g)
+                if a == Action::BatchScan && !self.batch_offered() {
+                    continue;
+                }
                 let (g, l) = if a == Action::Prescan && self.busy {
                     (Icon::Cancel, "Cancel")
                 } else {
@@ -3618,6 +3711,10 @@ impl App {
                 (Icon::MultiExposure, "Exp. Merge", Tool::MultiExposure),
             ];
             for (g, l, t) in tools {
+                // Exposure Merge needs the scanner: hidden for an opened file (ui spec §5g)
+                if t == Tool::MultiExposure && self.source_kind().is_file() {
+                    continue;
+                }
                 // a tool already in the panel stack: clicking again turns it off and closes it
                 let avail = self.tool_available(t);
                 let open = avail && self.settings().tools.contains(&t);
@@ -3806,14 +3903,25 @@ impl App {
         // triangle-downscaled overview proxy (`preview`, ≤1400 px), whose blur smears out
         // narrow 0.8–1.0 mm half-frame gaps. Fall back to `preview` only for very large
         // opened files (>4096 px).
+        // A large opened file (a full-bed scan at 2400 ppi, say) is searched on a working
+        // copy at the prescan's 300 ppi (ui spec §5g); `preview` is the 1:1 image for files.
         let use_full = src.from_scanner || src.full.width().max(src.full.height()) <= 4096;
+        let work;
         let (p, dpi) = if use_full {
             (&src.full, src.dpi.max(1))
         } else {
-            (
-                &src.preview,
-                ((src.dpi as f32) * src.preview_scale).round().max(1.0) as u32,
-            )
+            let f = (300.0 / src.dpi.max(1) as f32)
+                .min(4096.0 / src.full.width().max(src.full.height()) as f32)
+                .min(1.0);
+            let ww = ((src.full.width() as f32 * f).round() as u32).max(1);
+            let wh = ((src.full.height() as f32 * f).round() as u32).max(1);
+            work = Arc::new(imgproc::geometry::scale(
+                &src.full,
+                ww,
+                wh,
+                imgproc::geometry::Kernel::Triangle,
+            ));
+            (&work, ((src.dpi as f32) * f).round().max(1.0) as u32)
         };
         let template = self.settings().clone();
         let polarity = match template.image_type {
