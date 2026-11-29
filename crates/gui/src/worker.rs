@@ -2395,6 +2395,150 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// End to end on the real 35 mm holder prescan (output spec §5f): Auto finds each
+    /// Portra frame's base on the bare film around it, the frame is saved as 48 Bit RAW
+    /// (TIFF and DNG) cropped inside the picture, and opening the file gives back the base,
+    /// which the file alone no longer shows. Needs the untracked hardware data:
+    /// `SCANNERCRAFT_TESTDATA=<repo>/testdata cargo test -p gui raw_negative_film_base_end_to_end -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn raw_negative_film_base_end_to_end() {
+        use fileout::film_base::FilmBaseState;
+        use imgproc::negative::base::{self, FrameRect, State};
+        let root =
+            std::env::var("SCANNERCRAFT_TESTDATA").unwrap_or_else(|_| "../../testdata".into());
+        let dir_in = std::path::Path::new(&root).join("hw-2026-11-21");
+        let tif = dir_in.join("prescan_35mm_holder_160ppi_raw16.tif");
+        let meta: crate::persist::CachedPrescanMeta = ron::from_str(
+            &std::fs::read_to_string(dir_in.join("prescan_35mm_holder_160ppi_raw16.ron")).unwrap(),
+        )
+        .unwrap();
+        let wb = filein::WhiteBalanceMode::AsShot;
+        let src = load(&tif, &filein::DecoderRegistry::new_builtin(), wb).unwrap();
+        assert!(src.film_base.is_none(), "the prescan itself has no block");
+        let full = src.full.clone();
+        let (pw, ph) = (full.width(), full.height());
+        let px_per_mm = f64::from(meta.dpi) / 25.4;
+        let rect = |f: &Frame| FrameRect {
+            x0: f64::from(f.rect[0].min(f.rect[2])) * f64::from(pw),
+            y0: f64::from(f.rect[1].min(f.rect[3])) * f64::from(ph),
+            x1: f64::from(f.rect[0].max(f.rect[2])) * f64::from(pw),
+            y1: f64::from(f.rect[1].max(f.rect[3])) * f64::from(ph),
+            angle_deg: f64::from(f.angle),
+        };
+        let db = Arc::new(crate::build::load_base_film_db());
+        let out_dir =
+            std::env::temp_dir().join(format!("gui-film-base-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out_dir);
+        // Portra 400 is the bottom row on the holder: the leftmost column of the prescan
+        let portra: Vec<usize> = (0..meta.frames.len())
+            .filter(|&i| meta.frames[i].rect[0].min(meta.frames[i].rect[2]) < 0.1)
+            .collect();
+        assert_eq!(portra.len(), 6);
+        let mut checked = 0;
+        for &i in &portra {
+            let f = &meta.frames[i];
+            let mut s = FrameSettings {
+                image_type: ImageType::Negative,
+                depth: Depth::Raw48,
+                tools: vec![],
+                neg_levels: None,
+                ..f.settings.clone()
+            };
+            // as App::refresh_negative_levels_of: in-frame levels, then the base around it
+            let (x, y, w, h) = f.pixels(pw, ph);
+            let crop = full.crop(x, y, w, h);
+            let inframe = crate::build::negative_levels(&crop, &s, &db, None).unwrap();
+            let others: Vec<_> = meta
+                .frames
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, o)| rect(o))
+                .collect();
+            let r = base::find(&full, &rect(f), &others, px_per_mm, Some(inframe.white));
+            let sides = match r.state {
+                State::Found { sides } => sides,
+                State::OneSide => 1,
+                State::NotFound => 0,
+            };
+            let Some(b) = r.base else {
+                println!("{}: no base found, skipped", f.name);
+                continue;
+            };
+            s.neg_base = crate::state::FilmBase {
+                source: crate::state::BaseSource::Auto { sides },
+                value: Some(b),
+                frame_clear: Some(inframe.white),
+                readings: r.used.len() as u32,
+                ..Default::default()
+            };
+            s.neg_levels = crate::build::negative_levels(&crop, &s, &db, Some(b));
+            // crop well inside the picture: 20 % off every side
+            let (x0, y0) = (f.rect[0].min(f.rect[2]), f.rect[1].min(f.rect[3]));
+            let (x1, y1) = (f.rect[0].max(f.rect[2]), f.rect[1].max(f.rect[3]));
+            let (dx, dy) = ((x1 - x0) * 0.2, (y1 - y0) * 0.2);
+            for ft in [FileType::Tiff, FileType::Dng] {
+                let mut fr = f.clone();
+                fr.rect = [x0 + dx, y0 + dy, x1 - dx, y1 - dy];
+                fr.settings = FrameSettings {
+                    file_type: ft,
+                    ..s.clone()
+                };
+                let folder = out_dir.join(format!("{}-{}", i, ft.ext()));
+                let e = Export {
+                    frames: vec![(i, fr)],
+                    full: full.clone(),
+                    ir: None,
+                    long: None,
+                    dpi: meta.dpi,
+                    from_scanner: false,
+                    holder: Holder::Film,
+                    output: Output {
+                        name: "neg".into(),
+                        folder: folder.clone(),
+                        ppi: meta.dpi,
+                        zoom_pct: 100.0,
+                        ..Default::default()
+                    },
+                    orientation: meta.orientation,
+                    film_db: db.clone(),
+                    slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
+                };
+                let (tx, _rx) = channel();
+                let (_, saved) =
+                    export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+                let opened = load(&saved[0], &filein::DecoderRegistry::new_builtin(), wb).unwrap();
+                let fb = opened.film_base.as_ref().expect("film base block");
+                assert_eq!(fb.state, FilmBaseState::Auto);
+                assert_eq!(fb.sides, sides);
+                let got = fb.base.as_ref().unwrap();
+                for c in 0..3 {
+                    assert!((got[c] - b[c]).abs() < 1e-6, "{} channel {c}", f.name);
+                }
+                // what the opened file alone gives: its clearest in-frame level
+                let alone = crate::build::negative_levels(&opened.full, &s, &db, None).unwrap();
+                println!(
+                    "{} {}: saved base {:.1} / {:.1} / {:.1} % ({} readings, {} sides); \
+                     the cropped file alone would give {:.1} / {:.1} / {:.1} %",
+                    f.name,
+                    ft.ext(),
+                    got[0] * 100.0,
+                    got[1] * 100.0,
+                    got[2] * 100.0,
+                    fb.readings,
+                    fb.sides,
+                    alone.white[0] * 100.0,
+                    alone.white[1] * 100.0,
+                    alone.white[2] * 100.0,
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 10, "{checked} files checked");
+        println!("files in {}", out_dir.display());
+    }
+
     /// Release benchmark for Software Dust & preview compose on a 2400 ppi file:
     /// `SCANNERCRAFT_BENCH_RAW="testdata/slide_raw-2026-11-26/Test Image 1 RAW.tif" cargo test --release -p gui bench_soft_dust_2400 -- --ignored --nocapture`
     #[test]
