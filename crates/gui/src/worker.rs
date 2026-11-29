@@ -1249,7 +1249,12 @@ fn load(
         Some(fileout::scan_area::FullBed::Marked(m)) => m.resolution,
         _ => dpi.unwrap_or(2400),
     };
-    let mut src = Source::new(full, ir, long, dpi, Some(path.to_path_buf()), false);
+    // a full-bed file is previewed like a prescan of its holder (ui spec §5g)
+    let mut src = if full_bed.is_some() {
+        Source::full_bed_file(full, ir, long, dpi, path.to_path_buf())
+    } else {
+        Source::new(full, ir, long, dpi, Some(path.to_path_buf()), false)
+    };
     src.embedded = embedded;
     src.film_base = film_base;
     src.full_bed = full_bed;

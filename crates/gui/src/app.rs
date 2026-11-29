@@ -1289,7 +1289,9 @@ impl App {
                 scale: src.preview_scale,
                 has_ir: src.preview_ir.is_some(),
                 has_long: src.preview_long.is_some(),
-                detail_tools: !src.from_scanner,
+                // detail tools need the file's own pixels: a reduced preview of a
+                // large file runs them in zoom only (ui spec §5g)
+                detail_tools: !src.from_scanner && src.preview_scale >= 1.0,
             };
             (
                 [0.0, 0.0, 1.0, 1.0],
@@ -2244,7 +2246,7 @@ impl App {
                             }
                             let ir_arc = Arc::new(ir);
                             src.ir = Some(Arc::clone(&ir_arc));
-                            src.preview_ir = Some(ir_arc);
+                            src.preview_ir = Some(src.to_preview_size(ir_arc));
                             if let Some(rect) = self.zoom_rect {
                                 self.zoom_cache = Some(src.crop_zoom(rect));
                             }
@@ -3901,10 +3903,9 @@ impl App {
         };
         // Run frame finding on the full raw prescan (typically 300 ppi) rather than the
         // triangle-downscaled overview proxy (`preview`, ≤1400 px), whose blur smears out
-        // narrow 0.8–1.0 mm half-frame gaps. Fall back to `preview` only for very large
-        // opened files (>4096 px).
+        // narrow 0.8–1.0 mm half-frame gaps.
         // A large opened file (a full-bed scan at 2400 ppi, say) is searched on a working
-        // copy at the prescan's 300 ppi (ui spec §5g); `preview` is the 1:1 image for files.
+        // copy at the prescan's 300 ppi (ui spec §5g), which keeps those gaps.
         let use_full = src.from_scanner || src.full.width().max(src.full.height()) <= 4096;
         let work;
         let (p, dpi) = if use_full {

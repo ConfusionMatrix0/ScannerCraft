@@ -1636,8 +1636,9 @@ pub struct Source {
     pub path: Option<PathBuf>,
     /// True when `full` is a scanner prescan; scans then go back to the scanner.
     pub from_scanner: bool,
-    /// Preview copies (long side ≤ `PREVIEW_SIDE` for scanner prescans; full 1:1 for
-    /// loaded files) and their scale to `full`.
+    /// Preview copies (long side ≤ `PREVIEW_SIDE` for scanner prescans and full-bed
+    /// files; 1:1 for other loaded files up to `FILE_PREVIEW_MAX_PIXELS`) and their
+    /// scale to `full`.
     pub preview: Arc<Image16>,
     pub preview_ir: Option<Arc<Image16>>,
     pub preview_long: Option<Arc<Image16>>,
@@ -1690,6 +1691,12 @@ impl EmbeddedInfo {
 
 pub const PREVIEW_SIDE: u32 = 1400;
 
+/// The largest opened file previewed 1:1, in pixels (a 45 MP camera RAW still is). A
+/// larger file, such as a full-bed scan, is previewed on a copy of at most this many
+/// pixels; zoom and Save still read the full file (ui spec §5g) [I: the cap is ours,
+/// chosen so the GPU preview textures fit in video memory].
+pub const FILE_PREVIEW_MAX_PIXELS: u64 = 50_000_000;
+
 impl Source {
     pub fn new(
         full: Image16,
@@ -1701,12 +1708,46 @@ impl Source {
     ) -> Self {
         let side = full.width().max(full.height());
         // Loaded files already have full-resolution pixels in memory; keep them at 1:1 so
-        // detail-sensitive tools (Software Dust, USM, etc.) never run on a downscaled copy.
+        // detail-sensitive tools (Software Dust, USM, etc.) never run on a downscaled copy,
+        // unless the file is too large to preview whole
         let s = if !from_scanner {
-            1.0
+            let px = u64::from(full.width()) * u64::from(full.height());
+            if px > FILE_PREVIEW_MAX_PIXELS {
+                (FILE_PREVIEW_MAX_PIXELS as f64 / px as f64).sqrt() as f32
+            } else {
+                1.0
+            }
         } else {
             (PREVIEW_SIDE as f32 / side as f32).min(1.0)
         };
+        Self::with_preview_scale(full, ir, long, dpi, path, from_scanner, s)
+    }
+
+    /// An opened full-bed scan, previewed like a prescan of its holder: a copy with the
+    /// long side at `PREVIEW_SIDE`; frames are zoomed and saved from the full file
+    /// (ui spec §5g).
+    pub fn full_bed_file(
+        full: Image16,
+        ir: Option<Image16>,
+        long: Option<Image16>,
+        dpi: u32,
+        path: PathBuf,
+    ) -> Self {
+        let side = full.width().max(full.height());
+        let s = (PREVIEW_SIDE as f32 / side as f32).min(1.0);
+        Self::with_preview_scale(full, ir, long, dpi, Some(path), false, s)
+    }
+
+    fn with_preview_scale(
+        full: Image16,
+        ir: Option<Image16>,
+        long: Option<Image16>,
+        dpi: u32,
+        path: Option<PathBuf>,
+        from_scanner: bool,
+        s: f32,
+    ) -> Self {
+        let side = full.width().max(full.height());
         let pw = ((full.width() as f32 * s).round() as u32).max(1);
         let ph = ((full.height() as f32 * s).round() as u32).max(1);
         let full = Arc::new(full);
@@ -1762,6 +1803,21 @@ impl Source {
     /// Build a full-resolution preview crop of normalised source `rect` from `full`
     /// (for loaded files, matching a scanner zoom prescan at `scale = 1.0` so detail-sensitive
     /// tools like Software Dust see the unblurred pixels).
+    /// `img` (the size of `full`) at the preview's size.
+    pub fn to_preview_size(&self, img: Arc<Image16>) -> Arc<Image16> {
+        let (pw, ph) = (self.preview.width(), self.preview.height());
+        if (img.width(), img.height()) == (pw, ph) {
+            img
+        } else {
+            Arc::new(imgproc::geometry::scale(
+                &img,
+                pw,
+                ph,
+                imgproc::geometry::Kernel::Triangle,
+            ))
+        }
+    }
+
     pub fn crop_zoom(&self, rect: [f32; 4]) -> ZoomSource {
         let (fw, fh) = (self.full.width(), self.full.height());
         let px = |v: f32, n: u32| ((v.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
