@@ -12,6 +12,10 @@ pub enum Icon {
     ColorToGray,
     Scan,
     BatchScan,
+    /// Save on an opened file: a floppy disk (clipped corner, shutter, hub).
+    Save,
+    /// Batch Save: a second disk behind and up-right of the first.
+    BatchSave,
     Info,
     RotFlip,
     Sharpen,
@@ -149,6 +153,45 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
                 let pts = vec![at(x, 5.0), at(x + 9.0, 12.0), at(x, 19.0)];
                 p.add(Shape::convex_polygon(pts, c, Stroke::NONE));
             }
+        }
+        Icon::Save => {
+            let disk: Vec<Pos2> = [
+                (4.0, 4.0),
+                (17.0, 4.0),
+                (20.0, 7.0),
+                (20.0, 20.0),
+                (4.0, 20.0),
+            ]
+            .iter()
+            .map(|&(x, y)| at(x, y))
+            .collect();
+            p.add(Shape::closed_line(disk, st));
+            rect(7.5, 4.0, 15.5, 9.0);
+            circle(12.0, 14.5, 2.6);
+        }
+        Icon::BatchSave => {
+            // the back disk, showing only where the front one does not cover it
+            line(&[
+                (7.0, 6.5),
+                (7.0, 3.0),
+                (18.0, 3.0),
+                (21.0, 6.0),
+                (21.0, 17.0),
+                (17.5, 17.0),
+            ]);
+            let disk: Vec<Pos2> = [
+                (3.0, 7.0),
+                (14.0, 7.0),
+                (17.0, 10.0),
+                (17.0, 21.0),
+                (3.0, 21.0),
+            ]
+            .iter()
+            .map(|&(x, y)| at(x, y))
+            .collect();
+            p.add(Shape::closed_line(disk, st));
+            rect(6.0, 7.0, 12.5, 11.0);
+            circle(10.0, 16.0, 2.2);
         }
         Icon::Info => {
             circle(12.0, 12.0, 9.0);

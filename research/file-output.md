@@ -361,7 +361,7 @@ Other cases:
 - A RAW negative embeds nothing, as in the original (CMS spec §4.4 rule 3); it is not a
   viewable image.
 - A RAW DNG embeds no profile; DNG describes its data with its own tags.
-- The separate infrared file (`_ir.tif`) embeds nothing.
+- The separate infrared file (`_ir.tif` or `_ir.dng`) embeds nothing.
 
 **Preview.** The preview was dark for the same reason. It showed a RAW frame's linear
 values directly, as sRGB. It now shows a positive RAW frame as the saved file will look
@@ -438,7 +438,7 @@ writer puts a ScannerCraft XMP block with the frame's film base into the XMP pac
 - It is written for every film base state, including Not found, so a reader knows the
   search ran and failed.
 - No film base block is written for a positive, a slide, a processed (non-RAW) file or the
-  `_ir.tif` sibling.
+  `_ir.tif` / `_ir.dng` sibling.
 - **No sidecar file is written.** TIFF and DNG carry XMP inside the file, and photo
   managers (Lightroom, Capture One, darktable, digiKam) keep unknown XMP namespaces when
   they write their own metadata back. [I: to check that Lightroom keeps it when it writes
@@ -568,7 +568,7 @@ area's top-left corner and is within 4 pixels of its full width and height, and 
 is not turned (angle 0).
 - Written at **every depth** (not only RAW), in the main file and in a second file of
   TIFF or DNG format. Not written in JPEG, PNG, PSD, JPEG 2000 or PDF (they are found by
-  size), nor in the `_ir.tif` sibling.
+  size), nor in the `_ir.tif` / `_ir.dng` sibling.
 - In the same XMP packet (tag 700; IFD0 of a DNG) as the user's metadata and the film base
   block (§5f), each in its own `rdf:Description`. Not controlled by the metadata options.
 - No sidecar is written. A sidecar written by another tool is read (below).
@@ -705,10 +705,14 @@ in `worker::load`.
   ratio 1:1–1:1000 or target size 50–100 000 KB), encoded by `jpeg-encoder` and
   `fileout::jp2`. Byte-identical files are not a goal.
 - **Q7.** The legacy "SF6" IR layout used by the loader. *Not needed by ScannerCraft (only for opening the reference software's older RAW + IR files); open for full coverage.*
-- **Q8.** Whether the reference software's DNG writer also emits the IR plane. **Ours decided:** never.
-  A DNG holds the color image only. With "48 Bit RAW + IR" and DNG chosen, the infrared
-  is saved beside it as `<name>_ir.tif`, a 16-bit single-channel TIFF, as for TIFF output
-  (test `raw_ir_writes_sibling_ir_and_dng_writes`). The same sibling is written for
+- **Q8.** Whether the reference software's DNG writer also emits the IR plane. **Ours decided:** never
+  inside the DNG; a DNG holds the color image only. The infrared is saved beside the main
+  file as a 16-bit single-channel file **in the main file's RAW format**: `<name>_ir.dng`
+  (a one-channel Linear DNG, `Photometric = 34892`, `SamplesPerPixel = 1`, the main file's
+  DNG compression, no ICC profile, no XMP blocks) beside a DNG, and `<name>_ir.tif` beside
+  a TIFF (test `raw_ir_writes_sibling_ir_and_dng_writes`, which also opens the DNG and
+  checks that its `_ir.dng` is found as the infrared plane). Until 2026-11-29 a DNG got an
+  `_ir.tif`; changed at the user's request. The same sibling is written for
   "48 Bit RAW" (or any RAW depth) when IR Dust is on: the scan then carries an infrared
   pass, the RAW file is unfiltered, and dropping the plane would lose the only record of
   the dust. Fixed 2026-11-28 after a batch scan saved no `_ir.tif` in that case.

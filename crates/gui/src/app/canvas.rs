@@ -1108,8 +1108,7 @@ impl App {
                     } else {
                         (bed.0, bed.1)
                     };
-                    let from_scanner = self.source.as_ref().is_some_and(|s| s.from_scanner);
-                    let src_aspect = if from_scanner {
+                    let src_aspect = if self.as_shot_is_frame() {
                         (orig.width() / orig.height().max(1e-6)).max(1e-3)
                     } else {
                         (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3)

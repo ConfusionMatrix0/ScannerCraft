@@ -3078,6 +3078,31 @@ impl App {
         }
     }
 
+    /// Aspect As Shot keeps the frame's own aspect on a prescan and on a full-bed file,
+    /// whose frames are cut from the bed; on an ordinary file it is the image's aspect
+    /// (ui spec §5g).
+    pub(super) fn as_shot_is_frame(&self) -> bool {
+        self.source_kind() != SourceKind::File
+    }
+
+    /// The Scan / Batch Scan toolbar icons, or disk icons for Save / Batch Save on an
+    /// opened file (ui spec §5g).
+    pub(super) fn scan_icon(&self) -> Icon {
+        if self.source_kind().is_file() {
+            Icon::Save
+        } else {
+            Icon::Scan
+        }
+    }
+
+    pub(super) fn batch_icon(&self) -> Icon {
+        if self.source_kind().is_file() {
+            Icon::BatchSave
+        } else {
+            Icon::BatchScan
+        }
+    }
+
     /// The Scan / Batch Scan labels, or Save / Batch Save on an opened file (ui spec §5g).
     pub(super) fn scan_label(&self) -> &'static str {
         if self.source_kind().is_file() {
@@ -3541,8 +3566,8 @@ impl App {
                 ),
                 // Curves sits right of the Histogram (user's placement, 2026-11-28)
                 (Icon::Curves, "Curves", Action::OpenTool(Tool::Curves)),
-                (Icon::Scan, self.scan_label(), Action::Scan),
-                (Icon::BatchScan, self.batch_label(), Action::BatchScan),
+                (self.scan_icon(), self.scan_label(), Action::Scan),
+                (self.batch_icon(), self.batch_label(), Action::BatchScan),
             ];
             for (g, l, a) in items {
                 // Save / Batch Save on an opened file; no Batch Save for an ordinary file
@@ -4148,8 +4173,7 @@ impl App {
             let bed = self.source_inches();
             let swaps = self.orientation.swaps();
             let (disp_bed_w, disp_bed_h) = if swaps { (bed.1, bed.0) } else { bed };
-            let from_scanner = self.source.as_ref().is_some_and(|s| s.from_scanner);
-            let src_aspect = if from_scanner {
+            let src_aspect = if self.as_shot_is_frame() {
                 cur_aspect
             } else {
                 (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3)

@@ -54,7 +54,8 @@ pub enum Depth {
     /// Raw 16-bit grayscale, no processing.
     #[serde(alias = "GrayHdrRaw16")]
     GrayRaw16,
-    /// Raw 16-bit color plus a separate 16-bit infrared scan (`_ir.tif`).
+    /// Raw 16-bit color plus a separate 16-bit infrared scan (`_ir.tif`, or `_ir.dng`
+    /// beside a DNG).
     Raw48Ir,
 }
 
@@ -2315,7 +2316,7 @@ mod tests {
         assert!(s.set_file_type(FileType::Png));
         assert_eq!(s.depth, Depth::Bits48);
 
-        // Selecting 48 Bit RAW + IR keeps DNG (since IR writes a sibling `_ir.tif`).
+        // Selecting 48 Bit RAW + IR keeps DNG (since IR writes a sibling `_ir.dng`).
         s.set_file_type(FileType::Dng);
         s.set_depth(Depth::Raw48Ir);
         assert_eq!(s.file_type, FileType::Dng);

@@ -1005,8 +1005,7 @@ impl App {
                 let bed = self.source_inches();
                 let swaps = self.orientation.swaps();
                 let (disp_bed_w, disp_bed_h) = if swaps { (bed.1, bed.0) } else { bed };
-                let from_scanner = self.source.as_ref().is_some_and(|s| s.from_scanner);
-                let src_aspect = if from_scanner {
+                let src_aspect = if self.as_shot_is_frame() {
                     cur_aspect
                 } else {
                     (disp_bed_w / disp_bed_h.max(1e-6)).max(1e-3)

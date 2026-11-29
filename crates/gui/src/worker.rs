@@ -1119,6 +1119,21 @@ fn sibling(path: &std::path::Path, suffix: &str) -> PathBuf {
     path.with_file_name(format!("{stem}{suffix}{ext}"))
 }
 
+/// A 16-bit plane from a TIFF, or from a Linear DNG such as our `_ir.dng` (whose first
+/// image is only a thumbnail).
+fn load_plane(p: &std::path::Path) -> Result<Image16, filein::Error> {
+    use filein::InputDecoder as _;
+    let dng = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dng"));
+    if dng {
+        let opts = filein::DecodeOptions::default();
+        filein::dng::LinearDngDecoder::new()
+            .decode(p, &opts)
+            .map(|l| l.image)
+    } else {
+        filein::tiff::load_tiff16(p)
+    }
+}
+
 /// The first sibling infrared file among `candidates` that is a single-channel 16-bit plane
 /// (file input spec §1). A candidate that is missing, unreadable or not single-channel is
 /// skipped: an RGB file named `<stem>_ir.tif` is usually a processed output saved with IR
@@ -1127,7 +1142,7 @@ fn sibling_ir(candidates: &[PathBuf]) -> Option<Image16> {
     candidates
         .iter()
         .filter(|p| p.exists())
-        .find_map(|p| match filein::tiff::load_tiff16(p) {
+        .find_map(|p| match load_plane(p) {
             Ok(img) if img.channels() == 1 => Some(img),
             Ok(img) => {
                 log::info!(
@@ -1157,6 +1172,7 @@ fn load(
     let mut ir_candidates = vec![
         path.with_file_name(format!("{stem}_ir.tif")),
         path.with_file_name(format!("{stem}_ir.tiff")),
+        path.with_file_name(format!("{stem}_ir.dng")),
         sibling(path, "_ir"),
         sibling(path, "-ir"),
     ];
@@ -1866,8 +1882,9 @@ fn export(
         }
         // RAW output (TIFF or DNG) with an infrared pass: "48 Bit RAW + IR", or a RAW
         // depth with IR Dust on (the RAW file is unfiltered, so the dust plane would be
-        // lost otherwise). Save it as a separate 16-bit greyscale `<filename>_ir.tif` so
-        // any editor can inspect or use it directly (file output spec §6 Q8).
+        // lost otherwise). Save it as a separate 16-bit single-channel file in the main
+        // file's RAW format: `<filename>_ir.dng` beside a DNG, else `<filename>_ir.tif`
+        // (file output spec §6 Q8).
         if is_raw && let Some(ir_raw) = ir.as_ref() {
             let ir_scaled = match chain.scale_to {
                 Some((w, h)) => {
@@ -1876,15 +1893,32 @@ fn export(
                 None => ir_raw.clone(),
             };
             let ir_oriented = build::rotation(e.orientation).apply(&ir_scaled);
-            let ir_path = e.output.folder.join(format!("{unique_stem}_ir.tif"));
-            let ir_opts = fileout::TiffOptions {
-                depth: fileout::OutputDepth::Bits16,
-                icc: None,
-                infrared: None,
-                metadata: meta_ref,
-                ..fileout::TiffOptions::new(effective_ppi)
+            let ir_path = if s.file_type == FileType::Dng {
+                let p = e.output.folder.join(format!("{unique_stem}_ir.dng"));
+                let o = fileout::dng::DngOptions {
+                    dpi: effective_ppi,
+                    model: "Epson GT-X980",
+                    software: concat!("ScannerCraft ", env!("CARGO_PKG_VERSION")),
+                    icc: None,
+                    is_srgb: false,
+                    compression: e.output.dng_compression.to_fileout(),
+                    film_base: None,
+                    scan_area: None,
+                };
+                fileout::dng::save_linear_dng(&p, &ir_oriented, &o)?;
+                p
+            } else {
+                let p = e.output.folder.join(format!("{unique_stem}_ir.tif"));
+                let ir_opts = fileout::TiffOptions {
+                    depth: fileout::OutputDepth::Bits16,
+                    icc: None,
+                    infrared: None,
+                    metadata: meta_ref,
+                    ..fileout::TiffOptions::new(effective_ppi)
+                };
+                fileout::save(&p, &ir_oriented, &ir_opts)?;
+                p
             };
-            fileout::save(&ir_path, &ir_oriented, &ir_opts)?;
             saved.push(ir_path);
         }
         // Show the finished processed frame in Scanner Status with ALL filters applied
@@ -2239,15 +2273,30 @@ mod tests {
         // 48 Bit RAW with IR Dust on also scans the infrared: it is saved, not dropped.
         let raw_dust = run(Depth::Raw48, FileType::Tiff, true);
         assert_eq!(raw_dust.len(), 4);
-        // DNG RAW + IR also writes a sibling `_ir.tif` file.
+        // DNG RAW + IR writes its infrared as a sibling `_ir.dng` (output spec §6 Q8),
+        // which opening the DNG reads back as the infrared plane
         let dng_files = run(Depth::Raw48Ir, FileType::Dng, true);
         assert_eq!(dng_files.len(), 4);
-        assert!(dng_files.iter().any(|p| p.extension().unwrap() == "dng"));
-        assert!(dng_files.iter().any(|p| {
-            p.file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.ends_with("_ir"))
-        }));
+        assert!(dng_files.iter().all(|p| p.extension().unwrap() == "dng"));
+        let ir_dng = dng_files
+            .iter()
+            .find(|p| {
+                p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.ends_with("_ir"))
+            })
+            .expect("an _ir.dng is written");
+        assert_eq!(load_plane(ir_dng).unwrap().channels(), 1);
+        let main_dng = dng_files
+            .iter()
+            .find(|p| !p.to_string_lossy().ends_with("_ir.dng"))
+            .unwrap();
+        let reg = filein::DecoderRegistry::new_builtin();
+        let src = load(main_dng, &reg, filein::WhiteBalanceMode::AsShot).unwrap();
+        assert!(
+            src.ir.is_some(),
+            "the _ir.dng is found as the infrared plane"
+        );
         let files = run(Depth::Bits48, FileType::Dng, false);
         assert!(files[0].extension().unwrap() == "dng");
         let files = run(Depth::Bits48, FileType::Png, false);
