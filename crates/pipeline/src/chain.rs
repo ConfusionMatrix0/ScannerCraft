@@ -107,6 +107,9 @@ pub struct Chain {
     /// Color-to-grey B&W channel mixer (step 8a: after input color management, before
     /// gradation; order spec §1).
     pub color_to_gray: Option<ColorToGray>,
+    /// Curves: region, composite and channel point curves with Refine Saturation (curves
+    /// spec §3, our addition), after the Picture Settings and selective color.
+    pub curves: Option<imgproc::curves::Curves>,
     pub sharpen: Option<Sharpen>,
     pub grain: Option<GrainReduction>,
     /// Manual spot-retouch / clone-stamp strokes (frame-local normalised coords).
@@ -232,6 +235,7 @@ impl Default for Chain {
             selective: Vec::new(),
             selective_regions: Vec::new(),
             color_to_gray: None,
+            curves: None,
             sharpen: None,
             grain: None,
             clone_stamps: Vec::new(),
@@ -577,6 +581,11 @@ impl Chain {
             img = timed(&mut rep, "selective color", || {
                 layer.apply(&img, mask.as_deref())
             });
+        }
+        // step 12e, our addition (order spec; curves spec §4): on the display-encoded values after the Picture
+        // Settings, before sharpening and the output color conversion
+        if let Some(c) = self.curves.as_ref().filter(|c| !c.is_identity()) {
+            img = timed(&mut rep, "curves", || c.apply(&img));
         }
         if let Some(s) = &self.sharpen {
             img = timed(&mut rep, "sharpening", || s.apply(&img));

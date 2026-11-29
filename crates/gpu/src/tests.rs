@@ -938,3 +938,61 @@ fn gpu_matches_cpu_spot_retouch() {
         );
     }
 }
+
+#[test]
+fn gpu_curves_match_cpu() {
+    let Some(ctx) = GpuContext::new_headless() else {
+        return;
+    };
+    let (w, h) = (64u32, 48u32);
+    let raw = sample_img(w, h);
+    let base = Chain {
+        tone_input: ToneInput::None,
+        ..Default::default()
+    };
+    let mut gpu = GpuPreview::new(ctx);
+    // region + composite + one channel curve, with and without Refine Saturation
+    for refine in [1.0, 0.3] {
+        let frame_chain = Chain {
+            tone_input: ToneInput::None,
+            saturation: Some(imgproc::color::Saturation {
+                amount: 1.3,
+                protect: false,
+            }),
+            curves: Some(imgproc::curves::Curves {
+                region_amounts: [20.0, -10.0, 30.0, -40.0],
+                rgb: vec![(0.0, 0.05), (0.3, 0.2), (0.7, 0.85), (1.0, 0.95)],
+                red: vec![(0.0, 0.0), (0.5, 0.6), (1.0, 1.0)],
+                refine_saturation: refine,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(supports_chain(&frame_chain, false));
+        let (cpu_out, _) = frame_chain.run(&raw, None).unwrap();
+        gpu.render_frame(
+            &raw,
+            false,
+            &base,
+            (0, 0, w, h),
+            &frame_chain,
+            None,
+            &Rotation::default(),
+            None,
+            None,
+            None,
+        );
+        let (_, _, rgba) = gpu.readback_display_rgba8().unwrap();
+        let mut max_diff = 0u8;
+        for i in 0..(w * h) as usize {
+            for c in 0..3 {
+                let cpu8 = (cpu_out.data()[i * 3 + c] >> 8) as u8;
+                max_diff = max_diff.max(cpu8.abs_diff(rgba[i * 4 + c]));
+            }
+        }
+        assert!(
+            max_diff <= 1,
+            "GPU Curves (refine {refine}) differed from CPU by {max_diff}"
+        );
+    }
+}

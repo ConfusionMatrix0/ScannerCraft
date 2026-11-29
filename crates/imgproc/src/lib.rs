@@ -7,6 +7,7 @@ pub mod basic;
 pub mod brush;
 pub mod clone;
 pub mod color;
+pub mod curves;
 pub mod dust;
 pub mod focus;
 pub mod frames;

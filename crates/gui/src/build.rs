@@ -546,6 +546,11 @@ pub fn chain(
         }),
         saturation,
         color_to_gray,
+        // Curves (curves spec §4); a grey picture keeps only the region and RGB curves
+        curves: s.active(Tool::Curves).then(|| {
+            s.curves
+                .to_imgproc(s.depth.is_gray() || s.active(Tool::ColorToGray))
+        }),
         sharpen,
         grain: (t.detail_tools && s.active(Tool::Grain)).then(|| GrainReduction {
             power: s.grain_power / 100.0,

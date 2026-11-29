@@ -254,8 +254,10 @@ one frame) in Positive mode.
 entries supply the nominal length: 35 mm (36), 35 mm half-frame (18), 6×4.5 (41.5),
 6×6 (56), 6×7 (69.5), 6×8 (76), 6×9 (84), 6×12 (112) and 6×17 (168 mm, one frame per
 strip in the holder). A
-**custom size** (across × along the strip, in mm) can be set in Options and used from
-the same menu (our addition). Frames are found automatically after a scanner prescan.
+frame size the user added under Scan Dimensions ▸ Format ▸ Add Frame Size… is listed in
+the same menu by its label (our addition, 2026-11-28; it replaces the single custom size in
+Options). It is searched for with its short side across the strip and its long side as the
+nominal length along it; on the glass, as a sheet of that size. Frames are found automatically after a scanner prescan.
 Each found frame takes the active frame's settings and its own negative levels; found
 frames are then widened by the outset (same margin on every side, from the longer side,
 reduced 1 % at a time until the frame fits) and numbered by the frame-sorting order
@@ -415,7 +417,8 @@ shared tilt angle and frame rectangle, applied on demand via **Auto Fit** (tool 
      $\pm 0.05^\circ$ of zero snap to $0^\circ$.
 5. Re-evaluate the four sides at the optimum angle $\theta^*$ using the updated central 70 %
    bands, apply the configurable per-side **Auto Fit inset** (Options ▸ Automatic ▸
-   *Auto Fit inset*, default **0.5 %** per side), clamp any rotated corner to stay inside
+   *Auto Fit: Inset*, default **0.5 %** per side, −20 to +20 %; a negative value is an
+   outset), clamp any rotated corner to stay inside
    the zoomed crop, and map the resulting oriented rectangle back to full-source normalized
    coordinates and `Frame.angle`. If a per-frame **Aspect** lock (other than *Free*) is
    active, the largest centered rectangle matching the locked aspect ratio is inscribed

@@ -37,6 +37,7 @@ negative inversion for negatives, a plain gamma stage for positives.
 | 11 | Adaptive contrast (shadow recovery). *The app no longer offers it; the Shadows control of 11a replaces it* | — | shadow recovery |
 | 12 | Saturation | — | color adjust |
 | 12a–d | **Selective color correction, up to four layers** (`Scc_1` … `Scc_4`). Each has its own 6- or 12-color matrix and its own **mask** id, so each layer can be limited to a masked region [V] | — | color adjust |
+| 12e | *Our addition:* **Curves** (region curve, composite RGB and per-channel point curves, Refine Saturation) on display-encoded values | — | curves |
 | 13 | Unsharp masking | — | USM |
 | 14 | Classic grain reduction | — | grain reduction |
 | 15 | Clone tool (retouch stamps) [V: canonical order] | — | — |

@@ -354,6 +354,7 @@ pub enum Tool {
     Shadows,
     Grain,
     MultiExposure,
+    Curves,
 }
 
 impl Tool {
@@ -368,6 +369,7 @@ impl Tool {
             Tool::Shadows => "Shadow Recovery",
             Tool::Grain => "Grain Reduction",
             Tool::MultiExposure => "Exposure Merge",
+            Tool::Curves => "Curves",
         }
     }
 }
@@ -804,9 +806,155 @@ pub struct FrameSettings {
     pub grain_on: bool,
     pub grain_power: f32,
     pub me_on: bool,
+    /// Curves (curves spec, our addition).
+    pub curves_on: bool,
+    pub curves: CurvesSettings,
     /// Per-frame aspect-ratio lock for Scan Dimensions and canvas resizing.
     #[serde(default)]
     pub aspect_lock: AspectLock,
+}
+
+/// Which curve the Curves panel shows and edits (curves spec §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CurveChannel {
+    /// The four-region curve (Shadows, Darks, Lights, Highlights).
+    Region,
+    #[default]
+    Rgb,
+    Red,
+    Green,
+    Blue,
+}
+
+impl CurveChannel {
+    pub const ALL: [CurveChannel; 5] = [
+        CurveChannel::Region,
+        CurveChannel::Rgb,
+        CurveChannel::Red,
+        CurveChannel::Green,
+        CurveChannel::Blue,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            CurveChannel::Region => "Region curve",
+            CurveChannel::Rgb => "RGB point curve",
+            CurveChannel::Red => "Red channel",
+            CurveChannel::Green => "Green channel",
+            CurveChannel::Blue => "Blue channel",
+        }
+    }
+}
+
+/// One frame's Curves settings (curves spec §3), stored with the frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CurvesSettings {
+    /// Shadows, Darks, Lights, Highlights, −100 … 100.
+    pub region: [f32; 4],
+    /// The three region splits in percent.
+    pub splits: [f32; 3],
+    /// Point curves as `[x, y]` in 0..1; empty means the identity.
+    pub rgb: Vec<[f32; 2]>,
+    pub red: Vec<[f32; 2]>,
+    pub green: Vec<[f32; 2]>,
+    pub blue: Vec<[f32; 2]>,
+    /// Refine Saturation 0 … 100 (100 = the curves' own saturation).
+    pub refine_saturation: f32,
+}
+
+impl Default for CurvesSettings {
+    fn default() -> Self {
+        Self {
+            region: [0.0; 4],
+            splits: [25.0, 50.0, 75.0],
+            rgb: Vec::new(),
+            red: Vec::new(),
+            green: Vec::new(),
+            blue: Vec::new(),
+            refine_saturation: 100.0,
+        }
+    }
+}
+
+impl CurvesSettings {
+    /// The points of a point curve, sorted, finite, at least the two end points.
+    pub fn points(&self, ch: CurveChannel) -> Vec<[f32; 2]> {
+        let v = match ch {
+            CurveChannel::Red => &self.red,
+            CurveChannel::Green => &self.green,
+            CurveChannel::Blue => &self.blue,
+            _ => &self.rgb,
+        };
+        let mut v: Vec<[f32; 2]> = v
+            .iter()
+            .copied()
+            .filter(|p| p[0].is_finite() && p[1].is_finite())
+            .collect();
+        v.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        if v.len() < 2 {
+            vec![[0.0, 0.0], [1.0, 1.0]]
+        } else {
+            v
+        }
+    }
+
+    /// Store a point curve (an identity curve is stored empty).
+    pub fn set_points(&mut self, ch: CurveChannel, pts: Vec<[f32; 2]>) {
+        let id = pts.iter().all(|p| (p[0] - p[1]).abs() < 1e-6);
+        let v = if id { Vec::new() } else { pts };
+        match ch {
+            CurveChannel::Red => self.red = v,
+            CurveChannel::Green => self.green = v,
+            CurveChannel::Blue => self.blue = v,
+            CurveChannel::Rgb => self.rgb = v,
+            CurveChannel::Region => {}
+        }
+    }
+
+    /// Reset one channel (Region: amounts and splits).
+    pub fn reset_channel(&mut self, ch: CurveChannel) {
+        let d = CurvesSettings::default();
+        match ch {
+            CurveChannel::Region => {
+                self.region = d.region;
+                self.splits = d.splits;
+            }
+            c => self.set_points(c, Vec::new()),
+        }
+    }
+
+    /// For the pipeline; `grey` drops the channel curves (a grey picture has no channels).
+    pub fn to_imgproc(&self, grey: bool) -> imgproc::curves::Curves {
+        let conv = |v: &Vec<[f32; 2]>| -> Vec<(f64, f64)> {
+            v.iter()
+                .map(|p| (f64::from(p[0]), f64::from(p[1])))
+                .collect()
+        };
+        let chan = |v: &Vec<[f32; 2]>| if grey { Vec::new() } else { conv(v) };
+        imgproc::curves::Curves {
+            region_amounts: self.region.map(f64::from),
+            region_splits: self.splits.map(f64::from),
+            rgb: conv(&self.rgb),
+            red: chan(&self.red),
+            green: chan(&self.green),
+            blue: chan(&self.blue),
+            refine_saturation: f64::from(self.refine_saturation) / 100.0,
+        }
+    }
+
+    /// The composite curve equals a built-in preset's points and no channel is shaped.
+    pub fn matching_preset(&self) -> Option<&'static str> {
+        if !(self.red.is_empty() && self.green.is_empty() && self.blue.is_empty()) {
+            return None;
+        }
+        imgproc::curves::PRESETS.iter().find_map(|(name, pts)| {
+            let same = pts.len() == self.rgb.len()
+                && pts.iter().zip(&self.rgb).all(|(a, b)| {
+                    (a.0 as f32 - b[0]).abs() < 1e-4 && (a.1 as f32 - b[1]).abs() < 1e-4
+                });
+            same.then_some(*name)
+        })
+    }
 }
 
 /// The tool names older presets and frame sets may hold, including tools since removed.
@@ -824,6 +972,7 @@ enum StoredTool {
     Shadows,
     Grain,
     MultiExposure,
+    Curves,
 }
 
 /// Read a frame's tool stack, dropping the tools the app no longer has.
@@ -842,6 +991,7 @@ fn de_tools<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Tool>, D::Erro
             StoredTool::Shadows => Some(Tool::Shadows),
             StoredTool::Grain => Some(Tool::Grain),
             StoredTool::MultiExposure => Some(Tool::MultiExposure),
+            StoredTool::Curves => Some(Tool::Curves),
         })
         .collect())
 }
@@ -921,6 +1071,8 @@ impl Default for FrameSettings {
             grain_on: true,
             grain_power: 19.0,
             me_on: true,
+            curves_on: true,
+            curves: CurvesSettings::default(),
             aspect_lock: AspectLock::Free,
         }
     }
@@ -943,6 +1095,7 @@ impl FrameSettings {
             Tool::Shadows => self.shadows_on,
             Tool::Grain => self.grain_on,
             Tool::MultiExposure => self.me_on,
+            Tool::Curves => self.curves_on,
         }
     }
 
@@ -957,6 +1110,7 @@ impl FrameSettings {
             Tool::Shadows => self.shadows_on = on,
             Tool::Grain => self.grain_on = on,
             Tool::MultiExposure => self.me_on = on,
+            Tool::Curves => self.curves_on = on,
         }
     }
 
@@ -1043,6 +1197,7 @@ impl FrameSettings {
             }
             Tool::Grain => self.grain_power = d.grain_power,
             Tool::MultiExposure => {}
+            Tool::Curves => self.curves = d.curves,
         }
     }
 
@@ -1369,14 +1524,55 @@ impl FrameNaming {
     }
 }
 
+/// A frame size the user added with Scan Dimensions ▸ Format ▸ Add Frame Size… (ui-layout
+/// spec, "Format"). Kept in `prefs.ron`; offered in the Format list and in Frame ▸ Find
+/// Frames. Width and height are as entered; matching ignores which is which.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomFormat {
+    pub label: String,
+    pub width_mm: f32,
+    pub height_mm: f32,
+}
+
+impl CustomFormat {
+    /// Smallest and largest side accepted in the Add Frame Size dialog, in mm.
+    pub const MIN_MM: f32 = 5.0;
+    pub const MAX_MM: f32 = 300.0;
+
+    pub fn short_mm(&self) -> f32 {
+        self.width_mm.min(self.height_mm)
+    }
+    pub fn long_mm(&self) -> f32 {
+        self.width_mm.max(self.height_mm)
+    }
+    /// "6 × 12 cm (56 × 112 mm)": the label with the size, as the Format list shows it.
+    pub fn menu_label(&self) -> String {
+        format!(
+            "{} ({} × {} mm)",
+            self.label,
+            trim_mm(self.width_mm),
+            trim_mm(self.height_mm)
+        )
+    }
+    /// A usable entry: a label and both sides inside the accepted range.
+    pub fn is_valid(&self) -> bool {
+        let ok = |v: f32| v.is_finite() && (Self::MIN_MM..=Self::MAX_MM).contains(&v);
+        !self.label.trim().is_empty() && ok(self.width_mm) && ok(self.height_mm)
+    }
+}
+
+/// A millimetre value without a needless ".0" ("56", "41.5").
+fn trim_mm(v: f32) -> String {
+    let s = format!("{v:.1}");
+    s.strip_suffix(".0").map(str::to_owned).unwrap_or(s)
+}
+
 /// Find Frames preferences (frames spec §3.6a).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FindPrefs {
     pub sort: imgproc::frames::SortOrder,
     /// Shrink found frames inward by this percent of their longer side (frames spec §3.6a).
     pub inset: f32,
-    /// Custom frame size in mm: (across the strip, along the strip).
-    pub custom_mm: (f32, f32),
     /// Largest accepted difference, in percent, between a found frame's size across the
     /// strip and the film format's (frames spec §3a step 5a).
     pub aspect_tolerance: f32,
@@ -1389,7 +1585,6 @@ impl Default for FindPrefs {
         Self {
             sort: imgproc::frames::SortOrder::Tblr,
             inset: 0.0,
-            custom_mm: (56.0, 56.0),
             aspect_tolerance: imgproc::frames::DEFAULT_ASPECT_TOLERANCE * 100.0,
             zoom_fit_inset: imgproc::frames::DEFAULT_ZOOM_FIT_INSET,
         }

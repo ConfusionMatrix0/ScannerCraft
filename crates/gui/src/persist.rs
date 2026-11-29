@@ -28,7 +28,10 @@ pub struct Prefs {
     pub dim_ppcm: bool,
     pub find_sort: u8,
     pub find_inset: f32,
-    pub find_custom_mm: (f32, f32),
+    /// Frame sizes added under Scan Dimensions ▸ Format ▸ Add Frame Size….
+    pub custom_formats: Vec<crate::state::CustomFormat>,
+    /// The user's Curves point-curve presets (curves spec §3e).
+    pub curve_presets: Vec<crate::app::CurvePreset>,
     /// Find Frames aspect-ratio tolerance in percent.
     pub find_aspect_tolerance: f32,
     /// Auto Fit per-side inset in percent (frames spec §3e).
@@ -47,6 +50,8 @@ pub struct Prefs {
     pub loupe_zoom: f32,
     /// The Loupe tool is shown (docked at the lower left of the preview).
     pub loupe_on: bool,
+    /// The Loupe shows the Magnify view (true) or the Measure view (false).
+    pub loupe_magnify: bool,
     /// When a frame has Software Dust Removal in Mark mode, switch it to Correct on scan.
     /// Read from the earlier key name too, so existing preferences keep their value.
     #[serde(alias = "auto_soft_dust_correct_on_scan")]
@@ -71,7 +76,8 @@ impl Default for Prefs {
             dim_ppcm: false,
             find_sort: 0,
             find_inset: 0.0,
-            find_custom_mm: (56.0, 56.0),
+            custom_formats: Vec::new(),
+            curve_presets: Vec::new(),
             find_aspect_tolerance: imgproc::frames::DEFAULT_ASPECT_TOLERANCE * 100.0,
             zoom_fit_inset: imgproc::frames::DEFAULT_ZOOM_FIT_INSET,
             densito_unit: 0,
@@ -83,6 +89,7 @@ impl Default for Prefs {
             touchscreen_mode: false,
             loupe_zoom: DEFAULT_LOUPE_ZOOM,
             loupe_on: false,
+            loupe_magnify: false,
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: FrameNumberCorners::default(),
             raw_white_balance: crate::state::RawWhiteBalance::default(),

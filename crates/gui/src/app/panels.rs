@@ -23,6 +23,66 @@ pub(super) const CHANNEL_COLORS: [Color32; 4] = [
     Color32::from_rgb(50, 90, 230),
 ];
 
+/// The soft histogram fill shared by the Input Histogram and the Curves graph (ui-layout
+/// spec, "Histogram look"; curves spec §2d): each of the 256 bins is the mean of its five
+/// neighbours (`j − 2 … j + 2`), divided by the largest, square-rooted and multiplied by
+/// `scale`, then drawn as one filled area in `color` at 27 % opacity.
+pub(super) fn soft_histogram(
+    p: &egui::Painter,
+    r: Rect,
+    bins: &[f32; 256],
+    color: Color32,
+    scale: f32,
+) {
+    let prof: [f32; 256] = std::array::from_fn(|j| {
+        let (a, b) = (j.saturating_sub(2), (j + 3).min(256));
+        bins[a..b].iter().sum::<f32>() / (b - a) as f32
+    });
+    let peak = prof.iter().copied().fold(1.0f32, f32::max);
+    let fill = color.gamma_multiply(0.27);
+    let mut mesh = egui::Mesh::default();
+    for (i, v) in prof.iter().enumerate() {
+        let x = r.left() + r.width() * i as f32 / 255.0;
+        let hgt = ((v / peak).sqrt() * scale).min(1.0) * r.height();
+        mesh.colored_vertex(Pos2::new(x, r.bottom() - hgt), fill);
+        mesh.colored_vertex(Pos2::new(x, r.bottom()), fill);
+        if i > 0 {
+            let k = i as u32 * 2;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k + 1, k);
+        }
+    }
+    p.add(mesh);
+}
+
+/// The soft fill's color: grey 130 for all channels, else the channel's color.
+pub(super) fn soft_histogram_color(sel: usize) -> Color32 {
+    if sel == 0 {
+        Color32::from_gray(130)
+    } else {
+        CHANNEL_COLORS[sel.min(3)]
+    }
+}
+
+/// Shortest time between two output-histogram readings while the preview keeps changing.
+const OUTPUT_HIST_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// Sample every n-th pixel and row so an output histogram reads about 250 k pixels.
+fn output_hist_step(w: u32, h: u32) -> usize {
+    let n = u64::from(w) * u64::from(h);
+    ((n as f64 / 250_000.0).sqrt().ceil() as usize).max(1)
+}
+
+/// The output-histogram line: a lighter tone of the channel's color (white over grey).
+fn output_line_color(sel: usize) -> Color32 {
+    match sel {
+        1 => Color32::from_rgb(255, 150, 150),
+        2 => Color32::from_rgb(150, 240, 150),
+        3 => Color32::from_rgb(150, 180, 255),
+        _ => Color32::from_gray(235),
+    }
+}
+
 /// What a panel header reported.
 #[derive(Default)]
 struct HeaderEvents {
@@ -185,7 +245,7 @@ fn channel_buttons(ui: &mut egui::Ui, sel: &mut usize) {
 }
 
 /// Two-state letter toggle placed beside a slider (e.g. Midtone `N`/`L`, Saturation `A`/`C`) in a panel row.
-struct ModeToggle<'a> {
+pub(super) struct ModeToggle<'a> {
     flag: &'a mut bool,
     when_false: &'static str,
     when_true: &'static str,
@@ -207,7 +267,7 @@ fn mode_toggle_button(ui: &mut egui::Ui, t: ModeToggle<'_>) -> egui::Response {
     resp
 }
 
-fn slider_row_ex(
+pub(super) fn slider_row_ex(
     ui: &mut egui::Ui,
     label: &str,
     v: &mut f32,
@@ -223,7 +283,7 @@ fn slider_row_ex(
     slider_row_def(ui, label, v, range, default, decimals, toggle)
 }
 
-fn slider_row_def(
+pub(super) fn slider_row_def(
     ui: &mut egui::Ui,
     label: &str,
     v: &mut f32,
@@ -374,7 +434,7 @@ impl App {
     }
 
     /// Run `edit` on a copy of the active frame's settings; store it if it changed.
-    fn edit_settings(&mut self, edit: impl FnOnce(&mut FrameSettings)) -> bool {
+    pub(super) fn edit_settings(&mut self, edit: impl FnOnce(&mut FrameSettings)) -> bool {
         let mut s = self.settings().clone();
         edit(&mut s);
         if s != *self.settings() {
@@ -504,18 +564,6 @@ impl App {
                         continue;
                     }
                     let reveal = matches!(self.reveal_tool, Some((r, _)) if r == t);
-                    // the enlarged Loupe's buttons collapse the tools that enlarged it
-                    if self.collapse_detail_tools && super::loupe::enlarges_loupe(t) {
-                        let id = ui.make_persistent_id(t.title());
-                        let mut st =
-                            egui::collapsing_header::CollapsingState::load_with_default_open(
-                                ui.ctx(),
-                                id,
-                                true,
-                            );
-                        st.set_open(false);
-                        st.store(ui.ctx());
-                    }
                     if reveal {
                         // expand it if it was collapsed (same id as `panel` uses)
                         let id = ui.make_persistent_id(t.title());
@@ -612,6 +660,23 @@ impl App {
                 {
                     self.show_batch_dialog = true;
                 }
+                // Frame Naming next to Batch Scan: the same settings as Options ▸ Frame
+                // Naming, in a popup (ui-layout spec, "Job Manager header")
+                let r = icon_small(ui, Icon::FrameNaming, "Frame Naming");
+                egui::Popup::menu(&r)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.strong("Frame Naming");
+                        ui.add_space(4.0);
+                        let changed = egui::Grid::new("jm_naming")
+                            .num_columns(2)
+                            .spacing([12.0, 8.0])
+                            .show(ui, |ui| self.naming_fields(ui))
+                            .inner;
+                        if changed {
+                            self.save_all_state();
+                        }
+                    });
             });
         });
         ui.add_space(3.0);
@@ -824,40 +889,71 @@ impl App {
                 let swaps = self.orientation.swaps();
                 let (disp_bed_w, disp_bed_h) = if swaps { (bed.1, bed.0) } else { bed };
                 // Match closest physical preset (or uniformly bed-fitted preset) within ±5 %
-                let matched_idx =
-                    match_format_preset(in_w_mm, in_h_mm, is_portrait, disp_bed_w, disp_bed_h);
-                let fmt_text = matched_idx.map(|i| FORMAT_PRESETS[i].0).unwrap_or("Custom");
-
+                // the built-in formats, then the sizes the user added (ui-layout spec, "Format")
+                let formats = self.format_list();
+                let sizes: Vec<(f32, f32)> = formats.iter().map(|f| (f.1, f.2)).collect();
+                let n_builtin = FORMAT_PRESETS.len();
+                let matched_idx = match_format_preset(
+                    &sizes,
+                    in_w_mm,
+                    in_h_mm,
+                    is_portrait,
+                    disp_bed_w,
+                    disp_bed_h,
+                );
+                let fmt_text = matched_idx
+                    .map(|i| formats[i].0.clone())
+                    .unwrap_or_else(|| "Custom".into());
+                let mut remove: Option<usize> = None;
                 egui::ComboBox::from_id_salt("dim_fmt")
                     .selected_text(fmt_text)
                     .width(146.0)
                     .show_ui(ui, |ui| {
                         let _ = ui.selectable_label(matched_idx.is_none(), "Custom");
-                        for (idx, &(label, short_mm, long_mm)) in FORMAT_PRESETS.iter().enumerate()
-                        {
-                            if ui
-                                .selectable_label(matched_idx == Some(idx), label)
-                                .clicked()
-                            {
-                                let (disp_w_mm, disp_h_mm) = if is_portrait {
-                                    (short_mm, long_mm)
-                                } else {
-                                    (long_mm, short_mm)
-                                };
-                                let r = self.frames[self.active].rect;
-                                let bounds = self.zoom_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
-                                self.frames[self.active].rect = set_frame_display_inches_in_bounds(
-                                    r,
-                                    disp_w_mm / 25.4,
-                                    disp_h_mm / 25.4,
-                                    bed,
-                                    swaps,
-                                    bounds,
-                                );
-                                self.refresh_negative_levels();
+                        for (idx, (label, _, _)) in formats.iter().enumerate() {
+                            if idx == n_builtin {
+                                ui.separator();
+                            }
+                            let picked = if idx < n_builtin {
+                                ui.selectable_label(matched_idx == Some(idx), label)
+                                    .clicked()
+                            } else {
+                                // an added size: pick it, or remove it with the ✕ beside it
+                                ui.horizontal(|ui| {
+                                    let r = ui.selectable_label(matched_idx == Some(idx), label);
+                                    if icon_small(ui, Icon::Cancel, "Remove this frame size")
+                                        .clicked()
+                                    {
+                                        remove = Some(idx - n_builtin);
+                                    }
+                                    r.clicked()
+                                })
+                                .inner
+                            };
+                            if picked {
+                                apply_preset_orient = Some((idx, is_portrait));
                             }
                         }
+                        ui.separator();
+                        if ui
+                            .selectable_label(false, "Add Frame Size…")
+                            .on_hover_text("Add a frame size of your own to this list")
+                            .clicked()
+                        {
+                            // start from the active frame's size, to the nearest 0.5 mm
+                            let half = |v: f32| (v * 2.0).round() / 2.0;
+                            self.add_format = Some(crate::state::CustomFormat {
+                                label: String::new(),
+                                width_mm: half(in_w_mm),
+                                height_mm: half(in_h_mm),
+                            });
+                        }
                     });
+                if let Some(i) = remove {
+                    let f = self.custom_formats.remove(i);
+                    self.status = format!("Removed frame size \"{}\".", f.label);
+                    self.save_all_state();
+                }
                 if icon_toggle(ui, Icon::Portrait, is_portrait, "Portrait orientation").clicked() {
                     self.dim_portrait = true;
                     if let Some(idx) = matched_idx {
@@ -1024,8 +1120,9 @@ impl App {
             });
             ui.end_row();
         });
-        if let Some((idx, portrait)) = apply_preset_orient {
-            let (_, short_mm, long_mm) = FORMAT_PRESETS[idx];
+        if let Some((idx, portrait)) = apply_preset_orient
+            && let Some((_, short_mm, long_mm)) = self.format_list().get(idx).cloned()
+        {
             let (disp_w_mm, disp_h_mm) = if portrait {
                 (short_mm, long_mm)
             } else {
@@ -1714,6 +1811,7 @@ impl App {
     fn tool_body(&mut self, t: Tool, ui: &mut egui::Ui) {
         match t {
             Tool::Histogram => self.histogram_panel(ui),
+            Tool::Curves => self.curves_panel(ui),
             Tool::ColorToGray => {
                 const HUES: [&str; 6] = ["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"];
                 self.edit_settings(|s| {
@@ -2146,6 +2244,80 @@ impl App {
         Some(hist)
     }
 
+    /// Output histogram of the active frame: the processed preview as shown, after every
+    /// tool (ui-layout spec, "Input Histogram output overlay"). Read from the CPU preview, or on the GPU path
+    /// from the display texture inside the frame's bounding box. Recomputed when a new
+    /// preview is shown, at most every [`OUTPUT_HIST_INTERVAL`] while sliders move.
+    pub(super) fn frame_output_histogram(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<[[u32; 256]; 3]> {
+        let f = &self.frames[self.active];
+        let key = format!(
+            "{}|{}|{}|{:?}|{:?}",
+            self.shown_generation, self.active, self.gpu_active, f.rect, self.texture_area
+        );
+        if let Some((k, h)) = &self.output_hist_cache {
+            if *k == key {
+                return Some(*h);
+            }
+            let wait = OUTPUT_HIST_INTERVAL.saturating_sub(self.output_hist_at.elapsed());
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+                return Some(*h);
+            }
+        }
+        let tex = self.display_rect_of(self.texture_area);
+        let area = self.display_rect_of(f.rect).intersect(tex);
+        if !area.is_positive() || tex.width() <= 0.0 || tex.height() <= 0.0 {
+            return self.output_hist_cache.as_ref().map(|(_, h)| *h);
+        }
+        let px = |p: Pos2, w: u32, h: u32| {
+            (
+                (((p.x - tex.min.x) / tex.width()) * w as f32).clamp(0.0, w as f32) as u32,
+                (((p.y - tex.min.y) / tex.height()) * h as f32).clamp(0.0, h as f32) as u32,
+            )
+        };
+        let mut hist = [[0u32; 256]; 3];
+        if let Some(proc) = self.processed.as_ref() {
+            let (w, h) = (proc.width(), proc.height());
+            let (x0, y0) = px(area.min, w, h);
+            let (x1, y1) = px(area.max, w, h);
+            let ch = proc.channels() as usize;
+            let step = output_hist_step(x1.saturating_sub(x0), y1.saturating_sub(y0));
+            for y in (y0..y1).step_by(step) {
+                let row = proc.row(y);
+                for x in (x0..x1).step_by(step) {
+                    for (c, hc) in hist.iter_mut().enumerate() {
+                        hc[(row[x as usize * ch + c.min(ch - 1)] >> 8) as usize] += 1;
+                    }
+                }
+            }
+        } else if self.gpu_active
+            && let Some(gpu) = self.gpu.as_ref()
+            && let Some((w, h)) = self.gpu_display_tex.map(|(_, s)| (s.x as u32, s.y as u32))
+        {
+            let (x0, y0) = px(area.min, w, h);
+            let (x1, y1) = px(area.max, w, h);
+            let (pw, ph) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+            let (gw, gh, rgba) = gpu.readback_display_patch(x0, y0, pw, ph)?;
+            let step = output_hist_step(gw, gh);
+            for y in (0..gh as usize).step_by(step) {
+                for x in (0..gw as usize).step_by(step) {
+                    let i = (y * gw as usize + x) * 4;
+                    for (c, hc) in hist.iter_mut().enumerate() {
+                        hc[rgba[i + c] as usize] += 1;
+                    }
+                }
+            }
+        } else {
+            return self.output_hist_cache.as_ref().map(|(_, h)| *h);
+        }
+        self.output_hist_cache = Some((key, hist));
+        self.output_hist_at = std::time::Instant::now();
+        Some(hist)
+    }
+
     fn histogram_panel(&mut self, ui: &mut egui::Ui) {
         // Grey depths (16 Bit, 16->8 Bit, 16 Bit RAW) have one channel: a single grey
         // histogram, no R / G / B choice (ui spec §5b)
@@ -2156,6 +2328,11 @@ impl App {
             self.hist_channel
         };
         let hist = self.frame_histogram();
+        let out_hist = if self.hist_show_output {
+            self.frame_output_histogram(&ui.ctx().clone())
+        } else {
+            None
+        };
         let bar_w = (ui.available_width() - 22.0).clamp(160.0, 286.0);
         let plot_h = 110.0;
         let plot_rect = ui
@@ -2177,28 +2354,65 @@ impl App {
                     } else {
                         vec![sel - 1]
                     };
+                    let bins: [f32; 256] = std::array::from_fn(|i| {
+                        chans.iter().map(|&c| hist[c][i] as f32).sum::<f32>()
+                    });
+                    // the same soft fill as the Curves graph (user's choice, 2026-11-28)
+                    soft_histogram(
+                        ui.painter(),
+                        rect,
+                        &bins,
+                        soft_histogram_color(sel),
+                        self.hist_scale,
+                    );
+                }
+                // the output histogram as a line over the input bars: what the picture
+                // looks like after every tool, so it follows Picture Settings, curves, etc.
+                if let Some(out) = out_hist {
+                    let chans: Vec<usize> = if sel == 0 {
+                        vec![0, 1, 2]
+                    } else {
+                        vec![sel - 1]
+                    };
                     let bins: Vec<f32> = (0..256)
-                        .map(|i| chans.iter().map(|&c| hist[c][i] as f32).sum::<f32>())
+                        .map(|i| chans.iter().map(|&c| out[c][i] as f32).sum::<f32>())
                         .collect();
                     let peak = bins.iter().copied().fold(1.0, f32::max);
-                    let col = CHANNEL_COLORS[sel].gamma_multiply(0.85);
-                    for (i, v) in bins.iter().enumerate() {
-                        let hgt = ((v / peak).sqrt() * self.hist_scale).min(1.0) * rect.height();
-                        let x = rect.left() + i as f32 / 256.0 * rect.width();
-                        let bw = rect.width() / 256.0 + 0.5;
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(x, rect.bottom() - hgt),
-                                Pos2::new(x + bw, rect.bottom()),
-                            ),
-                            CornerRadius::ZERO,
-                            col,
-                        );
-                    }
+                    let pts: Vec<Pos2> = bins
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let hgt =
+                                ((v / peak).sqrt() * self.hist_scale).min(1.0) * rect.height();
+                            Pos2::new(
+                                rect.left() + (i as f32 + 0.5) / 256.0 * rect.width(),
+                                rect.bottom() - hgt,
+                            )
+                        })
+                        .collect();
+                    ui.painter().add(egui::Shape::line(
+                        pts,
+                        Stroke::new(1.3, output_line_color(sel)),
+                    ));
                 }
                 rect
             })
             .inner;
+        ui.horizontal(|ui| {
+            ui.add_space(22.0);
+            ui.checkbox(&mut self.hist_show_output, "Show output")
+                .on_hover_text(
+                    "Draw the histogram of the finished picture, after all settings, as a line                      over the input histogram the handles below work on",
+                );
+            if self.hist_show_output {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(16.0, 10.0), Sense::hover());
+                ui.painter().line_segment(
+                    [r.left_center(), r.right_center()],
+                    Stroke::new(1.5, output_line_color(sel)),
+                );
+                ui.weak("output");
+            }
+        });
 
         let s = self.settings().clone();
         let ci = sel.saturating_sub(1);
@@ -2852,6 +3066,36 @@ impl App {
                 Tool::Grain => {
                     let _ = writeln!(r, "    Power: {:.0}", s.grain_power);
                 }
+                Tool::Curves => {
+                    let c = &s.curves;
+                    let pts = |v: &Vec<[f32; 2]>| {
+                        if v.is_empty() {
+                            "linear".to_string()
+                        } else {
+                            format!("{} points", v.len())
+                        }
+                    };
+                    let _ = writeln!(
+                        r,
+                        "    Region: S {:.0}  D {:.0}  L {:.0}  H {:.0} (splits {:.0}/{:.0}/{:.0})",
+                        c.region[0],
+                        c.region[1],
+                        c.region[2],
+                        c.region[3],
+                        c.splits[0],
+                        c.splits[1],
+                        c.splits[2]
+                    );
+                    let _ = writeln!(
+                        r,
+                        "    RGB: {}  Red: {}  Green: {}  Blue: {}  Refine Saturation: {:.0}",
+                        pts(&c.rgb),
+                        pts(&c.red),
+                        pts(&c.green),
+                        pts(&c.blue),
+                        c.refine_saturation
+                    );
+                }
                 Tool::MultiExposure => {
                     if let Some(f) = self.me_factor {
                         let _ = writeln!(r, "    Measured factor: {f:.2}");
@@ -2865,7 +3109,94 @@ impl App {
         r
     }
 
+    /// Scan Dimensions ▸ Format choices as `(label, short_mm, long_mm)`: the built-in
+    /// formats, then the frame sizes the user added (ui-layout spec, "Format").
+    pub(super) fn format_list(&self) -> Vec<(String, f32, f32)> {
+        FORMAT_PRESETS
+            .iter()
+            .map(|&(l, a, b)| (l.to_owned(), a, b))
+            .chain(
+                self.custom_formats
+                    .iter()
+                    .map(|f| (f.menu_label(), f.short_mm(), f.long_mm())),
+            )
+            .collect()
+    }
+
+    /// The Add Frame Size dialog (Scan Dimensions ▸ Format ▸ Add Frame Size…): a label and
+    /// the width and height in mm. Add puts it at the end of the Format list and in
+    /// Frame ▸ Find Frames, and saves it.
+    fn add_format_window(&mut self, ctx: &egui::Context) {
+        let Some(mut f) = self.add_format.take() else {
+            return;
+        };
+        use crate::state::CustomFormat;
+        let mut open = true;
+        let mut done = false;
+        let mut cancel = false;
+        egui::Window::new("Add Frame Size")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Grid::new("add_fmt")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Label");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut f.label)
+                                .desired_width(180.0)
+                                .hint_text("e.g. 6 × 12 cm"),
+                        );
+                        ui.end_row();
+                        ui.label("Size");
+                        ui.horizontal(|ui| {
+                            let range = CustomFormat::MIN_MM..=CustomFormat::MAX_MM;
+                            typed_f32(ui, "add_fmt_w", &mut f.width_mm, range.clone(), 1, 56.0);
+                            ui.label("×");
+                            typed_f32(ui, "add_fmt_h", &mut f.height_mm, range, 1, 56.0);
+                            ui.label("mm");
+                        });
+                        ui.end_row();
+                    });
+                ui.weak("Width × height of the picture area. Either way round: the Portrait and Landscape buttons turn it.");
+                let dup = self
+                    .custom_formats
+                    .iter()
+                    .any(|c| c.label.trim().eq_ignore_ascii_case(f.label.trim()));
+                if dup {
+                    ui.colored_label(
+                        Color32::from_rgb(240, 190, 90),
+                        "A frame size with this label already exists.",
+                    );
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(f.is_valid() && !dup, egui::Button::new("Add"))
+                        .clicked()
+                    {
+                        done = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if done {
+            f.label = f.label.trim().to_owned();
+            self.status = format!("Added frame size \"{}\".", f.menu_label());
+            self.custom_formats.push(f);
+            self.save_all_state();
+        } else if open && !cancel {
+            self.add_format = Some(f);
+        }
+    }
+
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
+        self.add_format_window(ctx);
         let mut open = self.show_info;
         let mut close = false;
         if open {
@@ -3303,6 +3634,10 @@ impl eframe::App for App {
                 st.spacing.icon_width_inner = 8.0;
             }
             st.spacing.slider_rail_height = 6.0;
+            // secondary ("weak") text, e.g. the line under Scanner Status: the same grey,
+            // less faded than egui's 0.6, which was hard to read on the dark panels
+            // (user feedback 2026-11-28; ui-layout spec, "Secondary text contrast")
+            st.visuals.weak_text_alpha = 0.85;
             st.text_styles
                 .insert(egui::TextStyle::Body, FontId::proportional(12.5));
             st.text_styles
@@ -3333,7 +3668,6 @@ impl eframe::App for App {
             .default_size(370.0)
             .size_range(300.0..=860.0)
             .show(ui, |ui| self.left_column(ui));
-        self.collapse_detail_tools = false;
         // no inner margin: the status bar and the embedded Loupe sit flush with the edges
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(0))
@@ -3397,10 +3731,11 @@ const FORMAT_PRESETS: &[(&str, f32, f32)] = &[
 /// format preset instead of showing "Custom".
 const FORMAT_MATCH_TOLERANCE: f32 = 0.05;
 
-/// Match a frame's display dimensions `(in_w_mm, in_h_mm)` against [`FORMAT_PRESETS`],
-/// returning the index of the closest preset within ±5 % on both sides (either directly or
-/// uniformly fitted to the display bed `(disp_bed_w_in, disp_bed_h_in)`).
+/// Match a frame's display dimensions `(in_w_mm, in_h_mm)` against `formats` (each
+/// `(short_mm, long_mm)`), returning the index of the closest one within ±5 % on both sides
+/// (either directly or uniformly fitted to the display bed `(disp_bed_w_in, disp_bed_h_in)`).
 fn match_format_preset(
+    formats: &[(f32, f32)],
     in_w_mm: f32,
     in_h_mm: f32,
     is_portrait: bool,
@@ -3409,7 +3744,7 @@ fn match_format_preset(
 ) -> Option<usize> {
     let (cur_short, cur_long) = (in_w_mm.min(in_h_mm), in_w_mm.max(in_h_mm));
     let mut best: Option<(usize, f32)> = None;
-    for (idx, &(_, s, l)) in FORMAT_PRESETS.iter().enumerate() {
+    for (idx, &(s, l)) in formats.iter().enumerate() {
         let mut score: Option<f32> = None;
         let rel_s = (cur_short - s).abs() / s;
         let rel_l = (cur_long - l).abs() / l;
@@ -3454,32 +3789,66 @@ fn overview_zoom_note(ui: &mut egui::Ui, msg: &str) {
 mod tests {
     use super::*;
 
+    fn presets() -> Vec<(f32, f32)> {
+        FORMAT_PRESETS.iter().map(|&(_, s, l)| (s, l)).collect()
+    }
+
+    #[test]
+    fn an_added_frame_size_is_matched_after_the_built_in_ones() {
+        // 6 × 12 cm added by the user (56 × 112 mm) sits after the eight built-in formats
+        let mut f = presets();
+        f.push((56.0, 112.0));
+        assert_eq!(
+            match_format_preset(&f, 112.0, 56.0, false, 6.0, 9.5),
+            Some(FORMAT_PRESETS.len())
+        );
+        assert_eq!(
+            match_format_preset(&presets(), 112.0, 56.0, false, 6.0, 9.5),
+            None
+        );
+    }
+
     #[test]
     fn format_preset_matches_within_five_percent_and_rejects_outside() {
         // 35 mm is 24 × 36 mm; +4.5 % on both sides still matches 35 mm (index 0).
         assert_eq!(
-            match_format_preset(36.0 * 1.045, 24.0 * 1.045, false, 6.0, 9.5),
+            match_format_preset(&presets(), 36.0 * 1.045, 24.0 * 1.045, false, 6.0, 9.5),
             Some(0)
         );
         // -4.5 % on both sides still matches 35 mm (e.g. mounted slide aperture 23 × 34.5 mm).
-        assert_eq!(match_format_preset(23.0, 34.5, true, 6.0, 9.5), Some(0));
+        assert_eq!(
+            match_format_preset(&presets(), 23.0, 34.5, true, 6.0, 9.5),
+            Some(0)
+        );
         // +6 % exceeds ±5 % tolerance → Custom (None).
         assert_eq!(
-            match_format_preset(36.0 * 1.06, 24.0, false, 6.0, 9.5),
+            match_format_preset(&presets(), 36.0 * 1.06, 24.0, false, 6.0, 9.5),
             None
         );
         // 6 × 4.5 cm (41.5 × 56 mm) with ±4 % deviation matches index 2.
-        assert_eq!(match_format_preset(57.8, 40.0, false, 6.0, 9.5), Some(2));
+        assert_eq!(
+            match_format_preset(&presets(), 57.8, 40.0, false, 6.0, 9.5),
+            Some(2)
+        );
         // 6 × 6 cm (56 × 56 mm) with slight deviation matches index 3.
-        assert_eq!(match_format_preset(54.0, 57.5, false, 6.0, 9.5), Some(3));
+        assert_eq!(
+            match_format_preset(&presets(), 54.0, 57.5, false, 6.0, 9.5),
+            Some(3)
+        );
         // 35 mm half-frame (18 × 24 mm) with slight deviation matches index 1.
-        assert_eq!(match_format_preset(18.5, 23.2, true, 6.0, 9.5), Some(1));
+        assert_eq!(
+            match_format_preset(&presets(), 18.5, 23.2, true, 6.0, 9.5),
+            Some(1)
+        );
     }
 
     #[test]
     fn format_preset_matches_bed_fitted_within_five_percent() {
         // 8 × 10 inch (203 × 254 mm) fitted onto a 6 × 9.5 inch bed (portrait):
         // fit = (6 / (203/25.4)).min(9.5 / (254/25.4)) = 6 / 7.9921 = 0.75074 -> 152.4 × 190.69 mm
-        assert_eq!(match_format_preset(150.0, 193.0, true, 6.0, 9.5), Some(7));
+        assert_eq!(
+            match_format_preset(&presets(), 150.0, 193.0, true, 6.0, 9.5),
+            Some(7)
+        );
     }
 }

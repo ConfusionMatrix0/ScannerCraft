@@ -2426,9 +2426,10 @@ pub fn fit_zoomed_frame(img: &Image16, opts: &ZoomFitOptions) -> Option<FittedFr
         return None;
     }
 
-    // Apply per-side inset (percentage of each axis, default 0.5 %).
+    // Apply per-side inset (percentage of each axis, default 0.5 %). A negative inset is an
+    // outset; the clamp below still keeps every corner inside the zoomed crop.
     let ins = if opts.inset_pct.is_finite() {
-        opts.inset_pct.clamp(0.0, 20.0) * 0.01
+        opts.inset_pct.clamp(-20.0, 20.0) * 0.01
     } else {
         0.0
     };

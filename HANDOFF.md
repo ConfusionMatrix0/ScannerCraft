@@ -4,7 +4,53 @@ For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Latest milestone: Zoomed-frame Auto Fit, ±5% format tolerance, Find Frames Inset & macOS USB hardware fix (`zoom-frame-fit`, fast-forwarded to `main`)
+## Latest work: tester feedback round (branch `claude/scanner-ui-tweaks-55b0ae`, 2026-11-28)
+
+From a list of bugs and tester feedback. Built; fmt, clippy and all 314 tests pass. **Not yet checked by
+hand in the app or on the scanner.**
+- **Fixed: a batch scan at 48 Bit RAW with IR Dust on saved no `_ir.tif`.** The `_ir.tif`
+  was only written for "48 Bit RAW + IR". Now any RAW scan that has an infrared pass
+  writes it (`worker::export`, file output spec §6 Q8; test
+  `raw_ir_writes_sibling_ir_and_dng_writes`).
+- **Fixed: a prescan started over an opened file was drawn stretched** to the file's shape
+  (and kept its zoom). `canvas.rs` now sizes a streaming full prescan from the live
+  texture (frames spec §2.5).
+- **Loupe:** one 260 px window with a Measure / Magnify toggle in the header (Radius only
+  in Measure; `prefs.ron` `loupe_magnify`). It can be **locked** with a padlock button,
+  `L`, or a middle click on the preview. Detail tools switch it on in Magnify when their
+  first panel opens and restore it when the last one closes. Its ✕ now closes it while a
+  tool is open and does not collapse the tools (ui-layout spec, Loupe).
+- **Weak text** is drawn at 0.85 alpha (was egui's 0.6): same grey, easier to read.
+- **Job Manager:** a Frame Naming button (tag icon) next to Batch Scan opens the naming
+  fields in a popup.
+- **Tool strip:** Zoom In and Zoom Out buttons (magnifier + / −) replace the zoom toggle.
+- **Options:** tabbed pages (Automatic, Frame Naming, Interface, File Input, File Output),
+  rewritten labels and tips, Frame Sorting as pictures (`sort_order_button`, test
+  `sort_pictures_follow_the_order_codes`), and Find Frames / Auto Fit insets from −20 to
+  +20 % (negative is an outset; `imgproc::frames::fit_zoomed_frame` takes it too).
+- **Input Histogram:** a "Show output" overlay (on by default) draws the processed
+  preview's histogram as a line over the input bars, so it moves with Picture Settings.
+- **User frame sizes:** Scan Dimensions ▸ Format ▸ **Add Frame Size…** (label, width ×
+  height in mm) adds a size to the Format list (✕ removes it) and to Frame ▸ Find Frames;
+  saved in `prefs.ron` `custom_formats`. Replaces the old Options ▸ Custom frame size
+  (`find_custom_mm` is no longer read). Test
+  `an_added_frame_size_is_matched_after_the_built_in_ones`.
+- **Curves tool (new, built 2026-11-28 after LightCraft, the user's reference,
+  github.com/storytold/lightcraft; spec `research/curves-tool.md`):**
+  - `imgproc::curves`: monotone cubic point curves, the four-region curve, 65 536-entry
+    tables composed Region → RGB → channel, Refine Saturation (our formula), presets.
+  - `pipeline::chain` stage `curves` (order spec step 12e, after Picture Settings and
+    selective color, before sharpening). GPU: post pass bit 4 + binding 5 curve table;
+    parity test `gpu_curves_match_cpu` (≤ 1 level of 8 bits).
+  - Panel `gui::app::curves`: channel row (Region, RGB, R, G, B; double-click resets),
+    graph gestures (click/drag adds, drag moves, double-click removes, Alt = fine),
+    region drag, presets with Save Point Curve… (`prefs.ron` `curve_presets`), Reset,
+    Refine Saturation, and the targeted adjustment toggle
+    (drag up/down on the preview; Esc stops). Top-toolbar button right of Histogram and Tools ▸ Filters entry. Only Refine Saturation as a slider, hidden until a curve is shaped; no footer Reset (the header icon resets); channel boxes as in the Input Histogram; both histograms now share one soft fill.
+  - **Not checked by hand in the app yet**: the gestures, the targeted adjustment and the
+    look of the panel. Open: a luminance-only mode (Q3).
+
+## Previous milestone: Zoomed-frame Auto Fit, ±5% format tolerance, Find Frames Inset & macOS USB hardware fix (`zoom-frame-fit`, fast-forwarded to `main`)
 
 - **Zoomed-in frame edge & angle detection (`imgproc::frames::fit_zoomed_frame`, `research/frame-finding.md` §3e):**
   - Detects all four picture boundaries (top, bottom, left, right) and solves for the shared optimum tilt angle ($\pm 10^\circ$, coarse-to-fine with step-normalized $\pm 1$ px directional log-luminance sharpness) on any zoomed-in view (scanner zoom prescan or zoomed-in opened file).

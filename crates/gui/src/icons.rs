@@ -13,7 +13,6 @@ pub enum Icon {
     Scan,
     BatchScan,
     Info,
-    Zoom,
     RotFlip,
     Sharpen,
     Dust,
@@ -56,7 +55,6 @@ pub enum Icon {
     SetWhitePoint,
     /// The measuring Loupe: a circle with a crosshair running through and past it.
     Densitometer,
-    Expand,
     /// Show the film base while pressed: an eye with a film-base (orange) pupil.
     ShowFilmBase,
     /// Pick the film base: an eyedropper with a film-base droplet.
@@ -65,6 +63,18 @@ pub enum Icon {
     FilmBaseAuto,
     /// Auto Fit: frame corners with inward alignment ticks (zoomed frame edge & angle fit).
     AutoFit,
+    /// Zoom In / Zoom Out: a magnifier with a plus / minus in the lens.
+    ZoomIn,
+    ZoomOut,
+    /// The Loupe is locked on a point / follows the pointer: a closed / open padlock.
+    Locked,
+    Unlocked,
+    /// Frame Naming: a luggage tag with a text line.
+    FrameNaming,
+    /// Curves: a graph frame with an S-shaped curve through it.
+    Curves,
+    /// Targeted adjustment: a crosshair ring with up and down arrows.
+    Target,
 }
 
 /// The film-base accent in the base icons (an orange-mask color; any base color works).
@@ -145,9 +155,63 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             p.circle_filled(at(12.0, 7.5), 1.3 * k, c);
             line(&[(12.0, 11.0), (12.0, 17.0)]);
         }
-        Icon::Zoom => {
-            circle(10.0, 10.0, 6.0);
-            line(&[(14.5, 14.5), (21.0, 21.0)]);
+        Icon::ZoomIn | Icon::ZoomOut => {
+            circle(10.0, 10.0, 7.0);
+            line(&[(15.2, 15.2), (21.5, 21.5)]);
+            line(&[(6.5, 10.0), (13.5, 10.0)]);
+            if icon == Icon::ZoomIn {
+                line(&[(10.0, 6.5), (10.0, 13.5)]);
+            }
+        }
+        Icon::Locked | Icon::Unlocked => {
+            // body, keyhole, and the shackle (lifted and open on one side when unlocked)
+            rect(5.0, 11.0, 19.0, 21.0);
+            p.circle_filled(at(12.0, 15.5), 1.4 * k, c);
+            if icon == Icon::Locked {
+                let mut a = vec![(8.0, 11.0)];
+                a.extend(arc(12.0, 8.0, 4.0, PI, 2.0 * PI));
+                a.push((16.0, 11.0));
+                line(&a);
+            } else {
+                let mut a = vec![(8.0, 11.0), (8.0, 7.0)];
+                a.extend(arc(12.0, 6.0, 4.0, PI, 2.0 * PI));
+                a.push((16.0, 7.5));
+                line(&a);
+            }
+        }
+        Icon::Curves => {
+            rect(3.0, 3.0, 21.0, 21.0);
+            let s: Vec<(f32, f32)> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let y = t - 0.18 * (2.0 * PI * t).sin();
+                    (4.5 + 15.0 * t, 19.5 - 15.0 * y)
+                })
+                .collect();
+            line(&s);
+        }
+        Icon::Target => {
+            circle(12.0, 12.0, 4.0);
+            line(&[(12.0, 2.5), (12.0, 6.0)]);
+            line(&[(12.0, 18.0), (12.0, 21.5)]);
+            line(&[(9.5, 5.0), (12.0, 2.5), (14.5, 5.0)]);
+            line(&[(9.5, 19.0), (12.0, 21.5), (14.5, 19.0)]);
+            line(&[(3.0, 12.0), (6.5, 12.0)]);
+            line(&[(17.5, 12.0), (21.0, 12.0)]);
+        }
+        Icon::FrameNaming => {
+            // a tag pointing left, its eyelet, and a text line
+            line(&[
+                (2.5, 12.0),
+                (8.0, 6.0),
+                (21.0, 6.0),
+                (21.0, 18.0),
+                (8.0, 18.0),
+                (2.5, 12.0),
+            ]);
+            circle(7.5, 12.0, 1.4);
+            line(&[(11.5, 10.0), (18.0, 10.0)]);
+            line(&[(11.5, 14.0), (16.0, 14.0)]);
         }
         Icon::RotFlip => {
             line(&arc(12.0, 12.0, 8.0, -PI * 0.9, PI * 0.6));
@@ -391,13 +455,6 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             );
             rect(3.5, 7.5, 9.5, 16.5);
             rect(14.5, 7.5, 20.5, 16.5);
-        }
-        Icon::Expand => {
-            // Two arrows pointing out to opposite corners: enlarge.
-            line(&[(14.0, 10.0), (20.0, 4.0)]);
-            line(&[(14.5, 4.0), (20.0, 4.0), (20.0, 9.5)]);
-            line(&[(10.0, 14.0), (4.0, 20.0)]);
-            line(&[(4.0, 14.5), (4.0, 20.0), (9.5, 20.0)]);
         }
         Icon::SoftDust => {
             // Software dust removal: sparkle/wand cleaning specks without IR beam.

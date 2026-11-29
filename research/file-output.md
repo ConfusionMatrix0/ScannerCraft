@@ -447,4 +447,8 @@ processed color file embeds the internal RGB profile in the common case (rule 4)
 - **Q8.** Whether the reference software's DNG writer also emits the IR plane. **Ours decided:** never.
   A DNG holds the color image only. With "48 Bit RAW + IR" and DNG chosen, the infrared
   is saved beside it as `<name>_ir.tif`, a 16-bit single-channel TIFF, as for TIFF output
-  (test `raw_ir_writes_sibling_ir_and_dng_writes`).
+  (test `raw_ir_writes_sibling_ir_and_dng_writes`). The same sibling is written for
+  "48 Bit RAW" (or any RAW depth) when IR Dust is on: the scan then carries an infrared
+  pass, the RAW file is unfiltered, and dropping the plane would lose the only record of
+  the dust. Fixed 2026-11-28 after a batch scan saved no `_ir.tif` in that case.
+  *Ours decided; not observed on the reference software.*

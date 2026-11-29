@@ -1792,12 +1792,11 @@ fn export(
             save_file(ft2, &path2, &out)?;
             saved.push(path2);
         }
-        // For 48 Bit RAW + IR (TIFF or DNG), save the infrared dust plane as a separate
-        // 16-bit greyscale `<filename>_ir.tif` so any editor can inspect or use it directly.
-        if is_raw
-            && s.depth == Depth::Raw48Ir
-            && let Some(ir_raw) = ir.as_ref()
-        {
+        // RAW output (TIFF or DNG) with an infrared pass: "48 Bit RAW + IR", or a RAW
+        // depth with IR Dust on (the RAW file is unfiltered, so the dust plane would be
+        // lost otherwise). Save it as a separate 16-bit greyscale `<filename>_ir.tif` so
+        // any editor can inspect or use it directly (file output spec §6 Q8).
+        if is_raw && let Some(ir_raw) = ir.as_ref() {
             let ir_scaled = match chain.scale_to {
                 Some((w, h)) => {
                     imgproc::geometry::scale(ir_raw, w, h, pipeline::chain::RUNTIME_KERNEL)
@@ -2033,7 +2032,7 @@ mod tests {
         };
         let (tx, _rx) = channel();
         let (msg, _) = export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
-        let expected_files = if depth == Depth::Raw48Ir && file_type.supports_raw() && with_ir {
+        let expected_files = if depth.is_raw() && file_type.supports_raw() && with_ir {
             4
         } else {
             2
@@ -2083,6 +2082,9 @@ mod tests {
         assert_eq!(ir_files.len(), 2);
         let ir_im = fileout::load_tiff16(ir_files[0]).unwrap();
         assert_eq!(ir_im.channels(), 1);
+        // 48 Bit RAW with IR Dust on also scans the infrared: it is saved, not dropped.
+        let raw_dust = run(Depth::Raw48, FileType::Tiff, true);
+        assert_eq!(raw_dust.len(), 4);
         // DNG RAW + IR also writes a sibling `_ir.tif` file.
         let dng_files = run(Depth::Raw48Ir, FileType::Dng, true);
         assert_eq!(dng_files.len(), 4);

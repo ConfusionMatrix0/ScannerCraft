@@ -132,6 +132,11 @@ The log prints the same rectangle as `x0/y0 x1/y1; angle`. Storage order is **y 
 - **While a prescan runs**, each block written into the preview's input image raises
   "input block changed (rectangle)" for just that strip. The image fills in from the top
   as the carriage moves [V: user video].
+- **Shape of the live image (ScannerCraft rule):** a full prescan is drawn at the shape
+  of the bed area being scanned, from its first block on, and not at the shape of the
+  picture shown before it (an opened file, or a prescan with another holder). Any zoom
+  of the earlier picture is dropped while it streams. Bug fixed 2026-11-28: a prescan
+  started over an opened file came out stretched to that file's proportions.
 - **Every frame owns its own processed preview** ("out bitmap"). When a frame is added,
   it is connected so that:
   1. an input-block change asks that frame to re-process **only the changed rectangle**

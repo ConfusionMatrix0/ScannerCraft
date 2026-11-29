@@ -117,9 +117,19 @@ impl App {
         };
 
         // fit the viewed part of the image into the pane (always clamped to [0, 1])
-        let view = self.view_display_rect();
+        // A full prescan streaming over an opened file (or an older prescan) shows the
+        // new bed image: size it from the live texture, not from the old source, or the
+        // prescan is drawn stretched to the old picture's shape (frames spec §2.5).
+        let live_full_prescan = self.live_main_scan && self.live_scan_has_frame && !self.busy_zoom;
+        let view = if live_full_prescan {
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
+        } else {
+            self.view_display_rect()
+        };
         let tex_disp = self.display_rect_of(self.texture_area);
-        let full_disp = if let Some(src) = &self.source {
+        let full_disp = if live_full_prescan {
+            tex_size
+        } else if let Some(src) = &self.source {
             let (fw, fh) = (src.full.width() as f32, src.full.height() as f32);
             if self.orientation.swaps() {
                 Vec2::new(fh, fw)
@@ -218,6 +228,109 @@ impl App {
         // Holder focus tuning hides the frames and owns the pointer (focus tuning spec §4).
         if self.focus_tune.is_some() {
             self.focus_canvas(&painter, &resp, img_rect, to_screen, to_norm);
+            return;
+        }
+        // Curves' targeted adjustment owns the pointer while it is on (curves spec §2c): a
+        // vertical drag bends the shown curve at the tone under the press; frames stay put.
+        // The Loupe keeps following the pointer (and stays on the pressed point during a
+        // drag), and a tag at the cursor names what a drag there would change.
+        // focus moved to another tool (by any path), or Curves was switched off: stop
+        if self.curve_tat
+            && (self.active_tool != Some(Tool::Curves) || !self.settings().active(Tool::Curves))
+        {
+            self.stop_curve_tat();
+        }
+        if self.curve_tat {
+            let tone_of = |app: &Self| {
+                app.densito.map(|(_, after, _)| {
+                    let v = |c: usize| f64::from(after[c]) / 65535.0;
+                    match app.curve_channel {
+                        crate::state::CurveChannel::Red => v(0),
+                        crate::state::CurveChannel::Green => v(1),
+                        crate::state::CurveChannel::Blue => v(2),
+                        _ => 0.299 * v(0) + 0.587 * v(1) + 0.114 * v(2),
+                    }
+                })
+            };
+            let hover = resp.hover_pos().filter(|p| img_rect.contains(*p));
+            if resp.drag_started()
+                && let Some(p) = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or(resp.interact_pointer_pos())
+                && img_rect.contains(p)
+            {
+                self.sample_densitometer(to_norm(p));
+                self.curve_tat_at = Some((to_norm(p), p));
+                if let Some(tone) = tone_of(self) {
+                    self.curve_targeted_drag(Some(tone), 0.0, false);
+                }
+            } else if resp.dragged() && self.curve_tat_active {
+                let dy = -ui.input(|i| i.pointer.delta().y) / img_rect.height().max(1.0);
+                self.curve_targeted_drag(None, dy, false);
+                // the readings follow the change at the pressed point
+                if let Some((n, _)) = self.curve_tat_at {
+                    self.sample_densitometer(n);
+                }
+            } else if let Some(p) = hover
+                && !(self.loupe_on && self.loupe_locked)
+            {
+                self.sample_densitometer(to_norm(p));
+            }
+            if resp.drag_stopped() && self.curve_tat_active {
+                self.curve_targeted_drag(None, 0.0, true);
+                self.curve_tat_at = None;
+            }
+            // what a drag here changes: the hovered tone, or the pressed one while dragging
+            self.curve_tat_hover = if self.curve_tat_active {
+                self.curve_tat_shown
+            } else if hover.is_some() {
+                tone_of(self)
+            } else {
+                None
+            };
+            if self.curve_tat_active || hover.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+            }
+            let tag_at = if self.curve_tat_active {
+                self.curve_tat_at.map(|(_, p)| p)
+            } else {
+                hover
+            };
+            if let (Some(p), Some(tone)) = (tag_at, self.curve_tat_hover) {
+                let text = self.curve_tat_label(tone);
+                let font = FontId::proportional(12.0);
+                let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+                let pos = p + Vec2::new(16.0, -10.0 - galley.size().y);
+                let bg = Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(6.0, 3.0));
+                painter.rect_filled(bg, CornerRadius::same(4), Color32::from_black_alpha(200));
+                painter.rect_stroke(
+                    bg,
+                    CornerRadius::same(4),
+                    Stroke::new(1.0, Color32::from_rgb(56, 189, 248)),
+                    StrokeKind::Inside,
+                );
+                painter.galley(pos, galley, Color32::WHITE);
+                // the pressed point while dragging
+                if self.curve_tat_active {
+                    painter.circle_stroke(
+                        p,
+                        5.0,
+                        Stroke::new(1.5, Color32::from_rgb(56, 189, 248)),
+                    );
+                }
+            }
+            let f = &self.frames[self.active];
+            let a = self.orientation.to_display(f.rect[0], f.rect[1]);
+            let b = self.orientation.to_display(f.rect[2], f.rect[3]);
+            painter.rect_stroke(
+                Rect::from_two_pos(
+                    to_screen(Pos2::new(a.0, a.1)),
+                    to_screen(Pos2::new(b.0, b.1)),
+                ),
+                CornerRadius::ZERO,
+                Stroke::new(1.5, Color32::from_rgb(220, 60, 60)),
+                StrokeKind::Middle,
+            );
             return;
         }
         let o = self.orientation;
@@ -697,7 +810,15 @@ impl App {
                 }
             };
             ui.ctx().set_cursor_icon(cursor);
-            self.sample_densitometer(to_norm(p));
+            // a middle click locks the Loupe on the clicked point, or releases it
+            // (ui spec §5a); a locked Loupe does not follow the pointer
+            if self.loupe_on && resp.middle_clicked() && img_rect.contains(p) {
+                self.sample_densitometer(to_norm(p));
+                self.loupe_locked = false;
+                self.toggle_loupe_lock();
+            } else if !(self.loupe_on && self.loupe_locked) {
+                self.sample_densitometer(to_norm(p));
+            }
         }
 
         // Clicking another frame while zoomed out switches to it and cancels any active

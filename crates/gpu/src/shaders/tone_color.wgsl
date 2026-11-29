@@ -295,6 +295,8 @@ struct PostParams {
     // bit 0: has_basic
     // bit 1: has_local (shadows != 0 || highlights != 0)
     // bit 2: has_saturation
+    // bit 3: frame_only (multi-frame)
+    // bit 4: has_curves (curves spec §3c, after saturation)
     flags: u32,
     exposure_gain: f32,
     blacks: f32,
@@ -304,7 +306,7 @@ struct PostParams {
     highlights: f32,
     sat_amount: f32,
     sat_protect: u32,
-    _pad0: u32,
+    curve_refine: f32,
     _pad1: u32,
     obb_c: vec4<f32>, // [cx, cy, hx, hy] in source pixels
     obb_r: vec4<f32>, // [cos_a, sin_a, has_obb, 0.0]
@@ -315,6 +317,17 @@ struct PostParams {
 @group(0) @binding(2) var blur_in: texture_2d<f32>;
 @group(0) @binding(3) var working_out: texture_storage_2d<rgba16uint, write>;
 @group(0) @binding(4) var display_out: texture_storage_2d<rgba8unorm, write>;
+// Curves tables (3 × 65536 u16, two per word), composed as in curves spec §3c
+@group(0) @binding(5) var<storage, read> curve_lut: array<u32>;
+
+fn curve_lut_at(ch: u32, idx: u32) -> u32 {
+    let flat = ch * 65536u + min(idx, 65535u);
+    let word = curve_lut[flat >> 1u];
+    if ((flat & 1u) == 0u) {
+        return word & 0xffffu;
+    }
+    return (word >> 16u) & 0xffffu;
+}
 
 fn sample_blur_bilinear(u: f32, v: f32) -> f32 {
     let bw = f32(q.blur_w);
@@ -425,6 +438,26 @@ fn post_basic(@builtin(global_invocation_id) gid: vec3<u32>) {
             r = u32(clamp(n.x, 0.0, 65535.0));
             g = u32(clamp(n.y, 0.0, 65535.0));
             b = u32(clamp(n.z, 0.0, 65535.0));
+        }
+        if ((q.flags & 16u) != 0u) {
+            let c0 = vec3<f32>(f32(r), f32(g), f32(b));
+            var c1 = vec3<f32>(
+                f32(curve_lut_at(0u, r)),
+                f32(curve_lut_at(1u, g)),
+                f32(curve_lut_at(2u, b)),
+            );
+            // Refine Saturation (curves spec §3d)
+            if (q.curve_refine < 1.0) {
+                let cb = max(c0.x, max(c0.y, c0.z)) - min(c0.x, min(c0.y, c0.z));
+                let ca = max(c1.x, max(c1.y, c1.z)) - min(c1.x, min(c1.y, c1.z));
+                let k = select(1.0, min(cb / ca, 1.0), ca > 0.0);
+                let f = q.curve_refine + (1.0 - q.curve_refine) * k;
+                let l = 0.299 * c1.x + 0.587 * c1.y + 0.114 * c1.z;
+                c1 = clamp(round(vec3<f32>(l) + (c1 - vec3<f32>(l)) * f), vec3<f32>(0.0), vec3<f32>(65535.0));
+            }
+            r = u32(c1.x);
+            g = u32(c1.y);
+            b = u32(c1.z);
         }
     }
 

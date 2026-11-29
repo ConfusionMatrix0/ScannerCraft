@@ -21,6 +21,8 @@ use crate::state::{
 use crate::worker::{self, Export, FrameJob, Msg, PreviewJob, Task, Workers};
 
 mod canvas;
+mod curves;
+pub(crate) use curves::CurvePreset;
 mod dialogs;
 mod focus_tune;
 mod loupe;
@@ -103,8 +105,8 @@ enum Action {
     FindSheet(f32, f32),
     /// Find mounted 35 mm slides in a slide holder.
     FindSlides,
-    /// Find frames of the custom size from the Options window.
-    FindCustom,
+    /// Find frames of a user-added frame size (index into `custom_formats`).
+    FindCustom(usize),
     /// Fit and straighten the active frame from the zoomed-in prescan or crop.
     AutoFitFrame,
     Options,
@@ -161,6 +163,10 @@ fn clamp_color_image(image: egui::ColorImage, max_dim: usize) -> egui::ColorImag
 /// 35 mm holder [HW, 2026-11-21]: a 35 mm frame was then about 140 × 210 px, coarse for
 /// Find Frames and for the preview shown while a zoom prescan runs.
 const MIN_PRESCAN_DPI: u32 = 300;
+
+/// Options ▸ Automatic: Find Frames inset and Auto Fit inset range, in percent. A negative
+/// value is an outset: the frame grows past the found edges (frame-finding spec §3e).
+const INSET_LIMIT: f32 = 20.0;
 
 const FIND_FORMATS: &[(&str, f32)] = &[
     ("Filmstrip 35 mm", 36.0),
@@ -440,6 +446,11 @@ pub struct App {
     processed: Option<Arc<Image16>>,
     /// Cached pre-Gradation input histogram for the active frame (TC-03).
     input_hist_cache: Option<(String, [[u32; 256]; 3])>,
+    /// Output histogram of the active frame (processed preview) and when it was made.
+    output_hist_cache: Option<(String, [[u32; 256]; 3])>,
+    output_hist_at: std::time::Instant,
+    /// Input Histogram: draw the output histogram over the input (ui-layout spec, "Input Histogram output overlay").
+    hist_show_output: bool,
     /// Cached per-frame auto-gradation results for the GPU multi-frame fast path, avoiding
     /// redundant CPU `Chain::run` + `auto::analyse` across all frames on every edit/switch.
     auto_grad_cache: std::collections::HashMap<String, Option<imgproc::tone::gradation::Gradation>>,
@@ -490,6 +501,10 @@ pub struct App {
     dim_portrait: bool,
     /// Batch Export confirmation modal state (TC-06).
     show_batch_dialog: bool,
+    /// Frame sizes added by the user (Scan Dimensions ▸ Format; persisted).
+    pub(super) custom_formats: Vec<crate::state::CustomFormat>,
+    /// The Add Frame Size dialog while open: the entry being made.
+    pub(super) add_format: Option<crate::state::CustomFormat>,
     batch_subfolder: bool,
     batch_subfolder_name: String,
     /// Film stock profile database (built-in + optional user `.filmdb`).
@@ -525,12 +540,22 @@ pub struct App {
     /// Open light of the current prescan (`O_c`, negative spec §5.4b step 4), cached per
     /// preview image.
     open_light: Option<(u64, [f64; 3])>,
-    /// This frame, an expanded Sharpening or dust panel wants the Loupe enlarged.
+    /// This frame, an expanded Sharpening or dust panel wants the Loupe's Magnify view.
     loupe_large: bool,
-    /// The user enlarged the Loupe with its Expand button.
-    loupe_expanded: bool,
-    /// Collapse the Sharpening and dust panels on the next frame (enlarged Loupe buttons).
-    collapse_detail_tools: bool,
+    /// The Loupe's view: Magnify (true; the Loupe zoom, no Radius) or Measure (false;
+    /// magnified pixel cells, with Radius). Persisted (ui spec §5a).
+    loupe_magnify: bool,
+    /// The Loupe is locked: it stays on the point it was locked at instead of following
+    /// the pointer (header lock button, `L`, or a middle click on the preview).
+    loupe_locked: bool,
+    /// `loupe_large` last frame, to see a detail tool's panel open or close.
+    loupe_tools_prev: bool,
+    /// The user closed the Loupe while a detail tool's panel was open: it stays closed
+    /// until no such panel is open any more.
+    loupe_dismissed: bool,
+    /// The Loupe's (on, magnify) state before a detail tool's panel switched it on,
+    /// restored when the last such panel closes.
+    loupe_before_tools: Option<(bool, bool)>,
     /// Active pipette / eyedropper mode on the preview canvas.
     pipette: Pipette,
     /// Saved user presets and frame sets on disk (`persist.rs`).
@@ -574,6 +599,24 @@ pub struct App {
     frame_number_corners: crate::state::FrameNumberCorners,
     /// Auto-generated frame filename pattern (Options ▸ Frame Naming).
     frame_naming: crate::state::FrameNaming,
+    /// The Options page shown (index into `OptionsTab::ALL`).
+    options_tab: usize,
+    /// Curves panel (curves spec §2): the channel shown, the drag in progress, the
+    /// targeted-adjustment toggle and its drag on the preview, the user's presets and the
+    /// Save Point Curve dialog's name.
+    curve_channel: crate::state::CurveChannel,
+    curve_drag: Option<curves::CurveDrag>,
+    curve_tat: bool,
+    curve_tat_active: bool,
+    curve_tat_x: Option<f64>,
+    /// The shown tone a targeted drag started on, and the tone under the pointer (or of
+    /// the drag) for the graph marker and the cursor tag (curves spec §2c).
+    curve_tat_shown: Option<f64>,
+    curve_tat_hover: Option<f64>,
+    /// Where the targeted drag was pressed: display-normalised and screen position.
+    curve_tat_at: Option<(Pos2, Pos2)>,
+    curve_presets: Vec<curves::CurvePreset>,
+    curve_save_name: Option<String>,
     /// White balance for camera RAW files (Options ▸ File Input).
     raw_white_balance: crate::state::RawWhiteBalance,
     /// Use an opened file's embedded input profile (file input spec §5a).
@@ -668,6 +711,9 @@ impl App {
             texture_area: [0.0, 0.0, 1.0, 1.0],
             processed: None,
             input_hist_cache: None,
+            output_hist_cache: None,
+            output_hist_at: std::time::Instant::now(),
+            hist_show_output: true,
             auto_grad_cache: std::collections::HashMap::new(),
             densito_before_cache: None,
             hist_scale: 1.0,
@@ -698,6 +744,8 @@ impl App {
             ppi_unit_ppcm: false,
             dim_portrait: true,
             show_batch_dialog: false,
+            custom_formats: Vec::new(),
+            add_format: None,
             batch_subfolder: false,
             batch_subfolder_name: "Batch".into(),
             film_db: Arc::new(build::load_film_db()),
@@ -747,11 +795,25 @@ impl App {
             base_mark: false,
             open_light: None,
             loupe_large: false,
-            loupe_expanded: false,
-            collapse_detail_tools: false,
+            loupe_magnify: false,
+            loupe_locked: false,
+            loupe_tools_prev: false,
+            loupe_dismissed: false,
+            loupe_before_tools: None,
             auto_soft_dust_correct_on_scan: true,
             frame_number_corners: crate::state::FrameNumberCorners::default(),
             frame_naming: crate::state::FrameNaming::default(),
+            options_tab: 0,
+            curve_channel: crate::state::CurveChannel::Rgb,
+            curve_drag: None,
+            curve_tat: false,
+            curve_tat_active: false,
+            curve_tat_x: None,
+            curve_tat_shown: None,
+            curve_tat_hover: None,
+            curve_tat_at: None,
+            curve_presets: Vec::new(),
+            curve_save_name: None,
             raw_white_balance: crate::state::RawWhiteBalance::default(),
             use_embedded_profile: true,
             focus_tune: None,
@@ -767,14 +829,19 @@ impl App {
         app.ppi_unit_ppcm = prefs.dim_ppcm;
         app.find_prefs.sort = imgproc::frames::SortOrder::from_id(prefs.find_sort);
         app.find_prefs.inset = if prefs.find_inset.is_finite() {
-            prefs.find_inset.clamp(0.0, 20.0)
+            prefs.find_inset.clamp(-INSET_LIMIT, INSET_LIMIT)
         } else {
             0.0
         };
-        app.find_prefs.custom_mm = prefs.find_custom_mm;
+        app.curve_presets = prefs.curve_presets.clone();
+        app.custom_formats = prefs
+            .custom_formats
+            .into_iter()
+            .filter(|f| f.is_valid())
+            .collect();
         app.find_prefs.aspect_tolerance = prefs.find_aspect_tolerance.clamp(0.0, 50.0);
         app.find_prefs.zoom_fit_inset = if prefs.zoom_fit_inset.is_finite() {
-            prefs.zoom_fit_inset.clamp(0.0, 20.0)
+            prefs.zoom_fit_inset.clamp(-INSET_LIMIT, INSET_LIMIT)
         } else {
             imgproc::frames::DEFAULT_ZOOM_FIT_INSET
         };
@@ -782,6 +849,7 @@ impl App {
         app.densito_radius = prefs.densito_radius.min(2);
         app.touchscreen_mode = prefs.touchscreen_mode;
         app.loupe_on = prefs.loupe_on;
+        app.loupe_magnify = prefs.loupe_magnify;
         app.loupe_zoom = prefs.loupe_zoom.clamp(
             *crate::persist::LOUPE_ZOOM_RANGE.start(),
             *crate::persist::LOUPE_ZOOM_RANGE.end(),
@@ -852,6 +920,7 @@ impl App {
 
     /// Cancel any active canvas draw / retouch / pipette interaction mode.
     pub(super) fn cancel_interactive_modes(&mut self) {
+        self.stop_curve_tat();
         self.pipette = Pipette::None;
         self.mask_edit = MaskEdit::None;
         self.mask_drag_start = None;
@@ -862,6 +931,10 @@ impl App {
     /// moves to another tool panel or tool button).
     pub(super) fn focus_tool(&mut self, t: Tool) {
         self.active_tool = Some(t);
+        // the Curves targeted adjustment belongs to the Curves panel (curves spec §2c)
+        if t != Tool::Curves {
+            self.stop_curve_tat();
+        }
         if self.pipette != Pipette::None && self.pipette.owner_tool() != Some(t) {
             self.pipette = Pipette::None;
         }
@@ -2300,6 +2373,7 @@ impl App {
                 self.dirty = true;
             }
             Action::DrawFrame => {
+                self.stop_curve_tat();
                 self.draw_frame_mode = true;
                 self.status = "Drag on the preview to draw a frame.".into();
             }
@@ -2437,8 +2511,12 @@ impl App {
             )),
             Action::FindSheet(a, b) => self.find_frames(FindKind::Sheet(Some((a, b)))),
             Action::FindSlides => self.find_frames(FindKind::Slides),
-            Action::FindCustom => {
-                let (across, along) = self.find_prefs.custom_mm;
+            Action::FindCustom(i) => {
+                let Some(f) = self.custom_formats.get(i) else {
+                    return;
+                };
+                // across the strip: the short side; along it: the long side
+                let (across, along) = (f.short_mm(), f.long_mm());
                 let kind = if self.holder == Holder::Glass {
                     FindKind::Sheet(Some((across.min(along), across.max(along))))
                 } else {
@@ -2820,19 +2898,25 @@ impl App {
             self.status = "Wait for the prescan to finish before zooming.".into();
             return;
         }
-        // the frame moved, was resized or turned since this zoom was made (by dragging, by
-        // the Scan Dimensions fields, or while the zoom prescan ran): zoom to it afresh
+        if self.zoom_is_current() {
+            self.zoom_out();
+        } else {
+            self.zoom_to_active_frame();
+        }
+    }
+
+    /// True while the preview is zoomed on the active frame as it is now. False at the
+    /// overview, or when the frame moved, was resized or turned since this zoom was made
+    /// (by dragging, by the Scan Dimensions fields, or while the zoom prescan ran): Zoom In
+    /// then zooms to it afresh.
+    pub(super) fn zoom_is_current(&self) -> bool {
         let frame_changed = self.zoom_frame.is_some_and(|(i, r, a)| {
             let f = &self.frames[self.active];
             i != self.active
                 || (0..4).any(|k| (r[k] - f.rect[k]).abs() > 1e-5)
                 || (a - f.angle).abs() > 1e-4
         });
-        if self.zoom_rect.is_none() || self.zoom_dirty || frame_changed {
-            self.zoom_to_active_frame();
-        } else {
-            self.zoom_out();
-        }
+        self.zoom_rect.is_some() && !self.zoom_dirty && !frame_changed
     }
 
     /// Prescan resolution: what fills the preview pane, times the high-resolution factor
@@ -2850,6 +2934,12 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Esc also stops the Curves targeted adjustment (curves spec §2c)
+        if self.curve_tat && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.stop_curve_tat();
+            self.status = "Targeted adjustment off.".into();
+            return;
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && (self.pipette != Pipette::None
                 || self.mask_edit != MaskEdit::None
@@ -2866,6 +2956,12 @@ impl App {
         }
         let mut hit = None;
         let text_focus = ctx.egui_wants_keyboard_input();
+        // L locks / unlocks the Loupe where it is (ui spec §5a): the pointer cannot reach
+        // the Loupe's lock button without moving the Loupe off the point.
+        if !text_focus && self.loupe_on && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L))
+        {
+            self.toggle_loupe_lock();
+        }
         ctx.input_mut(|i| {
             for (s, a, _) in SHORTCUTS {
                 if text_focus && matches!(a, Action::Undo | Action::Redo) {
@@ -2895,7 +2991,7 @@ impl App {
     /// toolbar button and menu entry are greyed out for RAW scans
     /// (ui spec §5d). IR Dust is unavailable when a file is opened without an infrared plane.
     pub(super) fn tool_available(&self, t: Tool) -> bool {
-        if t == Tool::Histogram && self.active_is_raw() {
+        if matches!(t, Tool::Histogram | Tool::Curves) && self.active_is_raw() {
             return false;
         }
         if t == Tool::IrDust
@@ -3016,6 +3112,7 @@ impl App {
                     );
                     self.menu_item(ui, "Spot Retouch (Clone)", Action::OpenTool(Tool::Clone));
                     self.menu_item(ui, "Grain Reduction", Action::OpenTool(Tool::Grain));
+                    self.menu_item(ui, "Curves", Action::OpenTool(Tool::Curves));
                     self.menu_item(ui, "Sharpening", Action::OpenTool(Tool::Usm));
                 });
                 ui.menu_button("Scanner", |ui| {
@@ -3066,13 +3163,15 @@ impl App {
                 for (label, a, b) in FIND_SHEETS {
                     self.menu_item(ui, label, Action::FindSheet(*a, *b));
                 }
-                ui.separator();
-                let (w, h) = self.find_prefs.custom_mm;
-                self.menu_item(
-                    ui,
-                    &format!("Custom {w:.0} x {h:.0} mm"),
-                    Action::FindCustom,
-                );
+                // frame sizes added under Scan Dimensions ▸ Format
+                if !self.custom_formats.is_empty() {
+                    ui.separator();
+                    let labels: Vec<String> =
+                        self.custom_formats.iter().map(|f| f.menu_label()).collect();
+                    for (i, l) in labels.iter().enumerate() {
+                        self.menu_item(ui, l, Action::FindCustom(i));
+                    }
+                }
             });
         });
         ui.add_enabled_ui(self.auto_fit_available(), |ui| {
@@ -3306,7 +3405,7 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            let items: [(Icon, &str, Action); 5] = [
+            let items: [(Icon, &str, Action); 6] = [
                 (Icon::Prescan, "Prescan", Action::Prescan),
                 (Icon::Auto, "Auto", Action::Auto),
                 (
@@ -3314,6 +3413,8 @@ impl App {
                     "Histogram",
                     Action::OpenTool(Tool::Histogram),
                 ),
+                // Curves sits right of the Histogram (user's placement, 2026-11-28)
+                (Icon::Curves, "Curves", Action::OpenTool(Tool::Curves)),
                 (Icon::Scan, "Scan", Action::Scan),
                 (Icon::BatchScan, "Batch Scan", Action::BatchScan),
             ];
@@ -3397,6 +3498,9 @@ impl App {
 
     /// Clear any active canvas interaction mode tied to `t` when `t` is deactivated/closed.
     pub(super) fn on_tool_deactivated_app(&mut self, t: Tool) {
+        if t == Tool::Curves {
+            self.stop_curve_tat();
+        }
         if self.pipette.owner_tool() == Some(t) {
             self.pipette = Pipette::None;
         }
@@ -3411,9 +3515,30 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
             // Info lives in the Scan Dimensions header (next to the frame-set button)
-            let zoom = format!("{:.0}%", self.zoom_percent(ui.ctx()));
-            if self.icon_button(ui, Icon::Zoom, &zoom, sw).clicked() {
-                self.toggle_zoom();
+            // two buttons rather than one toggle (user feedback 2026-11-28): Zoom In fits
+            // the active frame, Zoom Out returns to the overview (ui spec §2.2)
+            let pct = format!("{:.0}%", self.zoom_percent(ui.ctx()));
+            let can_in = self.source.is_some() && !self.zoom_is_current();
+            let r = ui
+                .add_enabled_ui(can_in, |ui| {
+                    self.icon_button(ui, Icon::ZoomIn, "Zoom In", sw)
+                })
+                .inner
+                .on_hover_text(format!("Zoom in on the active frame (Ctrl++). Now {pct}"))
+                .on_disabled_hover_text(format!("Zoomed in on the active frame ({pct})"));
+            if r.clicked() {
+                self.do_action(Action::ZoomIn, ui.ctx());
+            }
+            let can_out = self.zoom_rect.is_some();
+            let r = ui
+                .add_enabled_ui(can_out, |ui| {
+                    self.icon_button(ui, Icon::ZoomOut, "Zoom Out", sw)
+                })
+                .inner
+                .on_hover_text(format!("Back to the whole scan area (Ctrl+-). Now {pct}"))
+                .on_disabled_hover_text("Showing the whole scan area");
+            if r.clicked() {
+                self.do_action(Action::ZoomOut, ui.ctx());
             }
             // the view cannot be turned while a frame is zoomed or a scan runs (the image
             // is in the old orientation)
@@ -3913,428 +4038,366 @@ impl App {
 
     /// Options window: Find Frames preferences (frame sorting, outset, custom size).
     pub(super) fn options_window(&mut self, ctx: &egui::Context) {
-        use imgproc::frames::SortOrder;
         let mut open = self.show_options;
         egui::Window::new("Options")
             .open(&mut open)
             .resizable(false)
+            .collapsible(false)
             .show(ctx, |ui| {
-                ui.heading("Automatic");
-                egui::Grid::new("opt_auto")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Frame Sorting");
-                        ui.horizontal(|ui| {
-                            for o in SortOrder::ALL {
-                                let r = ui
-                                    .selectable_label(self.find_prefs.sort == o, o.label())
-                                    .on_hover_text(sort_hint(o));
-                                if r.clicked() {
-                                    self.find_prefs.sort = o;
-                                }
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("Find Frames: Inset");
-                        ui.horizontal(|ui| {
-                            typed_f32(
-                                ui,
-                                "opt_inset",
-                                &mut self.find_prefs.inset,
-                                0.0..=20.0,
-                                1,
-                                52.0,
-                            );
-                            ui.label("%").on_hover_text(
-                                "Inset applied to automatically found frames, to keep film \
-                                 borders out of the scan.",
-                            );
-                        });
-                        ui.end_row();
-                        ui.label("Auto Fit inset");
-                        ui.horizontal(|ui| {
-                            typed_f32(
-                                ui,
-                                "opt_zoom_fit_inset",
-                                &mut self.find_prefs.zoom_fit_inset,
-                                0.0..=20.0,
-                                1,
-                                52.0,
-                            );
-                            ui.label("%").on_hover_text(
-                                "Per-side inset applied when Auto Fit detects a zoomed frame's \
-                                 edges, to keep fuzzy film borders out of the scan.",
-                            );
-                        });
-                        ui.end_row();
-                        ui.label("Custom frame size");
-                        ui.horizontal(|ui| {
-                            typed_f32(
-                                ui,
-                                "opt_custom_w",
-                                &mut self.find_prefs.custom_mm.0,
-                                10.0..=300.0,
-                                1,
-                                56.0,
-                            );
-                            ui.label("mm ×");
-                            typed_f32(
-                                ui,
-                                "opt_custom_h",
-                                &mut self.find_prefs.custom_mm.1,
-                                10.0..=300.0,
-                                1,
-                                56.0,
-                            );
-                            ui.label("mm");
-                            ui.weak("(across × along the strip)");
-                        });
-                        ui.end_row();
-                        ui.label("Aspect ratio tolerance");
-                        ui.horizontal(|ui| {
-                            typed_f32(
-                                ui,
-                                "opt_aspect_tol",
-                                &mut self.find_prefs.aspect_tolerance,
-                                0.0..=50.0,
-                                1,
-                                52.0,
-                            );
-                            ui.label("%").on_hover_text(
-                                "How far a found frame's size across the strip may differ \
-                                 from the film format's before it is corrected to the \
-                                 format's size.",
-                            );
-                        });
-                        ui.end_row();
-                    });
+                ui.set_width(OPTIONS_W);
+                // one page at a time, picked from the tab row (ui-layout spec, "Options")
+                ui.horizontal(|ui| {
+                    for (i, name) in OptionsTab::ALL.iter().enumerate() {
+                        let on = self.options_tab == i;
+                        let r = ui.add(egui::Button::selectable(
+                            on,
+                            egui::RichText::new(name.title()).strong(),
+                        ));
+                        if r.clicked() {
+                            self.options_tab = i;
+                        }
+                    }
+                });
+                ui.separator();
+                let tab = OptionsTab::ALL[self.options_tab.min(OptionsTab::ALL.len() - 1)];
+                ui.weak(tab.blurb());
+                ui.add_space(6.0);
                 let mut prefs_changed = false;
-                ui.add_space(8.0);
-                ui.separator();
-                ui.heading("Frame Naming");
-                egui::Grid::new("opt_naming")
+                egui::Grid::new(("opt_page", self.options_tab))
                     .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Prefix");
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.frame_naming.prefix)
-                                    .desired_width(140.0)
-                                    .hint_text("optional"),
-                            )
-                            .changed()
-                        {
-                            prefs_changed = true;
-                        }
-                        ui.end_row();
-                        ui.label("Separator");
-                        ui.horizontal(|ui| {
-                            for sep in crate::state::NameSeparator::ALL {
-                                if ui
-                                    .selectable_label(
-                                        self.frame_naming.separator == sep,
-                                        sep.label(),
-                                    )
-                                    .clicked()
-                                {
-                                    self.frame_naming.separator = sep;
-                                    prefs_changed = true;
-                                }
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("Number padding");
-                        egui::ComboBox::from_id_salt("opt_name_padding")
-                            .selected_text(self.frame_naming.padding.label())
-                            .width(160.0)
-                            .show_ui(ui, |ui| {
-                                for p in crate::state::NumberPadding::ALL {
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.frame_naming.padding,
-                                            p,
-                                            p.label(),
-                                        )
-                                        .changed()
-                                    {
-                                        prefs_changed = true;
-                                    }
-                                }
-                            });
-                        ui.end_row();
-                        ui.label("Start at");
-                        if typed_u32(
-                            ui,
-                            "opt_name_start",
-                            &mut self.frame_naming.start_at,
-                            0..=9999,
-                            56.0,
-                        ) {
-                            prefs_changed = true;
-                        }
-                        ui.end_row();
-                        ui.label("Suffix");
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.frame_naming.suffix)
-                                    .desired_width(140.0)
-                                    .hint_text("optional"),
-                            )
-                            .changed()
-                        {
-                            prefs_changed = true;
-                        }
-                        ui.end_row();
-                        ui.label("Preview");
-                        ui.horizontal(|ui| {
-                            let start = self.frame_naming.start_at;
-                            let count = self.frames.len().max(12) as u32;
-                            let max_n = start.saturating_add(count.saturating_sub(1));
-                            let ex1 = self.frame_naming.format_name(start, max_n);
-                            let ex2 = self
-                                .frame_naming
-                                .format_name(start.saturating_add(1), max_n);
-                            ui.weak(format!("{ex1}, {ex2}, …"));
-                            if ui
-                                .add_enabled(
-                                    !self.frames.is_empty(),
-                                    egui::Button::new("Rename Current Frames"),
-                                )
-                                .clicked()
-                            {
-                                let max_cur = start
-                                    .saturating_add(self.frames.len().saturating_sub(1) as u32);
-                                for (idx, f) in self.frames.iter_mut().enumerate() {
-                                    f.name = self
-                                        .frame_naming
-                                        .format_name(start.saturating_add(idx as u32), max_cur);
-                                }
-                                self.status = format!("Renamed {} frame(s).", self.frames.len());
-                                prefs_changed = true;
-                            }
-                        });
-                        ui.end_row();
-                    });
-                ui.add_space(8.0);
-                ui.separator();
-                ui.heading("Interface & Workflow");
-                egui::Grid::new("opt_ui")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Loupe zoom");
-                        ui.horizontal(|ui| {
-                            let range = crate::persist::LOUPE_ZOOM_RANGE;
-                            let mut z = self.loupe_zoom;
-                            ui.spacing_mut().slider_width = 140.0;
-                            let a = ui
-                                .add(egui::Slider::new(&mut z, range.clone()).show_value(false))
-                                .changed();
-                            let b = typed_f32(ui, "opt_loupe_zoom", &mut z, range, 1, 40.0);
-                            ui.label("× zoom");
-                            if a || b {
-                                self.loupe_zoom = z;
-                                prefs_changed = true;
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("Touchscreen Mode");
-                        if ui
-                            .checkbox(
-                                &mut self.touchscreen_mode,
-                                "Enlarge the whole interface for use with fingers",
-                            )
-                            .changed()
-                        {
-                            prefs_changed = true;
-                        }
-                        ui.end_row();
-                        ui.label("Frame Numbers");
-                        egui::ComboBox::from_id_salt("opt_frame_corners")
-                            .selected_text(self.frame_number_corners.label())
-                            .width(200.0)
-                            .show_ui(ui, |ui| {
-                                for c in crate::state::FrameNumberCorners::ALL {
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.frame_number_corners,
-                                            c,
-                                            c.label(),
-                                        )
-                                        .changed()
-                                    {
-                                        prefs_changed = true;
-                                    }
-                                }
-                            });
-                        ui.end_row();
-                        ui.label("Software Dust");
-                        if ui
-                            .checkbox(
-                                &mut self.auto_soft_dust_correct_on_scan,
-                                "Auto set Software Dust Removal to Correct when scanned",
-                            )
-                            .changed()
-                        {
-                            prefs_changed = true;
-                        }
-                        ui.end_row();
-                    });
-                ui.add_space(8.0);
-                ui.separator();
-                ui.heading("File Input");
-                egui::Grid::new("opt_input")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Camera RAW white balance");
-                        egui::ComboBox::from_id_salt("opt_raw_wb")
-                            .selected_text(self.raw_white_balance.label())
-                            .width(200.0)
-                            .show_ui(ui, |ui| {
-                                for m in crate::state::RawWhiteBalance::ALL {
-                                    if ui
-                                        .selectable_value(&mut self.raw_white_balance, m, m.label())
-                                        .changed()
-                                    {
-                                        prefs_changed = true;
-                                    }
-                                }
-                            })
-                            .response
-                            .on_hover_text(
-                                "How camera RAW files are developed when opened. As Shot uses \
-                                 the white balance the camera recorded; None keeps the sensor's \
-                                 own channel levels, useful for film negatives you balance \
-                                 later. Takes effect for files opened after the change.",
-                            );
-                        ui.end_row();
-                    });
-                ui.separator();
-                ui.heading("File Output Compression");
-                egui::Grid::new("opt_comp")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("TIFF Compression");
-                        egui::ComboBox::from_id_salt("opt_tiff_comp")
-                            .selected_text(self.output.tiff_compression.label())
-                            .width(200.0)
-                            .show_ui(ui, |ui| {
-                                for c in crate::state::TiffCompPref::ALL {
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.output.tiff_compression,
-                                            c,
-                                            c.label(),
-                                        )
-                                        .changed()
-                                    {
-                                        prefs_changed = true;
-                                    }
-                                }
-                            });
-                        ui.end_row();
-                        ui.label("DNG Compression");
-                        egui::ComboBox::from_id_salt("opt_dng_comp")
-                            .selected_text(self.output.dng_compression.label())
-                            .width(200.0)
-                            .show_ui(ui, |ui| {
-                                for c in crate::state::DngCompPref::ALL {
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.output.dng_compression,
-                                            c,
-                                            c.label(),
-                                        )
-                                        .changed()
-                                    {
-                                        prefs_changed = true;
-                                    }
-                                }
-                            });
-                        ui.end_row();
-                        // JPEG 2000 (file output spec §5a): lossless, or lossy by quality,
-                        // ratio or target size, with the ranges given there
-                        ui.label("JPEG 2000");
-                        if ui
-                            .checkbox(&mut self.output.jp2.lossless, "Lossless")
-                            .changed()
-                        {
-                            prefs_changed = true;
-                        }
-                        ui.end_row();
-                        if !self.output.jp2.lossless {
-                            use fileout::jp2::{QUALITY_RANGE, RATIO_RANGE, SIZE_KB_RANGE};
-                            ui.label("Compression");
-                            ui.horizontal(|ui| {
-                                egui::ComboBox::from_id_salt("opt_jp2_lossy")
-                                    .selected_text(self.output.jp2.lossy.label())
-                                    .width(150.0)
-                                    .show_ui(ui, |ui| {
-                                        for m in crate::state::Jp2Lossy::ALL {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.output.jp2.lossy,
-                                                    m,
-                                                    m.label(),
-                                                )
-                                                .changed()
-                                            {
-                                                prefs_changed = true;
-                                            }
-                                        }
-                                    });
-                                let j = &mut self.output.jp2;
-                                let changed = match j.lossy {
-                                    crate::state::Jp2Lossy::Quality => {
-                                        let mut q = u32::from(j.quality);
-                                        let c = typed_u32(
-                                            ui,
-                                            "opt_jp2_q",
-                                            &mut q,
-                                            u32::from(QUALITY_RANGE.0)..=u32::from(QUALITY_RANGE.1),
-                                            44.0,
-                                        );
-                                        j.quality = q as u8;
-                                        c
-                                    }
-                                    crate::state::Jp2Lossy::Ratio => {
-                                        ui.label("1 :");
-                                        typed_u32(
-                                            ui,
-                                            "opt_jp2_r",
-                                            &mut j.ratio,
-                                            RATIO_RANGE.0..=RATIO_RANGE.1,
-                                            50.0,
-                                        )
-                                    }
-                                    crate::state::Jp2Lossy::Size => {
-                                        let c = typed_u32(
-                                            ui,
-                                            "opt_jp2_kb",
-                                            &mut j.size_kb,
-                                            SIZE_KB_RANGE.0..=SIZE_KB_RANGE.1,
-                                            64.0,
-                                        );
-                                        ui.label("KB");
-                                        c
-                                    }
-                                };
-                                if changed {
-                                    prefs_changed = true;
-                                }
-                            });
-                            ui.end_row();
-                        }
+                    .min_col_width(OPTIONS_LABEL_W)
+                    .spacing([14.0, 10.0])
+                    .show(ui, |ui| match tab {
+                        OptionsTab::Automatic => self.options_automatic(ui),
+                        OptionsTab::FrameNaming => prefs_changed |= self.naming_fields(ui),
+                        OptionsTab::Interface => prefs_changed |= self.options_interface(ui),
+                        OptionsTab::FileInput => prefs_changed |= self.options_input(ui),
+                        OptionsTab::FileOutput => prefs_changed |= self.options_output(ui),
                     });
                 if prefs_changed {
                     self.save_all_state();
                 }
             });
         self.show_options = open;
+    }
+
+    /// Options ▸ Automatic: Find Frames and Auto Fit. Saved with the other preferences
+    /// on close (they live in `find_prefs`).
+    fn options_automatic(&mut self, ui: &mut egui::Ui) {
+        use imgproc::frames::SortOrder;
+        ui.label("Frame Sorting");
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for o in SortOrder::ALL {
+                    let r = sort_order_button(ui, o, self.find_prefs.sort == o)
+                        .on_hover_text(format!("{} ({})", sort_hint(o), o.label()));
+                    if r.clicked() {
+                        self.find_prefs.sort = o;
+                    }
+                }
+            });
+            ui.weak(sort_hint(self.find_prefs.sort));
+        });
+        ui.end_row();
+        ui.label("Find Frames: Inset");
+        percent_row(
+            ui,
+            "opt_inset",
+            &mut self.find_prefs.inset,
+            "Trims each found frame to keep the film border out of the scan. \
+             A negative value grows the frame instead.",
+        );
+        ui.end_row();
+        ui.label("Auto Fit: Inset");
+        percent_row(
+            ui,
+            "opt_zoom_fit_inset",
+            &mut self.find_prefs.zoom_fit_inset,
+            "Trims each side after Auto Fit finds the picture edges. \
+             A negative value leaves some border around the picture.",
+        );
+        ui.end_row();
+        ui.label("Format tolerance");
+        ui.horizontal(|ui| {
+            typed_f32(
+                ui,
+                "opt_aspect_tol",
+                &mut self.find_prefs.aspect_tolerance,
+                0.0..=50.0,
+                1,
+                52.0,
+            );
+            ui.label("%");
+        })
+        .response
+        .on_hover_text(
+            "A found frame that is narrower or wider across the strip than its film format \
+             by less than this is corrected to the format's size.",
+        );
+        ui.end_row();
+    }
+
+    /// The Frame Naming fields (Options ▸ Frame Naming, and the Job Manager popup), as
+    /// grid rows. Returns true when a preference changed.
+    pub(super) fn naming_fields(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.label("Prefix");
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut self.frame_naming.prefix)
+                    .desired_width(180.0)
+                    .hint_text("optional"),
+            )
+            .changed();
+        ui.end_row();
+        ui.label("Separator");
+        ui.horizontal(|ui| {
+            for sep in crate::state::NameSeparator::ALL {
+                if ui
+                    .selectable_label(self.frame_naming.separator == sep, sep.label())
+                    .clicked()
+                {
+                    self.frame_naming.separator = sep;
+                    changed = true;
+                }
+            }
+        });
+        ui.end_row();
+        ui.label("Number padding");
+        egui::ComboBox::from_id_salt("opt_name_padding")
+            .selected_text(self.frame_naming.padding.label())
+            .width(180.0)
+            .show_ui(ui, |ui| {
+                for p in crate::state::NumberPadding::ALL {
+                    changed |= ui
+                        .selectable_value(&mut self.frame_naming.padding, p, p.label())
+                        .changed();
+                }
+            });
+        ui.end_row();
+        ui.label("Start at");
+        changed |= typed_u32(
+            ui,
+            "opt_name_start",
+            &mut self.frame_naming.start_at,
+            0..=9999,
+            56.0,
+        );
+        ui.end_row();
+        ui.label("Suffix");
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut self.frame_naming.suffix)
+                    .desired_width(180.0)
+                    .hint_text("optional"),
+            )
+            .changed();
+        ui.end_row();
+        ui.label("Preview");
+        let start = self.frame_naming.start_at;
+        let count = self.frames.len().max(12) as u32;
+        let max_n = start.saturating_add(count.saturating_sub(1));
+        let ex1 = self.frame_naming.format_name(start, max_n);
+        let ex2 = self
+            .frame_naming
+            .format_name(start.saturating_add(1), max_n);
+        ui.label(egui::RichText::new(format!("{ex1}, {ex2}, …")).monospace());
+        ui.end_row();
+        ui.label("");
+        if ui
+            .add_enabled(
+                !self.frames.is_empty(),
+                egui::Button::new("Rename Current Frames"),
+            )
+            .on_hover_text("Give every frame in the Job Manager a name from this pattern")
+            .clicked()
+        {
+            self.rename_frames_from_pattern();
+            changed = true;
+        }
+        ui.end_row();
+        changed
+    }
+
+    /// Name every frame from the Frame Naming pattern, in Job Manager order.
+    pub(super) fn rename_frames_from_pattern(&mut self) {
+        let start = self.frame_naming.start_at;
+        let max_cur = start.saturating_add(self.frames.len().saturating_sub(1) as u32);
+        for (idx, f) in self.frames.iter_mut().enumerate() {
+            f.name = self
+                .frame_naming
+                .format_name(start.saturating_add(idx as u32), max_cur);
+        }
+        self.status = format!("Renamed {} frame(s).", self.frames.len());
+    }
+
+    /// Options ▸ Interface. Returns true when a preference changed.
+    fn options_interface(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.label("Loupe zoom");
+        ui.horizontal(|ui| {
+            let range = crate::persist::LOUPE_ZOOM_RANGE;
+            let mut z = self.loupe_zoom;
+            ui.spacing_mut().slider_width = 140.0;
+            let a = ui
+                .add(egui::Slider::new(&mut z, range.clone()).show_value(false))
+                .changed();
+            let b = typed_f32(ui, "opt_loupe_zoom", &mut z, range, 1, 40.0);
+            ui.label("×");
+            if a || b {
+                self.loupe_zoom = z;
+                changed = true;
+            }
+        })
+        .response
+        .on_hover_text("Magnification of the Loupe's Magnify view");
+        ui.end_row();
+        ui.label("Touchscreen Mode");
+        changed |= ui
+            .checkbox(
+                &mut self.touchscreen_mode,
+                "Larger buttons and text for touch screens",
+            )
+            .changed();
+        ui.end_row();
+        ui.label("Frame numbers");
+        egui::ComboBox::from_id_salt("opt_frame_corners")
+            .selected_text(self.frame_number_corners.label())
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for c in crate::state::FrameNumberCorners::ALL {
+                    changed |= ui
+                        .selectable_value(&mut self.frame_number_corners, c, c.label())
+                        .changed();
+                }
+            });
+        ui.end_row();
+        ui.label("Software Dust");
+        changed |= ui
+            .checkbox(
+                &mut self.auto_soft_dust_correct_on_scan,
+                "Switch from Mark to Correct when scanning",
+            )
+            .changed();
+        ui.end_row();
+        changed
+    }
+
+    /// Options ▸ File Input. Returns true when a preference changed.
+    fn options_input(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.label("Camera RAW white balance");
+        egui::ComboBox::from_id_salt("opt_raw_wb")
+            .selected_text(self.raw_white_balance.label())
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for m in crate::state::RawWhiteBalance::ALL {
+                    changed |= ui
+                        .selectable_value(&mut self.raw_white_balance, m, m.label())
+                        .changed();
+                }
+            })
+            .response
+            .on_hover_text(
+                "How camera RAW files are developed when opened. As Shot uses \
+                 the white balance the camera recorded; None keeps the sensor's \
+                 own channel levels, useful for film negatives you balance \
+                 later. Takes effect for files opened after the change.",
+            );
+        ui.end_row();
+        changed
+    }
+
+    /// Options ▸ File Output: compression of the written files. Returns true when a
+    /// preference changed.
+    fn options_output(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.label("TIFF compression");
+        egui::ComboBox::from_id_salt("opt_tiff_comp")
+            .selected_text(self.output.tiff_compression.label())
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for c in crate::state::TiffCompPref::ALL {
+                    changed |= ui
+                        .selectable_value(&mut self.output.tiff_compression, c, c.label())
+                        .changed();
+                }
+            });
+        ui.end_row();
+        ui.label("DNG compression");
+        egui::ComboBox::from_id_salt("opt_dng_comp")
+            .selected_text(self.output.dng_compression.label())
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for c in crate::state::DngCompPref::ALL {
+                    changed |= ui
+                        .selectable_value(&mut self.output.dng_compression, c, c.label())
+                        .changed();
+                }
+            });
+        ui.end_row();
+        // JPEG 2000 (file output spec §5a): lossless, or lossy by quality, ratio or target
+        // size, with the ranges given there
+        ui.label("JPEG 2000");
+        changed |= ui
+            .checkbox(&mut self.output.jp2.lossless, "Lossless")
+            .changed();
+        ui.end_row();
+        if !self.output.jp2.lossless {
+            use fileout::jp2::{QUALITY_RANGE, RATIO_RANGE, SIZE_KB_RANGE};
+            ui.label("JPEG 2000 lossy");
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("opt_jp2_lossy")
+                    .selected_text(self.output.jp2.lossy.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for m in crate::state::Jp2Lossy::ALL {
+                            changed |= ui
+                                .selectable_value(&mut self.output.jp2.lossy, m, m.label())
+                                .changed();
+                        }
+                    });
+                let j = &mut self.output.jp2;
+                changed |= match j.lossy {
+                    crate::state::Jp2Lossy::Quality => {
+                        let mut q = u32::from(j.quality);
+                        let c = typed_u32(
+                            ui,
+                            "opt_jp2_q",
+                            &mut q,
+                            u32::from(QUALITY_RANGE.0)..=u32::from(QUALITY_RANGE.1),
+                            44.0,
+                        );
+                        j.quality = q as u8;
+                        c
+                    }
+                    crate::state::Jp2Lossy::Ratio => {
+                        ui.label("1 :");
+                        typed_u32(
+                            ui,
+                            "opt_jp2_r",
+                            &mut j.ratio,
+                            RATIO_RANGE.0..=RATIO_RANGE.1,
+                            50.0,
+                        )
+                    }
+                    crate::state::Jp2Lossy::Size => {
+                        let c = typed_u32(
+                            ui,
+                            "opt_jp2_kb",
+                            &mut j.size_kb,
+                            SIZE_KB_RANGE.0..=SIZE_KB_RANGE.1,
+                            64.0,
+                        );
+                        ui.label("KB");
+                        c
+                    }
+                };
+            });
+            ui.end_row();
+        }
+        changed
     }
 
     pub(super) fn to_prefs(&self) -> crate::persist::Prefs {
@@ -4346,13 +4409,17 @@ impl App {
             dim_ppcm: self.ppi_unit_ppcm,
             find_sort: self.find_prefs.sort as u8,
             find_inset: self.find_prefs.inset,
-            find_custom_mm: self.find_prefs.custom_mm,
+            custom_formats: self.custom_formats.clone(),
+            curve_presets: self.curve_presets.clone(),
             find_aspect_tolerance: self.find_prefs.aspect_tolerance,
             zoom_fit_inset: self.find_prefs.zoom_fit_inset,
             densito_unit: self.densito_unit,
             densito_radius: self.densito_radius,
             touchscreen_mode: self.touchscreen_mode,
             loupe_on: self.loupe_on,
+            loupe_magnify: self
+                .loupe_before_tools
+                .map_or(self.loupe_magnify, |(_, m)| m),
             loupe_zoom: self.loupe_zoom,
             auto_soft_dust_correct_on_scan: self.auto_soft_dust_correct_on_scan,
             frame_number_corners: self.frame_number_corners,
@@ -4798,6 +4865,163 @@ fn add_symbol_fallback(ctx: &egui::Context) {
 }
 
 /// Hover text for a numbering order (our wording).
+/// Width of the Options window's page, and of its label column.
+const OPTIONS_W: f32 = 520.0;
+const OPTIONS_LABEL_W: f32 = 150.0;
+
+/// The pages of the Options window, in tab order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OptionsTab {
+    Automatic,
+    FrameNaming,
+    Interface,
+    FileInput,
+    FileOutput,
+}
+
+impl OptionsTab {
+    const ALL: [OptionsTab; 5] = [
+        OptionsTab::Automatic,
+        OptionsTab::FrameNaming,
+        OptionsTab::Interface,
+        OptionsTab::FileInput,
+        OptionsTab::FileOutput,
+    ];
+    fn title(self) -> &'static str {
+        match self {
+            OptionsTab::Automatic => "Automatic",
+            OptionsTab::FrameNaming => "Frame Naming",
+            OptionsTab::Interface => "Interface",
+            OptionsTab::FileInput => "File Input",
+            OptionsTab::FileOutput => "File Output",
+        }
+    }
+    /// One line under the tabs saying what the page is for.
+    fn blurb(self) -> &'static str {
+        match self {
+            OptionsTab::Automatic => "How Find Frames and Auto Fit place frames.",
+            OptionsTab::FrameNaming => "Names given to new frames, and to files when scanned.",
+            OptionsTab::Interface => "The Loupe, touch use and on-screen markings.",
+            OptionsTab::FileInput => "How opened files are read.",
+            OptionsTab::FileOutput => "Compression of the files written by Scan and Batch Scan.",
+        }
+    }
+}
+
+/// A typed percentage from −[`INSET_LIMIT`] to +[`INSET_LIMIT`], one decimal, with its tip.
+fn percent_row(ui: &mut egui::Ui, id: &str, v: &mut f32, tip: &str) {
+    ui.horizontal(|ui| {
+        typed_f32(ui, id, v, -INSET_LIMIT..=INSET_LIMIT, 1, 52.0);
+        ui.label("%");
+    })
+    .response
+    .on_hover_text(tip);
+}
+
+/// The cells of a 3 × 2 grid of frames in the order `o` visits them, as (column, row).
+/// The first letter pair of the order's code is the direction inside a column or row, the
+/// second the order of the columns or rows (frame-finding spec §2 "Sorting").
+fn sort_order_cells(o: imgproc::frames::SortOrder) -> Vec<(usize, usize)> {
+    let code = o.label().as_bytes();
+    let (inner, outer) = ((code[0], code[1]), (code[2], code[3]));
+    let fwd = |a: u8, n: usize, i: usize| {
+        if matches!(a, b'L' | b'T') {
+            i
+        } else {
+            n - 1 - i
+        }
+    };
+    let (cols, rows) = (3, 2);
+    let mut v = Vec::with_capacity(cols * rows);
+    if matches!(inner.0, b'T' | b'B') {
+        // down or up each column, columns in the outer order
+        for c in 0..cols {
+            for r in 0..rows {
+                v.push((fwd(outer.0, cols, c), fwd(inner.0, rows, r)));
+            }
+        }
+    } else {
+        // along each row, rows in the outer order
+        for r in 0..rows {
+            for c in 0..cols {
+                v.push((fwd(inner.0, cols, c), fwd(outer.0, rows, r)));
+            }
+        }
+    }
+    v
+}
+
+/// A Frame Sorting choice drawn as a picture: six small frames and the path through them,
+/// from a dot at the first frame to an arrowhead at the last (our own drawing).
+fn sort_order_button(ui: &mut egui::Ui, o: imgproc::frames::SortOrder, on: bool) -> egui::Response {
+    let size = if ui.ctx().zoom_factor() > 1.05 {
+        Vec2::new(56.0, 42.0)
+    } else {
+        Vec2::new(46.0, 34.0)
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter();
+    let accent = Color32::from_rgb(56, 189, 248);
+    let bg = if on {
+        Color32::from_rgb(56, 110, 186)
+    } else if resp.hovered() {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else {
+        Color32::from_gray(48)
+    };
+    p.rect_filled(rect, CornerRadius::same(4), bg);
+    if on {
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, Color32::from_rgb(100, 170, 255)),
+            StrokeKind::Inside,
+        );
+    }
+    let inner = rect.shrink2(Vec2::new(5.0, 4.0));
+    let (cw, ch) = (inner.width() / 3.0, inner.height() / 2.0);
+    let centre = |c: usize, r: usize| {
+        Pos2::new(
+            inner.left() + (c as f32 + 0.5) * cw,
+            inner.top() + (r as f32 + 0.5) * ch,
+        )
+    };
+    let frame_col = if on {
+        Color32::from_gray(200)
+    } else {
+        Color32::from_gray(110)
+    };
+    for c in 0..3 {
+        for r in 0..2 {
+            let f = Rect::from_center_size(centre(c, r), Vec2::new(cw - 3.0, ch - 3.0));
+            p.rect_stroke(
+                f,
+                CornerRadius::same(1),
+                Stroke::new(1.0, frame_col),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    let path: Vec<Pos2> = sort_order_cells(o)
+        .into_iter()
+        .map(|(c, r)| centre(c, r))
+        .collect();
+    let line = if on { Color32::WHITE } else { accent };
+    p.add(egui::Shape::line(path.clone(), Stroke::new(1.6, line)));
+    p.circle_filled(path[0], 2.4, line);
+    if let [.., a, b] = path[..] {
+        let d = (b - a).normalized();
+        let n = Vec2::new(-d.y, d.x);
+        let tip = b + d * 1.5;
+        p.add(egui::Shape::convex_polygon(
+            vec![tip, tip - d * 5.0 + n * 3.2, tip - d * 5.0 - n * 3.2],
+            line,
+            Stroke::NONE,
+        ));
+    }
+    resp
+}
+
 fn sort_hint(o: imgproc::frames::SortOrder) -> &'static str {
     use imgproc::frames::SortOrder::*;
     match o {
@@ -5092,5 +5316,28 @@ mod tests {
         // Rotated scanner orientation (240 × 360) with swapped 16:9 (9/16) -> width-limited (202.5 × 360)
         let (w, h) = inscribe_aspect(240.0, 360.0, 9.0 / 16.0);
         assert!((w - 202.5).abs() < 1e-3 && (h - 360.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn sort_pictures_follow_the_order_codes() {
+        use imgproc::frames::SortOrder;
+        // (column, row) on the 3 x 2 picture grid
+        assert_eq!(
+            super::sort_order_cells(SortOrder::Tblr),
+            vec![(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]
+        );
+        assert_eq!(
+            super::sort_order_cells(SortOrder::Lrbt),
+            vec![(0, 1), (1, 1), (2, 1), (0, 0), (1, 0), (2, 0)]
+        );
+        assert_eq!(super::sort_order_cells(SortOrder::Btrl)[0], (2, 1));
+        assert_eq!(super::sort_order_cells(SortOrder::Rltb)[0], (2, 0));
+        for o in SortOrder::ALL {
+            let mut v = super::sort_order_cells(o);
+            v.sort();
+            assert_eq!(v.len(), 6, "{o:?} visits every frame once");
+            v.dedup();
+            assert_eq!(v.len(), 6);
+        }
     }
 }

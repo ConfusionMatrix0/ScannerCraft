@@ -3,19 +3,18 @@
 //! The Densitometer panel is gone. Its readings (R, G, B and K before → after), the loupe
 //! and the Radius live in the Loupe, a window docked at the lower left of the preview. The
 //! cursor position, the Unit and the Show / Set black and white point buttons live in a
-//! status bar under the preview. Sharpening and the dust tools reuse the
-//! Loupe: while one of their panels is expanded, the Loupe is switched on, enlarged and
-//! magnified at the Preferences ▸ Loupe zoom.
+//! status bar under the preview. The Loupe has two views in one window, Measure (pixel
+//! cells, Radius) and Magnify (the Preferences ▸ Loupe zoom), and can be locked on a
+//! point. Sharpening and the dust tools reuse it: when one of their panels opens, the
+//! Loupe is switched on in the Magnify view; the user may close it all the same.
 
 use super::panels::{
     CHANNEL_COLORS, UNITS, icon_small, icon_toggle, icon_toggle_sense, radius_label,
 };
 use super::*;
 
-/// The Loupe's view: the measuring size, and the enlarged size for detail tools.
-/// About as tall as the readings column beside it (four rows, swatches, Radius).
-const LOUPE_SMALL: f32 = 144.0;
-const LOUPE_LARGE: f32 = 260.0;
+/// The Loupe's view, one size for both the Measure and the Magnify view (ui spec §5a).
+const LOUPE_SIZE: f32 = 260.0;
 /// Magnified pixels across the measuring view (odd, so one sits in the centre).
 const LOUPE_CELLS: i64 = 11;
 /// One readings row: color, channel letter, and (before, after) text if measured.
@@ -23,11 +22,6 @@ type ReadingRow<'a> = (Color32, &'a str, Option<(String, String)>);
 /// Width of the readings column beside the view, and the gap between them.
 const READINGS_W: f32 = 112.0;
 const GAP: f32 = 8.0;
-
-/// Tools whose expanded panel switches the Loupe on and enlarges it (ui spec §5a).
-pub(super) fn enlarges_loupe(t: Tool) -> bool {
-    matches!(t, Tool::Usm | Tool::IrDust | Tool::SoftDust)
-}
 
 impl App {
     /// The status bar under the preview: X, Y and Unit at the left; the Show and Set
@@ -267,32 +261,66 @@ impl App {
         None
     }
 
-    /// Called from an expanded Sharpening or dust panel: switch the Loupe on (if the user
-    /// had it off) and enlarge it this frame.
+    /// Called from an expanded Sharpening or dust panel: this frame, a detail tool wants
+    /// the Loupe's Magnify view. `loupe_window` turns the Loupe on when the first such
+    /// panel opens, unless the user closed it while one was open (ui spec §5a).
     pub(super) fn want_large_loupe(&mut self) {
-        self.loupe_on = true;
         self.loupe_large = true;
+    }
+
+    /// Lock the Loupe on the point it shows, or let it follow the pointer again.
+    pub(super) fn toggle_loupe_lock(&mut self) {
+        self.loupe_locked = !self.loupe_locked;
+        self.status = if self.loupe_locked {
+            "Loupe locked on this point (press L or click the lock to release it).".into()
+        } else {
+            "Loupe follows the pointer again.".into()
+        };
+    }
+
+    /// Open and close the Loupe as detail-tool panels open and close (ui spec §5a): the
+    /// first panel to open switches it on in the Magnify view; when the last one closes,
+    /// the Loupe goes back to how it was. Closing the Loupe meanwhile is respected.
+    fn loupe_follow_tools(&mut self) {
+        let tools = self.loupe_large;
+        if tools && !self.loupe_tools_prev {
+            if !self.loupe_dismissed {
+                self.loupe_before_tools = Some((self.loupe_on, self.loupe_magnify));
+                self.loupe_on = true;
+                self.loupe_magnify = true;
+            }
+        } else if !tools && self.loupe_tools_prev {
+            if let Some((on, magnify)) = self.loupe_before_tools.take() {
+                // a Loupe the user closed by hand meanwhile stays closed
+                if self.loupe_on {
+                    self.loupe_on = on;
+                }
+                self.loupe_magnify = magnify;
+            }
+            self.loupe_dismissed = false;
+        }
+        self.loupe_tools_prev = tools;
     }
 
     /// The Loupe, embedded in the lower-left corner of `preview` (the preview area above
     /// the status bar, right of the tool strip): flush against both, in the panel colors,
-    /// with a fixed size, so it neither floats nor stretches across the window.
+    /// with a fixed size, so it neither floats nor stretches across the window. One size
+    /// for both views (Measure and Magnify), switched in its header (ui spec §5a).
     pub(super) fn loupe_window(&mut self, ui: &egui::Ui, preview: Rect) {
+        self.loupe_follow_tools();
         if !self.loupe_on {
-            self.loupe_expanded = false;
+            self.loupe_locked = false;
             return;
+        }
+        // a locked Loupe keeps measuring its point as the picture changes
+        if self.loupe_locked && self.densito.is_some() {
+            self.sample_densitometer(self.densito_at);
         }
         // the film-base view while Pick film base is active (negative spec §5.4b)
         let base_view = self.pipette == super::Pipette::FilmBase;
-        if base_view {
-            self.loupe_large = false;
-            self.loupe_expanded = false;
-        }
-        // enlarged by an expanded Sharpening or dust panel, or by the Expand button
         let tools = self.loupe_large;
-        self.loupe_large |= self.loupe_expanded;
-        let large = self.loupe_large;
-        let view = if large { LOUPE_LARGE } else { LOUPE_SMALL };
+        let magnify = self.loupe_magnify && !base_view;
+        let view = LOUPE_SIZE;
         let width = view + GAP + READINGS_W;
         let fill = ui.visuals().panel_fill;
         let edge = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -308,44 +336,12 @@ impl App {
                         ui.set_width(width);
                         ui.horizontal(|ui| {
                             ui.strong("Loupe");
-                            if large {
+                            if magnify {
                                 ui.weak(format!("{:.0}×", self.loupe_zoom));
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let close_tip = if tools {
-                                        "Collapse Sharpening and the dust tools and close the Loupe"
-                                    } else {
-                                        "Close the Loupe"
-                                    };
-                                    if icon_small(ui, Icon::Cancel, close_tip).clicked() {
-                                        self.loupe_on = false;
-                                        self.loupe_expanded = false;
-                                        if tools {
-                                            self.collapse_detail_tools = true;
-                                        }
-                                    }
-                                    if large {
-                                        // back to the measuring Loupe: collapse the tools
-                                        // that enlarged it, keep the Loupe on
-                                        let back_tip = if tools {
-                                            "Collapse Sharpening and the dust tools and go back to the measuring Loupe"
-                                        } else {
-                                            "Go back to the measuring Loupe"
-                                        };
-                                        if icon_small(ui, Icon::Densitometer, back_tip).clicked() {
-                                            self.loupe_expanded = false;
-                                            if tools {
-                                                self.collapse_detail_tools = true;
-                                            }
-                                        }
-                                    } else if icon_small(ui, Icon::Expand, "Enlarge the Loupe")
-                                        .clicked()
-                                    {
-                                        self.loupe_expanded = true;
-                                    }
-                                },
+                                |ui| self.loupe_header_buttons(ui, tools, base_view, magnify),
                             );
                         });
                         ui.add_space(2.0);
@@ -353,7 +349,7 @@ impl App {
                             ui.spacing_mut().item_spacing.x = GAP;
                             if base_view {
                                 self.loupe_view_base(ui, view);
-                            } else if large {
+                            } else if magnify {
                                 self.loupe_view_large(ui, view);
                             } else {
                                 self.loupe_view_cells(ui, view);
@@ -363,7 +359,7 @@ impl App {
                                 if base_view {
                                     self.loupe_base_readings(ui);
                                 } else {
-                                    self.loupe_readings(ui);
+                                    self.loupe_readings(ui, magnify);
                                 }
                             });
                         });
@@ -376,8 +372,63 @@ impl App {
         p.line_segment([r.right_top(), r.right_bottom()], edge);
     }
 
+    /// The Loupe header's buttons, laid out right to left: Close, Lock, then the
+    /// Magnify / Measure view toggle.
+    fn loupe_header_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        tools: bool,
+        base_view: bool,
+        magnify: bool,
+    ) {
+        if icon_small(ui, Icon::Cancel, "Close the Loupe").clicked() {
+            self.loupe_on = false;
+            if tools {
+                self.loupe_dismissed = true;
+            }
+        }
+        let (lock_icon, lock_tip) = if self.loupe_locked {
+            (
+                Icon::Locked,
+                "Locked on this point. Click or press L to follow the pointer again",
+            )
+        } else {
+            (
+                Icon::Unlocked,
+                "Lock the Loupe on a point: press L, or middle-click, while pointing at it",
+            )
+        };
+        if icon_toggle(ui, lock_icon, self.loupe_locked, lock_tip).clicked() {
+            self.toggle_loupe_lock();
+        }
+        ui.separator();
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let (m, d) = ui
+            .add_enabled_ui(!base_view, |ui| {
+                let m = icon_toggle(
+                    ui,
+                    Icon::Loupe,
+                    magnify,
+                    "Magnify: a smooth close-up at the Loupe zoom",
+                );
+                let d = icon_toggle(
+                    ui,
+                    Icon::Densitometer,
+                    !magnify,
+                    "Measure: single pixels, averaged over the Radius",
+                );
+                (m.clicked(), d.clicked())
+            })
+            .inner;
+        if m {
+            self.loupe_magnify = true;
+        } else if d {
+            self.loupe_magnify = false;
+        }
+    }
+
     /// R, G, B and K before → after, the swatches and Radius.
-    fn loupe_readings(&mut self, ui: &mut egui::Ui) {
+    fn loupe_readings(&mut self, ui: &mut egui::Ui, magnify: bool) {
         let reading = self.densito;
         // one monospace line per row, every value four characters wide, so the columns
         // line up exactly ("R  255 →  250", "K   12% →  14%")
@@ -436,8 +487,8 @@ impl App {
                 );
             }
         }
-        // the enlarged Loupe (Sharpening, dust) is for looking, not measuring
-        if self.loupe_large {
+        // the Magnify view is for looking, not measuring: Radius belongs to Measure
+        if magnify {
             return;
         }
         ui.add_space(6.0);

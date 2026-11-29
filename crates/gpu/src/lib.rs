@@ -105,7 +105,8 @@ struct PostParams {
     highlights: f32,
     sat_amount: f32,
     sat_protect: u32,
-    _pad0: u32,
+    /// Refine Saturation 0..1 (curves spec §3d).
+    curve_refine: f32,
     _pad1: u32,
     obb_c: [f32; 4],
     obb_r: [f32; 4],
@@ -315,6 +316,23 @@ pub struct GpuIrDustInput<'a> {
     pub key: &'a str,
 }
 
+impl GpuPreview {
+    /// Upload the Curves tables for the next post pass and set its flag (bit 4); returns
+    /// Refine Saturation (1.0 when there are no curves). Curves spec §3c, §3d.
+    fn upload_curves(&self, curves: Option<&imgproc::curves::Curves>, flags: &mut u32) -> f32 {
+        let Some(c) = curves else {
+            return 1.0;
+        };
+        let t = c.tables();
+        let packed = pack_lut3(&t.rgb);
+        self.ctx
+            .queue
+            .write_buffer(&self.curve_lut_buf, 0, bytemuck::cast_slice(&packed));
+        *flags |= 16;
+        t.refine_saturation as f32
+    }
+}
+
 pub(crate) fn pack_lut3(tables: &[Vec<u16>; 3]) -> Vec<u32> {
     let mut out = Vec::with_capacity(3 * 32768);
     for t in tables {
@@ -496,6 +514,8 @@ pub struct GpuPreview {
     base_lut_buf: wgpu::Buffer,
     frame_tone_lut_buf: wgpu::Buffer,
     frame_grad_lut_buf: wgpu::Buffer,
+    /// Curves tables for the post pass (curves spec §3c).
+    curve_lut_buf: wgpu::Buffer,
     film_lut_buf: wgpu::Buffer,
     kernel_buf: wgpu::Buffer,
     detail_range_buf: wgpu::Buffer,
@@ -608,6 +628,7 @@ impl GpuPreview {
                 bgl_tex_f32_unfilt(2),
                 bgl_storage_tex(3, wgpu::TextureFormat::Rgba16Uint),
                 bgl_storage_tex(4, wgpu::TextureFormat::Rgba8Unorm),
+                bgl_storage_ro(5),
             ],
         });
         let post_pipeline = mk_cp("post_basic", &post_bgl, &tone_shader, "post_basic");
@@ -743,6 +764,7 @@ impl GpuPreview {
         let base_lut_buf = mk_sto("base_lut", lut_bytes);
         let frame_tone_lut_buf = mk_sto("frame_tone_lut", lut_bytes);
         let frame_grad_lut_buf = mk_sto("frame_grad_lut", lut_bytes);
+        let curve_lut_buf = mk_sto("curve_lut", lut_bytes);
         let film_lut_buf = mk_sto("film_lut", 33 * 33 * 33 * 4 * std::mem::size_of::<f32>());
         let kernel_buf = mk_sto("detail_kernel", 64 * std::mem::size_of::<f32>());
         let detail_range_buf = mk_sto("detail_range", 2 * std::mem::size_of::<u32>());
@@ -782,6 +804,7 @@ impl GpuPreview {
             base_lut_buf,
             frame_tone_lut_buf,
             frame_grad_lut_buf,
+            curve_lut_buf,
             film_lut_buf,
             kernel_buf,
             detail_range_buf,
@@ -1843,8 +1866,9 @@ impl GpuPreview {
             };
             (amt != 1.0).then_some((amt as f32, s.protect))
         });
+        let curves_opt = frame_chain.curves.as_ref().filter(|c| !c.is_identity());
         let post_key = format!(
-            "{pre_key}|{basic_opt:?}|{sat_opt:?}|{:?}|{:?}|{:?}|{:?}",
+            "{pre_key}|{basic_opt:?}|{sat_opt:?}|{curves_opt:?}|{:?}|{:?}|{:?}|{:?}",
             frame_chain.sharpen, frame_chain.grain, frame_chain.clone_stamps, rotation
         );
         let post_changed = self.last_post_key.as_deref() != Some(post_key.as_str());
@@ -1873,6 +1897,7 @@ impl GpuPreview {
             } else {
                 (1.0, 0)
             };
+            let curve_refine = self.upload_curves(curves_opt, &mut flags);
             let qp = PostParams {
                 src_w,
                 src_h,
@@ -1896,7 +1921,7 @@ impl GpuPreview {
                 highlights,
                 sat_amount,
                 sat_protect,
-                _pad0: 0,
+                curve_refine,
                 _pad1: 0,
                 obb_c,
                 obb_r,
@@ -1938,6 +1963,10 @@ impl GpuPreview {
                             resource: wgpu::BindingResource::TextureView(
                                 &self.display_tex.as_ref().unwrap().1,
                             ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: self.curve_lut_buf.as_entire_binding(),
                         },
                     ],
                 });
@@ -2772,7 +2801,7 @@ impl GpuPreview {
                 highlights: 0.0,
                 sat_amount: 1.0,
                 sat_protect: 0,
-                _pad0: 0,
+                curve_refine: 1.0,
                 _pad1: 0,
                 obb_c: [0.0; 4],
                 obb_r: [1.0, 0.0, 0.0, 0.0],
@@ -2861,6 +2890,10 @@ impl GpuPreview {
                             resource: wgpu::BindingResource::TextureView(
                                 &self.display_tex.as_ref().unwrap().1,
                             ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: self.curve_lut_buf.as_entire_binding(),
                         },
                     ],
                 });
@@ -3158,6 +3191,10 @@ impl GpuPreview {
             } else {
                 (1.0, 0)
             };
+            let curve_refine = self.upload_curves(
+                fc.curves.as_ref().filter(|c| !c.is_identity()),
+                &mut post_flags,
+            );
             let qp = PostParams {
                 src_w,
                 src_h,
@@ -3181,7 +3218,7 @@ impl GpuPreview {
                 highlights,
                 sat_amount,
                 sat_protect,
-                _pad0: 0,
+                curve_refine,
                 _pad1: 0,
                 obb_c: f_obb_c,
                 obb_r: f_obb_r,
@@ -3223,6 +3260,10 @@ impl GpuPreview {
                             resource: wgpu::BindingResource::TextureView(
                                 &self.display_tex.as_ref().unwrap().1,
                             ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: self.curve_lut_buf.as_entire_binding(),
                         },
                     ],
                 });
