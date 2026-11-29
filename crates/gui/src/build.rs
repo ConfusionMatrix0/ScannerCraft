@@ -862,7 +862,17 @@ mod tests {
         ) else {
             return;
         };
-        let db = load_base_film_db();
+        // A test binary sits in target/*/deps, where the app's search does not reach the
+        // workspace's profiles.filmdb; without it Kodak Portra 400 is missing.
+        let ws_db = concat!(env!("CARGO_MANIFEST_DIR"), "/../../profiles.filmdb");
+        let db = match FilmProfileDb::load_file(std::path::Path::new(ws_db)) {
+            Ok(d) if std::env::var_os("SCANNERCRAFT_FILMDB").is_none() => {
+                let mut db = FilmProfileDb::new();
+                db.merge(d);
+                db
+            }
+            _ => load_base_film_db(),
+        };
         let (raw, _) = fileout::load_with_infrared(std::path::Path::new(&path)).unwrap();
         let prescan = imgproc::geometry::scale(
             &raw,

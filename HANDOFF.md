@@ -1,7 +1,23 @@
 # Session handoff (2026-11-28, synced after the half-frame Auto Fit fix)
 
-**Next job:** negative Q9, why the reference software's blues are more saturated (see "Open spec
-questions pass" below), then the remaining A/C/D questions spec by spec.
+**Next job:** the remaining A/C/D open spec questions, spec by spec (see "Open spec
+questions pass" below).
+
+## Latest work: negative Q9, the reference software's bluer look (2026-11-28)
+
+- Measured on the Portra 400 frame with our chain run on the reference software's own raw
+  (pixel-aligned with its output). It is a grey-axis tilt, not saturation: ours is
+  6–8 b* yellower in shadows and lower mid-tones, because our red and green are lighter
+  there (blue matches). Same tilt with our generic curve; not caused by the stock fitting
+  or auto-neutralise. Details in negative spec Q9.
+- **User decision: keep ours.** No pipeline change.
+- `gui` test `color_raw_compare` now loads the workspace `profiles.filmdb` (a test binary
+  did not find it, so Kodak Portra 400 was silently missing). New diagnostics in
+  `crates/fileout/examples`: `color_compare` (Lab by hue and by L* band), `chan_map`
+  (per-channel transfer), `side_by_side`.
+- Still open in Q9: placing the frame's clearest level on the stock curve. A shift tried
+  here removed the 3 L* lift of the lower mid-tones on this frame; the rebate film base
+  (§5.4b) covers it in the app when bare film is visible.
 
 For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
@@ -229,7 +245,7 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
   after the positive gamma, as the reference software applies them; display and color-space profiles
   keep the before-gamma rule (file input spec §5a). Checked on the E100 raw: colors match
   the reference software's output again. User-checked in the app (2026-11-28).
-- **Next:** negative Q9 (the reference software's more saturated blues), then the remaining A/C/D
+- ~~Negative Q9~~ **Done 2026-11-28** (kept ours, see above). **Next:** the remaining A/C/D
   questions spec by spec.
 
 ## Earlier milestones (2026-11-27 – 2026-11-28)

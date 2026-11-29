@@ -800,12 +800,34 @@ after infrared dust removal.
   open: how the reference software's own profile curves behave on such a frame; the reference software's lighter
   deep shadows. The color version is done for the generic profile (§5.2b, per-channel
   ranges, S-curve).
-- **Q9.** *Mostly resolved (§5.2c):* stock profiles store each layer's density span. Each
+- **Q9.** *Resolved except the toe placement (§5.2c):* stock profiles store each layer's density span. Each
   channel's frame density is taken back through that layer's curve. Still open:
   - where the frame's clearest level sits on the stock's curve. Measuring the true film
     base on the unexposed rebate between frames would place an overexposed frame correctly
     (design in §5.4b);
-  - why the reference software's blues are more saturated.
+  - why the reference software's blues are more saturated. **Measured 2026-11-28** on the Portra 400
+    frame: our chain was run on the reference software's own raw of that frame, so the output is
+    pixel-aligned with its Portra 400 output (`gui` test `color_raw_compare`, compared with
+    the `fileout` example `color_compare`):
+    - **It is a grey-axis tilt, not a saturation difference.** Ours is 6–8 b* yellower than
+      the original in shadows and lower mid-tones (L* 10–60) and 3–4 b* less yellow in the
+      highlights (L* 80–100), with black and white neutral in both. The yellow cancels
+      blues: blue hues (240–330°) reach only 0.3–0.5× the reference software's chroma, while greens
+      are 1.3× stronger in ours.
+    - **Per channel:** through the mid-tones our blue matches the original (ours 100 →
+      101 of 255), but our red and green are lighter (100 → 83 and 89). At the top, the
+      original's blue is darker (ours 244 → 234), which makes its highlights warmer.
+    - **Not the stock fitting.** Our generic `<Standard>` curve shows the same tilt (b* +5 to
+      +15 in L* 10–50). Placing the frame's clearest level higher up the stock curve (the
+      toe question above) removes the 3 L* lift of the lower mid-tones but leaves the tilt
+      unchanged.
+    - **Not auto-neutralise.** Both use the grey-world gain of §5.3–5.4; it equalises the
+      frame mean, which the bright sky dominates, so the mid-tones keep their tilt.
+    - The original's own generic curve leans magenta-blue on this frame (a* +6 to +12,
+      b* down to −7), so its Portra 400 curves set the mid-tone balance per stock.
+    - **Decision (user, 2026-11-28): keep ours.** No mid-tone neutralisation is added; the
+      original's cooler mid-tones are a difference of look, not a defect to copy. A user
+      who wants them cooler uses the neutral pipette or Picture Settings.
 
 - **Q10.** *Mostly resolved [HW, 2026-11-27]:*
   - **Prescan vs final-scan raw levels:** verified on the GT-X980 (645 color negative, same
