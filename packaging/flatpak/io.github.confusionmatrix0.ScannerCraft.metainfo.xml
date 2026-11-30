@@ -4,7 +4,7 @@
   <name>ScannerCraft</name>
   <summary>Film and flatbed scanning for Epson GT-X980 / Perfection V800/V850</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-proprietary</project_license>
+  <project_license>MIT OR Apache-2.0</project_license>
   <description>
     <p>
       ScannerCraft is a cross-platform Rust scanning application for the Epson GT-X980 /

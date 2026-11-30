@@ -5,6 +5,28 @@ main when the user asks. Then the hardware items
 in `research/README.md` "Pending hardware checks" at the next scanner session; otherwise
 continue the component roadmap.
 
+## Local Flatpak build check (2026-11-29)
+
+- **Builds and starts [local, WSL]:** `flatpak-builder` on Freedesktop 25.08 with
+  `rust-stable`, from `d8753c4`, in the WSL distro `Ubuntu` (26.04; `flatpak` 1.16.6,
+  `flatpak-builder` 1.4.8, user installation). The first Flatpak build since `openjp2`,
+  `wgpu` and the raw decoder were added. No errors and no Rust warnings; bundle 10 MB.
+- Checked in the installed app: the three binaries, both `.filmdb` files,
+  `decoders/rawler.ron`, notices, licenses and icon are present; `ldd` finds every
+  library in the sandbox; `desktop-file-validate` passes; `scannercraft-cli --help` runs;
+  the GUI ran 25 s on Wayland with no panic and registered the `rawler` decoder.
+- Fixed: metainfo `project_license` was `LicenseRef-proprietary`, now `MIT OR Apache-2.0`
+  (`appstreamcli validate` passes; one info: `developer-info-missing`).
+- WSLg-only limits, not packaging faults: inside the sandbox wgpu falls back to `llvmpipe`
+  (`/dev/dxg` is visible but WSL's `/usr/lib/wsl/lib` is not), and the clipboard does not
+  start (WSLg lacks the Wayland data-control protocol; no X11 socket with Wayland present).
+- Local recipe: export `HEAD` with `git archive`, run `cargo vendor --locked` (Windows
+  cargo is fine), copy into `~/flatpak-test/src` on the WSL ext4 disk, then the commands
+  in `packaging/README.md`. Run Windows-side `wsl.exe` calls with `MSYS_NO_PATHCONV=1`
+  from Git Bash.
+- **Still open:** the GUI by eye; a scan through the Flatpak (udev rule on the host); a
+  native Linux desktop (Wayland and X11) with a real GPU; the CI Flatpak workflow run.
+
 ## Latest work: opened-file mode (2026-11-29)
 
 - When a file is opened instead of scanned (ui spec §5g): Scan becomes **Save**; Batch
@@ -524,7 +546,8 @@ interrupted prescan (both user-checked 2026-11-28; audit item above closed).
   - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
     the scanner session test plan. Both sections below are kept for reference only.
 - The **Flatpak** workflow is manual-only too (not even for `v*` tags); run it once before a
-  Linux release (it last passed before `openjp2` was added).
+  Linux release (it last passed before `openjp2` was added; a local build from `d8753c4`
+  passed on 2026-11-29, see "Local Flatpak build check").
 
 ## This session (2026-11-22, evening): slides and Kodachrome
 
