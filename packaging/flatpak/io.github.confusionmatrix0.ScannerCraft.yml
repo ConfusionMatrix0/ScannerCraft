@@ -13,7 +13,7 @@ finish-args:
   - --share=ipc
   # GPU acceleration for egui/wgpu
   - --device=dri
-  # Direct USB scanner access (/dev/bus/usb via nusb); host needs packaging/linux/70-scannercraft-epson.rules
+  # Direct USB scanner access (/dev/bus/usb via nusb); host needs SANE's udev rules or packaging/linux/70-scannercraft-epson.rules
   - --device=all
   # Default scan output folder; all other paths go through XDG Desktop Portal
   - --filesystem=xdg-pictures

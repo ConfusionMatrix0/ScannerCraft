@@ -49,13 +49,21 @@ ScannerCraft packages for Linux as a **Flatpak** (`io.github.confusionmatrix0.Sc
 X11 fallback, DRI GPU acceleration, XDG Desktop Portals, no network access, plus USB device
 access for the scanner).
 
-### 1. Host USB permission (`udev` rule, one-time)
+### 1. Host USB permission (`udev` rule, one-time, often not needed)
 
 ScannerCraft talks to the scanner over USB without root, both as a Flatpak and as a native
-build, so install the `udev` rule on the host so `nusb` can open the Epson GT-X980 / V800 /
-V850 (`04b8:0151`). The rule gives access to the user logged in at the machine (logind
-`uaccess`); it does not make the device writable by everyone. Keep the `70-` prefix: the
-rule only works if it sorts before `73-seat-late.rules`.
+build, so the logged-in user needs access to the Epson GT-X980 / V800 / V850 (`04b8:0151`).
+
+**Check first: SANE may already give you access.** The SANE library package (`libsane1` on
+Debian/Ubuntu, `sane-backends` elsewhere) lists `04b8:0151` in its udev hardware database,
+and systemd's standard `70-uaccess.rules` gives every scanner on that list to the user
+logged in at the machine. Most desktop installs have SANE, so try the scanner first; install
+the rule below only if ScannerCraft reports "USB: permission denied".
+
+Our `udev` rule does the same for systems without SANE. It gives access to the user logged
+in at the machine (logind `uaccess`), and to group `plugdev` (mode 0660) for sessions with no
+local seat, such as WSL 2; it does not make the device writable by everyone. Keep the `70-`
+prefix: the rule only works if it sorts before `73-seat-late.rules`.
 
 ```bash
 sudo cp packaging/linux/70-scannercraft-epson.rules /etc/udev/rules.d/
@@ -63,6 +71,11 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
 Unplug and replug the scanner (or power-cycle it) once after installing the rule.
+
+In WSL 2 (or any session without a local seat) the SANE route does not apply, because
+`uaccess` needs a seat. Either install the rule above and join `plugdev`, or, with SANE
+installed, join the `scanner` group, which SANE's own rule grants read-write access
+(`sudo usermod -aG scanner $USER`, then start a new session).
 
 ### 2. Building the Flatpak bundle locally
 

@@ -94,15 +94,21 @@ ScannerCraft for Linux (Portable Native Build)
      ./scannercraft-cli --help
 
 2. USB scanner permissions (one-time, for Epson GT-X980 / V800 / V850):
-   ScannerCraft talks directly to the scanner over USB without root. Install
-   the included udev rule so your logged-in user has access:
+   ScannerCraft talks directly to the scanner over USB without root.
+
+   Try the scanner first: if SANE is installed (libsane1 / sane-backends, on
+   most desktops), the system already gives the logged-in user access to this
+   scanner. Only if ScannerCraft reports "USB: permission denied", install the
+   included udev rule:
 
      sudo cp 70-scannercraft-epson.rules /etc/udev/rules.d/
      sudo udevadm control --reload-rules && sudo udevadm trigger
 
    Unplug and replug (or power-cycle) the scanner once after installing the
-   rule. Close any other scanning software (e.g. SANE front ends) before
-   scanning.
+   rule. Without a local seat (e.g. WSL 2), also join the plugdev group:
+     sudo usermod -aG plugdev $USER
+
+   Close any other scanning software (e.g. SANE front ends) before scanning.
 
 3. Graphics / display notes:
    ScannerCraft supports both Wayland and X11 and uses Vulkan via wgpu when

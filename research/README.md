@@ -71,6 +71,10 @@ checks" below), *a product decision for the user*, or *open for full coverage* (
   - On Linux, a udev rule grants access without root: the `uaccess` tag for a user at a
     local seat, plus group `plugdev` (mode 0660) for sessions without one, such as WSL 2
     (`packaging/linux/70-scannercraft-epson.rules`).
+  - [I] Where SANE's library is installed, the rule is redundant at a local seat: its udev
+    hardware database marks `04b8:0151` `libsane_matched=yes` (seen in Debian/Ubuntu
+    `libsane1` 1.1.1), and systemd's `70-uaccess.rules` tags such devices `uaccess`. Not
+    yet tried with the scanner attached on a host without our rule.
   - [I] On macOS, check that Image Capture doesn't claim the device.
 
 ## Subsystem roadmap

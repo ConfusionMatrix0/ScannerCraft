@@ -145,7 +145,7 @@ cargo test --workspace
 ```
 
 **Scanner access.** On Windows, ScannerCraft uses the still-image driver that Epson's driver package installs, so
-nothing needs changing. On Linux, install the udev rule once so the scanner can be opened without root; see
+nothing needs changing. On Linux, an installed SANE usually already gives you access; otherwise install the udev rule once so the scanner can be opened without root; see
 [packaging/README.md](packaging/README.md). Close other scanning software before scanning: two programs cannot share
 the scanner.
 
