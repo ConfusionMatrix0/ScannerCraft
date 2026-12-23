@@ -9,6 +9,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+scanner-core = { path = "crates/scanner-core" }
+scanners = { path = "crates/scanners" }
 scan-proto = { path = "crates/scan-proto" }
 scan-usb = { path = "crates/scan-usb" }
 imgproc = { path = "crates/imgproc" }

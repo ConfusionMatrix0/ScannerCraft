@@ -84,7 +84,7 @@ fn main() -> eframe::Result {
 
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("ScannerCraft – Epson Perfection V800/V850 / GT-X980")
+            .with_title("ScannerCraft")
             .with_inner_size([1500.0, 950.0])
             .with_min_inner_size([1000.0, 640.0]),
         wgpu_options,

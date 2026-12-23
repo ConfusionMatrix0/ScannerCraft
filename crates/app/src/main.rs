@@ -11,16 +11,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use log::info;
-use pipeline::RawPass;
-use scan_proto::settings::GammaMode;
-use scan_proto::{ColorMode, ScanSettings, Session, Source, StdDelay};
-use scan_usb::UsbTransport;
+use scanner_core::Source;
+use scanners::{Request, ScannerBackend, select};
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Film scanning for the Epson GT-X980 / Perfection V800/V850"
-)]
+#[command(version, about = "ScannerCraft film scanning and image processing")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -28,10 +23,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List attached scanners.
+    /// Show all registered models and support levels.
+    Models,
+    /// List attached scanners without opening them.
     List,
     /// Show status, identity and maximum bit depth.
-    Info,
+    Info {
+        /// Choose a registered model key or alias (see models).
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Make one scan pass and save it as a 16-bit TIFF.
     Scan(ScanArgs),
     /// Remove dust and scratches from a color scan using its infrared scan.
@@ -241,6 +242,9 @@ enum SourceArg {
 
 #[derive(clap::Args)]
 struct ScanArgs {
+    /// Choose a registered model key or alias (see models).
+    #[arg(long)]
+    device: Option<String>,
     /// Output sample depth: 16 (48-bit color) or 8 (24-bit color).
     #[arg(long, default_value_t = 16, value_parser = parse_depth)]
     bits: u8,
@@ -305,29 +309,39 @@ fn mm_to_px(mm: f64, dpi: u32) -> u32 {
     (mm / 25.4 * f64::from(dpi)).round().max(0.0) as u32
 }
 
-/// Open the scanner, recovering from an abandoned pass if needed (`scan_usb::open_scanner`).
-fn open() -> Result<Session<UsbTransport, StdDelay>> {
-    scan_usb::open_scanner().context("opening the scanner")
-}
-
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match Cli::parse().cmd {
-        Cmd::List => {
-            let found = scan_usb::find_scanners()?;
-            if found.is_empty() {
-                println!("No GT-X980 found.");
-            }
-            for f in found {
-                println!("{}", f.describe());
-            }
-            #[cfg(windows)]
-            for p in scan_usb::usbscan::find_paths() {
-                println!("still-image driver: {p}");
+        Cmd::Models => {
+            for model in scanner_core::MODELS {
+                println!(
+                    "{:<12} {:<18} {:<10} {}",
+                    model.key,
+                    model.status(),
+                    model.connection.to_string(),
+                    model.label()
+                );
             }
         }
-        Cmd::Info => {
-            let mut s = open()?;
+        Cmd::List => {
+            let devices = scan_usb::discovery::discover()?;
+            if devices.is_empty() {
+                println!("No registered USB scanner detected.");
+            }
+            for d in devices {
+                let m = d.model();
+                println!(
+                    "{}  {}  {}  {}  {}",
+                    m.key,
+                    m.connection,
+                    m.label(),
+                    d.transport(),
+                    m.status()
+                );
+            }
+        }
+        Cmd::Info { device } => {
+            let mut s = select(device.as_deref())?.open_epson()?;
             println!("driver: {}", s.transport_mut().driver());
             let status = s.device_status()?;
             let id = s.identity()?;
@@ -346,39 +360,48 @@ fn main() -> Result<()> {
 
 fn scan(a: ScanArgs) -> Result<()> {
     let source = match a.source {
-        SourceArg::Flatbed => Source::Flatbed,
-        SourceArg::Film => Source::Tpu,
-        SourceArg::Film2 => Source::Tpu2,
+        SourceArg::Flatbed => Source::Reflective,
+        SourceArg::Film => Source::Film,
+        SourceArg::Film2 => Source::Glass,
     };
-    if a.infrared && source != Source::Tpu {
-        bail!("infrared is only available on film area 1 (--source film)");
-    }
-    let settings = ScanSettings {
-        x_dpi: a.dpi,
-        y_dpi: a.dpi,
-        left: mm_to_px(a.x, a.dpi),
-        top: mm_to_px(a.y, a.dpi),
-        width: mm_to_px(a.width, a.dpi),
-        height: mm_to_px(a.height, a.dpi),
-        color: ColorMode::color_for(source),
-        depth: a.depth,
+    let request = Request {
         source,
-        speed: 0,
-        lines_per_block: 0, // chosen by the session
-        gamma: GammaMode::UserLinear,
+        dpi: a.dpi,
+        depth: a.depth,
+        area: (
+            mm_to_px(a.x, a.dpi),
+            mm_to_px(a.y, a.dpi),
+            mm_to_px(a.width, a.dpi),
+            mm_to_px(a.height, a.dpi),
+        ),
+        gain: 1.0,
+        infrared: false,
+        preview_side: None,
     };
-    if settings.width == 0 || settings.height == 0 {
-        bail!("scan area is empty at {} dpi", a.dpi);
+    let device = select(a.device.as_deref())?;
+    let caps = device
+        .model()
+        .capabilities
+        .context("No acquisition profile")?;
+    request.validate(caps)?;
+    if a.infrared {
+        Request {
+            infrared: true,
+            ..request
+        }
+        .validate(caps)?;
+    }
+    if let Some(gain) = a.multi_exposure {
+        Request { gain, ..request }.validate(caps)?;
     }
     info!(
-        "scanning {}×{} px at {} dpi",
-        settings.width, settings.height, a.dpi
+        "scanning {}x{} px at {} dpi",
+        request.area.2, request.area.3, a.dpi
     );
-
-    let mut session = open()?;
-    let color = run_pass(&mut session, &settings, a.raw.as_deref())?;
+    let mut backend = scanners::open(Some(&device))?;
+    let color = run_pass(backend.as_mut(), request, a.raw.as_deref())?;
     if !a.raw_ir {
-        fileout::save_tiff(&a.out, &color, settings.x_dpi, out_depth(a.bits))?;
+        fileout::save_tiff(&a.out, &color, a.dpi, out_depth(a.bits))?;
         println!("saved {}", a.out.display());
     }
 
@@ -386,37 +409,31 @@ fn scan(a: ScanArgs) -> Result<()> {
         // the gain on the linear tables lengthens the exposure (protocol spec §2 step 7;
         // ME spec Q1: measured ×2.02 and ×4.07 for gains 2 and 4)
         info!("long-exposure pass, gain {gain}");
-        let mut raw = RawPass::new(&settings);
-        if !session.scan_pass(&settings, gain, |i, d| raw.push(i, d))? {
-            raw.check_buffer()?;
-            bail!("scan cancelled");
-        }
-        let long = raw.into_image()?;
+        let long = run_pass(backend.as_mut(), Request { gain, ..request }, None)?;
         let out = with_suffix(&a.out, "-long");
-        fileout::save_tiff16(&out, &long, settings.x_dpi)?;
+        fileout::save_tiff16(&out, &long, a.dpi)?;
         println!("saved {}", out.display());
     }
 
     if a.infrared {
-        // Same area, source 3; everything else unchanged (protocol spec §2.2).
-        let ir = ScanSettings {
-            source: Source::TpuInfrared,
-            ..settings
+        let ir = Request {
+            infrared: true,
+            ..request
         };
         let raw = a.raw.as_deref().map(|p| with_suffix(p, "-ir"));
         info!("infrared pass");
-        let infrared = run_pass(&mut session, &ir, raw.as_deref())?;
+        let infrared = run_pass(backend.as_mut(), ir, raw.as_deref())?;
         if a.raw_ir {
             let opts = fileout::TiffOptions {
                 depth: out_depth(a.bits),
                 infrared: Some(&infrared),
-                ..fileout::TiffOptions::new(settings.x_dpi)
+                ..fileout::TiffOptions::new(a.dpi)
             };
             fileout::save(&a.out, &color, &opts)?;
             println!("saved {} (color + infrared)", a.out.display());
         } else {
             let out = with_suffix(&a.out, "-ir");
-            fileout::save_tiff16(&out, &infrared, settings.x_dpi)?;
+            fileout::save_tiff16(&out, &infrared, a.dpi)?;
             println!("saved {}", out.display());
         }
     }
@@ -424,38 +441,32 @@ fn scan(a: ScanArgs) -> Result<()> {
 }
 
 fn run_pass(
-    session: &mut Session<UsbTransport, StdDelay>,
-    settings: &ScanSettings,
+    backend: &mut dyn ScannerBackend,
+    request: Request,
     raw_out: Option<&Path>,
 ) -> Result<imgproc::Image16> {
-    // every infrared pass is preceded by the infrared re-arm, and one that still comes back
-    // as visible color is re-armed and retried once (protocol spec §2.3, §6.4)
-    let infrared = settings.source == Source::TpuInfrared;
-    if infrared && let Err(e) = session.rearm_infrared() {
-        log::warn!("re-arming infrared before the pass failed: {e}");
-    }
-    for attempt in 0..2 {
-        let mut raw = RawPass::new(settings);
-        let done = session.scan_pass(settings, 1.0, |i, d| raw.push(i, d))?;
-        if !done {
-            raw.check_buffer()?;
-            bail!("scan cancelled");
-        }
-        info!("received {} bytes", raw.received());
-        if let Some(path) = raw_out {
-            std::fs::write(path, raw.raw_bytes())
-                .with_context(|| format!("writing {}", path.display()))?;
-            info!("raw data saved to {}", path.display());
-        }
-        match raw.into_image() {
-            Err(pipeline::Error::NotInfrared(..)) if infrared && attempt == 0 => {
-                log::warn!("the infrared pass was not infrared; re-arming infrared and retrying");
-                session.rearm_infrared()?;
+    let mut saved = None;
+    let image = backend.acquire(
+        request,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut |event| {
+            if let scanners::Event::Transfer(bytes) = event {
+                info!("received {} bytes", bytes.len());
+                if let Some(path) = raw_out {
+                    saved = Some(
+                        std::fs::write(path, bytes)
+                            .with_context(|| format!("writing {}", path.display())),
+                    );
+                }
             }
-            r => return Ok(r?),
-        }
+            true
+        },
+    )?;
+    if let Some(path) = raw_out {
+        saved.context("Backend did not provide raw transfer data")??;
+        info!("raw data saved to {}", path.display());
     }
-    unreachable!("the second attempt always returns")
+    Ok(image)
 }
 
 fn clean(a: CleanArgs) -> Result<()> {

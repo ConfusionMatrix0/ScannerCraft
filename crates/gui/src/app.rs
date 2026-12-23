@@ -410,6 +410,9 @@ impl MaskEdit {
 
 pub struct App {
     workers: Workers,
+    selected_scanner: Option<scanners::Device>,
+    scanner_list: Option<Vec<scanners::Device>>,
+    scanner_error: Option<String>,
     /// Undo / Redo of the frames, their settings and Rot/Flip (Edit menu).
     history: crate::history::History,
     /// Identity of the image the history belongs to (a new image starts a new history).
@@ -695,6 +698,9 @@ impl App {
         let show_debug_log = debug_log.is_some();
         let mut app = Self {
             workers,
+            selected_scanner: None,
+            scanner_list: None,
+            scanner_error: None,
             history: Default::default(),
             history_source: None,
             reveal_tool: None,
@@ -996,7 +1002,12 @@ impl App {
         self.workers
             .cancel
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        if self.workers.task_tx.send(t).is_err() {
+        if self
+            .workers
+            .task_tx
+            .send((self.selected_scanner.clone(), t))
+            .is_err()
+        {
             self.status = "Error: scanner worker thread stopped unexpectedly.".into();
             return;
         }
@@ -2720,7 +2731,7 @@ impl App {
             (rw, rh)
         };
         let fit = (self.pane.x / zw).min(self.pane.y / zh);
-        crate::scanner::next_listed(fit * self.pixels_per_point)
+        self.next_prescan_ppi(fit * self.pixels_per_point)
     }
 
     /// Zoom into an explicit source-normalised rectangle (frames/prescan spec §2.4, §3.6).
@@ -2804,8 +2815,12 @@ impl App {
             self.status = "Make a prescan first before scanning an IR preview.".into();
             return;
         };
-        if self.holder == Holder::Reflective {
-            self.status = "Infrared pass is only available in Transparency mode.".into();
+        if !self
+            .scanner_caps()
+            .infrared
+            .contains(&crate::scanner::source(self.holder))
+        {
+            self.status = "Infrared is unavailable for this scan source.".into();
             return;
         }
         if src.from_scanner
@@ -3009,7 +3024,7 @@ impl App {
             (aw, ah)
         };
         let fit = (self.pane.x / aw).min(self.pane.y / ah);
-        crate::scanner::next_listed((fit * self.pixels_per_point).max(MIN_PRESCAN_DPI as f32))
+        self.next_prescan_ppi((fit * self.pixels_per_point).max(MIN_PRESCAN_DPI as f32))
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -3151,9 +3166,115 @@ impl App {
         }
     }
 
+    fn scanner_model(&self) -> &'static scanner_core::Model {
+        self.selected_scanner
+            .as_ref()
+            .map(scanners::Device::model)
+            .unwrap_or(&scanner_core::GT_X980)
+    }
+
+    fn scanner_caps(&self) -> &'static scanner_core::Capabilities {
+        self.scanner_model()
+            .capabilities
+            .expect("only scan-ready devices can be selected")
+    }
+
+    fn next_prescan_ppi(&self, ppi: f32) -> u32 {
+        self.scanner_caps().next_prescan(ppi).unwrap_or(300)
+    }
+
+    // Multi-scanner spec §2. Never change the target of a running scan.
+    fn scanner_menu(&mut self, ui: &mut egui::Ui) {
+        let refresh = ui.button("Refresh devices").clicked();
+        if refresh || self.scanner_list.is_none() {
+            match scanners::discover() {
+                Ok(list) => {
+                    self.scanner_list = Some(list);
+                    self.scanner_error = None;
+                }
+                Err(e) => {
+                    self.scanner_list = Some(Vec::new());
+                    self.scanner_error = Some(e.to_string());
+                }
+            }
+        }
+        if let Some(err) = &self.scanner_error {
+            ui.label(err);
+        }
+        ui.separator();
+        let mut choice = None;
+        if ui
+            .add_enabled(
+                !self.busy,
+                egui::Button::new("Automatic (one supported scanner)")
+                    .selected(self.selected_scanner.is_none()),
+            )
+            .clicked()
+        {
+            choice = Some(None);
+        }
+        let list = self.scanner_list.as_deref().unwrap_or_default();
+        if list.is_empty() {
+            ui.label("No registered USB scanners detected");
+        }
+        for (i, d) in list.iter().enumerate() {
+            let selected = self
+                .selected_scanner
+                .as_ref()
+                .is_some_and(|s| s.same_device(d));
+            let model = d.model();
+            let ready = model.capabilities.is_some();
+            let label = format!(
+                "{}. {}  ·  {}  ·  {}",
+                i + 1,
+                model.name,
+                d.transport(),
+                model.status()
+            );
+            if ui
+                .add_enabled(
+                    !self.busy && ready,
+                    egui::Button::new(label).selected(selected),
+                )
+                .clicked()
+            {
+                choice = Some(Some(d.clone()));
+            }
+        }
+        if let Some(current) = &self.selected_scanner
+            && !list.iter().any(|d| d.same_device(current))
+        {
+            ui.label(format!("{} disconnected", current.model().name));
+        }
+        if let Some(next) = choice {
+            let changed = match (&self.selected_scanner, &next) {
+                (Some(a), Some(b)) => !a.same_device(b),
+                (None, None) => false,
+                _ => true,
+            };
+            if changed && self.source.as_ref().is_some_and(|s| s.from_scanner) {
+                self.save_all_state();
+                self.source = None;
+                self.texture = None;
+                self.overview_texture = None;
+                self.overview_image = None;
+                self.processed = None;
+                self.zoom_rect = None;
+                self.zoom_cache = None;
+                self.saved_zoom_cache = None;
+                self.gpu_active = false;
+                self.gpu_post_dust = None;
+            }
+            self.selected_scanner = next;
+            self.status = format!("Scanner selected: {}", self.scanner_model().name);
+            ui.close();
+        }
+    }
+
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Image", |ui| {
+                ui.menu_button("Scanner", |ui| self.scanner_menu(ui));
                 self.menu_item(ui, "Open…", Action::Open);
                 let can_load_ir = self.source.as_ref().is_some_and(|s| !s.from_scanner);
                 ui.add_enabled_ui(can_load_ir, |ui| {
@@ -3413,6 +3534,13 @@ impl App {
 
     fn holder_menu(&mut self, ui: &mut egui::Ui) {
         for h in [Holder::Reflective, Holder::Film, Holder::Glass] {
+            if !self
+                .scanner_caps()
+                .sources
+                .contains(&crate::scanner::source(h))
+            {
+                continue;
+            }
             if ui
                 .add(egui::Button::new(h.label()).selected(self.holder == h))
                 .clicked()
@@ -3459,10 +3587,21 @@ impl App {
             if i == 4 {
                 ui.separator();
             }
-            let disabled = loaded_file && matches!(d, Depth::Raw48 | Depth::Raw48Ir);
+            let unavailable_ir = !self.source_kind().is_file()
+                && d == Depth::Raw48Ir
+                && !self
+                    .scanner_caps()
+                    .infrared
+                    .contains(&crate::scanner::source(self.holder));
+            let disabled =
+                unavailable_ir || (loaded_file && matches!(d, Depth::Raw48 | Depth::Raw48Ir));
             let resp = ui
                 .add_enabled(!disabled, egui::Button::new(d.label()).selected(cur == d))
-                .on_disabled_hover_text("Not applicable to an already-loaded file");
+                .on_disabled_hover_text(if unavailable_ir {
+                    "Infrared is unavailable for this scan source"
+                } else {
+                    "Not applicable to an already-loaded file"
+                });
             if resp.clicked() {
                 self.settings_mut().set_depth(d);
                 self.dirty = true;
@@ -4623,6 +4762,7 @@ impl App {
             log::warn!("saving prefs: {e}");
         }
         if let Some(src) = &self.source
+            && self.selected_scanner.is_none()
             && src.from_scanner
         {
             let meta = crate::persist::CachedPrescanMeta {
@@ -4639,6 +4779,9 @@ impl App {
     }
 
     pub(super) fn save_cached_prescan(&self) {
+        if self.selected_scanner.is_some() {
+            return;
+        }
         let Some(src) = &self.source else {
             return;
         };
@@ -4658,6 +4801,9 @@ impl App {
     }
 
     pub(super) fn load_cached_prescan_for_holder(&mut self) {
+        if self.selected_scanner.is_some() {
+            return;
+        }
         if let Some((src, meta)) = crate::persist::load_cached_prescan(self.holder) {
             self.orientation = meta.orientation;
             self.frames = if meta.frames.is_empty() {

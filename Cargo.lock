@@ -183,6 +183,8 @@ dependencies = [
  "pipeline",
  "scan-proto",
  "scan-usb",
+ "scanner-core",
+ "scanners",
 ]
 
 [[package]]
@@ -1311,8 +1313,8 @@ dependencies = [
  "rayon",
  "rfd",
  "ron",
- "scan-proto",
- "scan-usb",
+ "scanner-core",
+ "scanners",
  "serde",
  "tempfile",
 ]
@@ -3148,8 +3150,26 @@ dependencies = [
  "log",
  "nusb",
  "scan-proto",
+ "scanner-core",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "scanner-core"
+version = "0.1.0"
+
+[[package]]
+name = "scanners"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "imgproc",
+ "log",
+ "pipeline",
+ "scan-proto",
+ "scan-usb",
+ "scanner-core",
 ]
 
 [[package]]

@@ -1,0 +1,19 @@
+[package]
+name = "scanners"
+description = "ScannerCraft acquisition backends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+scanner-core.workspace = true
+scan-usb.workspace = true
+scan-proto.workspace = true
+imgproc.workspace = true
+pipeline.workspace = true
+anyhow.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

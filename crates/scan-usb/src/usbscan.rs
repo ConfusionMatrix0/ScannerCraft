@@ -77,6 +77,14 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// Device-interface paths of attached GT-X980 scanners bound to the still-image driver.
 pub fn find_paths() -> Vec<String> {
+    image_paths()
+        .into_iter()
+        .filter(|p| crate::discovery::usb_id(p) == Some((EPSON_VID, GT_X980_PID)))
+        .collect()
+}
+
+/// Enumerate image interfaces without opening them.
+pub(crate) fn image_paths() -> Vec<String> {
     let mut out = Vec::new();
     // SAFETY: valid GUID pointer; null enumerator and window; the returned set is
     // destroyed below on every path.
@@ -91,7 +99,6 @@ pub fn find_paths() -> Vec<String> {
     if set == INVALID_HANDLE_VALUE as isize || set == 0 {
         return out;
     }
-    let needle = format!("vid_{EPSON_VID:04x}&pid_{GT_X980_PID:04x}");
     for index in 0.. {
         let mut data = SP_DEVICE_INTERFACE_DATA {
             cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
@@ -156,9 +163,7 @@ pub fn find_paths() -> Vec<String> {
         };
         let end = words.iter().position(|&c| c == 0).unwrap_or(words.len());
         let path = String::from_utf16_lossy(&words[..end]);
-        if path.to_ascii_lowercase().contains(&needle) {
-            out.push(path);
-        }
+        out.push(path);
     }
     // SAFETY: `set` came from SetupDiGetClassDevsW and is destroyed once.
     unsafe { SetupDiDestroyDeviceInfoList(set) };

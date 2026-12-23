@@ -12,6 +12,8 @@ name = "scannercraft-cli"
 path = "src/main.rs"
 
 [dependencies]
+scanner-core.workspace = true
+scanners.workspace = true
 scan-proto.workspace = true
 scan-usb.workspace = true
 imgproc.workspace = true

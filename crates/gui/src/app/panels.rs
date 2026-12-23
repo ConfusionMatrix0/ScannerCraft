@@ -1092,6 +1092,11 @@ impl App {
                         .width(92.0)
                         .show_ui(ui, |ui| {
                             for &(label, ppi) in RES_PRESETS {
+                                if !self.source_kind().is_file()
+                                    && ppi > self.scanner_caps().max_ppi
+                                {
+                                    continue;
+                                }
                                 ui.selectable_value(&mut self.output.ppi, ppi, label);
                             }
                         });
@@ -2020,7 +2025,12 @@ impl App {
                 }
                 let has_ir = self.has_live_ir();
                 let from_scanner = self.source.as_ref().is_some_and(|s| s.from_scanner);
-                let can_scan_ir = from_scanner && self.holder != Holder::Reflective && !self.busy;
+                let can_scan_ir = from_scanner
+                    && self
+                        .scanner_caps()
+                        .infrared
+                        .contains(&crate::scanner::source(self.holder))
+                    && !self.busy;
                 ui.horizontal(|ui| {
                     if from_scanner {
                         if ui
@@ -3005,7 +3015,7 @@ impl App {
                         .as_ref()
                         .map_or("scanner prescan".into(), |p| p.display().to_string())
                 );
-                let _ = writeln!(r, "  Scanner: Epson GT-X980 (Perfection V800/V850)");
+                let _ = writeln!(r, "  Scanner: {}", self.scanner_model().label());
                 let _ = writeln!(
                     r,
                     "  Input: {} × {} px at {} ppi",
@@ -3334,13 +3344,14 @@ impl App {
                     }
                 });
             });
+        let scanner_name = self.scanner_model().name;
         egui::Window::new("About ScannerCraft")
             .open(&mut self.show_about)
             .resizable(false)
             .show(ctx, |ui| {
                 ui.heading("ScannerCraft");
                 ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
-                ui.label("Film scanning for the Epson GT-X980 / Perfection V800/V850.");
+                ui.label(format!("Scanner profile: {scanner_name}"));
             });
         if let Some(log_buf) = self.debug_log.clone() {
             let mut open = self.show_debug_log;

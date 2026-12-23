@@ -9,6 +9,8 @@
 //!   (module `usbscan`), so no driver change is needed. If the device has been rebound to
 //!   WinUSB instead, the `nusb` path is used.
 
+pub mod discovery;
+
 use std::io::{Read, Write};
 use std::time::Duration;
 
@@ -78,7 +80,10 @@ const RECOVERY_LIMIT: Duration = Duration::from_secs(30);
 ///    wait until the extended status no longer reports busy, so a carriage still
 ///    returning home is waited for rather than treated as a failure.
 pub fn open_scanner() -> Result<Scanner, Error> {
-    let usb = UsbTransport::open_first()?;
+    connect(UsbTransport::open_first()?)
+}
+
+fn connect(usb: UsbTransport) -> Result<Scanner, Error> {
     let mut s = scan_proto::Session::new(usb, scan_proto::StdDelay);
     s.transport_mut().set_read_timeout(PROBE_TIMEOUT);
     s.transport_mut().set_write_timeout(PROBE_TIMEOUT);
@@ -246,6 +251,11 @@ impl UsbTransport {
     }
 
     fn open_locked(found: &Found, lock: std::fs::File) -> Result<Self, Error> {
+        if (found.info.vendor_id(), found.info.product_id()) != (EPSON_VID, GT_X980_PID) {
+            return Err(Error::Config(
+                "no acquisition backend for this USB device".into(),
+            ));
+        }
         let device = found.info.open().wait()?;
         // On macOS, IOKit leaves vendor-specific USB devices unconfigured (configuration 0)
         // when no kernel driver claims them, so `active_configuration()` fails until we

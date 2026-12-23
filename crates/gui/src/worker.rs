@@ -169,7 +169,7 @@ pub enum Msg {
 
 pub struct Workers {
     pub preview_tx: Sender<PreviewJob>,
-    pub task_tx: Sender<Task>,
+    pub task_tx: Sender<(Option<scanners::Device>, Task)>,
     pub rx: Receiver<Msg>,
     /// Set to stop the running prescan or scan at the next data block.
     pub cancel: Arc<AtomicBool>,
@@ -851,7 +851,7 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
 pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Workers {
     let (msg_tx, rx) = channel::<Msg>();
     let (preview_tx, preview_rx) = channel::<PreviewJob>();
-    let (task_tx, task_rx) = channel::<Task>();
+    let (task_tx, task_rx) = channel::<(Option<scanners::Device>, Task)>();
     let cancel = Arc::new(AtomicBool::new(false));
 
     let tx = msg_tx.clone();
@@ -882,7 +882,8 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
 
     let stop = cancel.clone();
     std::thread::spawn(move || {
-        while let Ok(task) = task_rx.recv() {
+        while let Ok((device, task)) = task_rx.recv() {
+            let device = device.as_ref();
             let r = match task {
                 Task::Load(p, wb) => load(&p, &decoders, wb).map(|s| Msg::Loaded(Box::new(s))),
                 Task::Prescan {
@@ -893,6 +894,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     slide_db,
                     orientation,
                 } => prescan(
+                    device,
                     holder,
                     dpi,
                     &settings,
@@ -917,6 +919,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     with_long,
                     backdrop,
                 } => zoom_prescan(
+                    device,
                     holder,
                     dpi,
                     output_ppi,
@@ -939,6 +942,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     rect,
                     target_size,
                 } => zoom_extra_pass(
+                    device,
                     ExtraPass::Infrared,
                     holder,
                     dpi,
@@ -955,6 +959,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     rect,
                     target_size,
                 } => zoom_extra_pass(
+                    device,
                     ExtraPass::Long,
                     holder,
                     dpi,
@@ -965,13 +970,15 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     &stop,
                 )
                 .map(Msg::ZoomLongLoaded),
-                Task::Export(e) => export(*e, &msg_tx, &ctx, &stop).map(|(t, p)| Msg::Saved(t, p)),
+                Task::Export(e) => {
+                    export(device, *e, &msg_tx, &ctx, &stop).map(|(t, p)| Msg::Saved(t, p))
+                }
                 Task::FocusSpots {
                     holder,
                     dpi,
                     rects,
                     position,
-                } => focus_spots(holder, dpi, &rects, position, &msg_tx, &ctx, &stop)
+                } => focus_spots(device, holder, dpi, &rects, position, &msg_tx, &ctx, &stop)
                     .map(Msg::FocusSpots),
             };
             let m = match r {
@@ -1102,47 +1109,40 @@ impl<'a> Reporter<'a> {
                     }
                 });
             }
-            let mut preview = None;
-            scanner::pass(
-                scanner,
-                holder,
-                dpi,
-                area,
-                infrared,
-                gain,
+            scanner.acquire(
+                scanners::Request {
+                    source: scanner::source(holder),
+                    depth: 16,
+                    dpi,
+                    area,
+                    infrared,
+                    gain,
+                    preview_side: self.emit_live.then_some(side),
+                },
                 stop,
                 &mut |event| {
-                    let raw = match event {
-                        scanner::PassEvent::Phase(p) => {
-                            // a cold lamp takes a while; say so instead of a stuck "Calibrating"
-                            self.send(
-                                base,
-                                match p {
-                                    scan_proto::Phase::WarmingUp => "Warming up lamp",
-                                    scan_proto::Phase::Calibrating => "Calibrating",
-                                },
-                            );
+                    let (f, preview) = match event {
+                        scanners::Event::Transfer(_) => return true,
+                        scanners::Event::WarmingUp => {
+                            self.send(base, "Warming up lamp");
                             return true;
                         }
-                        scanner::PassEvent::Block(raw) => raw,
+                        scanners::Event::Calibrating => {
+                            self.send(base, "Calibrating");
+                            return true;
+                        }
+                        scanners::Event::Progress { fraction, preview } => (fraction, preview),
                     };
-                    let f = raw.fraction();
                     if self.last_status.elapsed() > Duration::from_millis(100) {
                         self.last_status = Instant::now();
                         let pct = (f * 100.0).round();
                         self.send(base + f * span, &format!("{label} ({pct}%)"));
                     }
-                    if self.emit_live {
-                        let pv =
-                            preview.get_or_insert_with(|| pipeline::LivePreview::new(raw, side));
-                        let before = pv.rows();
-                        pv.update(raw);
-                        if pv.rows() > before
-                            && self.last_live.elapsed() > Duration::from_millis(400)
-                        {
-                            self.last_live = Instant::now();
-                            let _ = send.try_send((pv.image().clone(), pv.rows()));
-                        }
+                    if let Some((image, rows)) = preview
+                        && self.last_live.elapsed() > Duration::from_millis(400)
+                    {
+                        self.last_live = Instant::now();
+                        let _ = send.try_send((image.clone(), rows));
                     }
                     !stop.load(Ordering::SeqCst)
                 },
@@ -1319,6 +1319,7 @@ fn load(
 
 #[allow(clippy::too_many_arguments)]
 fn prescan(
+    device: Option<&scanners::Device>,
     holder: Holder,
     dpi: u32,
     settings: &FrameSettings,
@@ -1342,7 +1343,7 @@ fn prescan(
     rep.filter = Some((settings, film_db, slide_db));
     rep.status.title = format!("Prescan {dpi} PPI");
     rep.send(0.0, "Opening scanner");
-    let mut s = scanner::open()?;
+    let mut s = scanner::open(device)?;
     let (w, h) = scanner::scan_area(&mut s, holder, dpi)?;
     rep.send(0.0, "Calibrating");
     let full = rep.pass(
@@ -1360,6 +1361,7 @@ fn prescan(
 
 #[allow(clippy::too_many_arguments)]
 fn zoom_prescan(
+    device: Option<&scanners::Device>,
     holder: Holder,
     dpi: u32,
     output_ppi: u32,
@@ -1379,14 +1381,17 @@ fn zoom_prescan(
     let mut rep = Reporter::new(tx, ctx, stop, negative, orientation, true, rect);
     rep.backdrop = backdrop;
     rep.filter = Some((settings, film_db, slide_db));
-    let do_ir = with_ir && holder != Holder::Reflective;
+    let do_ir = with_ir
+        && scanner::capabilities(device)
+            .infrared
+            .contains(&scanner::source(holder));
     rep.status.title = if do_ir {
         format!("HQ Preview {dpi} PPI (+IR)")
     } else {
         format!("Zoom Prescan {dpi} PPI")
     };
     rep.send(0.0, "Opening scanner");
-    let mut s = scanner::open()?;
+    let mut s = scanner::open(device)?;
     let (fw, fh) = scanner::scan_area(&mut s, holder, dpi)?;
     let px = |v: f32, n: u32| ((v.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
     let x0 = px(rect[0].min(rect[2]), fw);
@@ -1475,6 +1480,7 @@ enum ExtraPass {
 /// scaling to `target_size` if rounding differs by 1 px so it aligns with `zoom_cache.raw`.
 #[allow(clippy::too_many_arguments)]
 fn zoom_extra_pass(
+    device: Option<&scanners::Device>,
     kind: ExtraPass,
     holder: Holder,
     dpi: u32,
@@ -1492,7 +1498,7 @@ fn zoom_extra_pass(
     };
     rep.status.title = format!("{title} {dpi} PPI");
     rep.send(0.0, "Opening scanner");
-    let mut s = scanner::open()?;
+    let mut s = scanner::open(device)?;
     let (fw, fh) = scanner::scan_area(&mut s, holder, dpi)?;
     let px = |v: f32, n: u32| ((v.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
     let x0 = px(rect[0].min(rect[2]), fw);
@@ -1524,7 +1530,9 @@ fn zoom_extra_pass(
 
 /// Scan each spot of one holder focus tuning position (focus tuning spec §6): one session,
 /// one linear 16-bit color pass per spot, like a zoom prescan.
+#[allow(clippy::too_many_arguments)]
 fn focus_spots(
+    device: Option<&scanners::Device>,
     holder: Holder,
     dpi: u32,
     rects: &[[f32; 4]],
@@ -1544,7 +1552,7 @@ fn focus_spots(
     );
     rep.status.title = format!("Focus Tuning {dpi} PPI, position {position}");
     rep.send(0.0, "Opening scanner");
-    let mut s = scanner::open()?;
+    let mut s = scanner::open(device)?;
     let (fw, fh) = scanner::scan_area(&mut s, holder, dpi)?;
     let n = rects.len().max(1);
     let span = 1.0 / n as f32;
@@ -1622,8 +1630,8 @@ fn wants_long(s: &FrameSettings) -> bool {
     s.active(Tool::MultiExposure) && !raw_output(s)
 }
 
-fn wants_ir(holder: Holder, s: &FrameSettings) -> bool {
-    holder != Holder::Reflective
+fn wants_ir(caps: &scanner_core::Capabilities, holder: Holder, s: &FrameSettings) -> bool {
+    caps.infrared.contains(&scanner::source(holder))
         && (s.active(Tool::IrDust) || (raw_output(s) && s.depth == Depth::Raw48Ir))
 }
 
@@ -1634,7 +1642,7 @@ struct ExportPaths {
     infrared: Option<PathBuf>,
 }
 
-fn plan_exports(e: &Export) -> Result<Vec<ExportPaths>> {
+fn plan_exports(e: &Export, caps: &scanner_core::Capabilities) -> Result<Vec<ExportPaths>> {
     let mut used = std::collections::HashSet::new();
     let n = e.frames.len();
     let mut planned = Vec::with_capacity(n);
@@ -1642,7 +1650,16 @@ fn plan_exports(e: &Export) -> Result<Vec<ExportPaths>> {
         let s = &frame.settings;
         let is_raw = raw_output(s);
         let has_ir = if e.from_scanner {
-            wants_ir(e.holder, s)
+            if is_raw
+                && s.depth == Depth::Raw48Ir
+                && !caps.infrared.contains(&scanner::source(e.holder))
+            {
+                anyhow::bail!(
+                    "Frame {} requests RAW + IR on a source without infrared",
+                    index + 1
+                );
+            }
+            wants_ir(caps, e.holder, s)
         } else {
             e.ir.is_some()
         };
@@ -1736,6 +1753,7 @@ fn publish(
 }
 
 fn export(
+    device: Option<&scanners::Device>,
     e: Export,
     tx: &Sender<Msg>,
     ctx: &egui::Context,
@@ -1756,12 +1774,17 @@ fn export(
     );
     std::fs::create_dir_all(&e.output.folder)
         .with_context(|| format!("creating {}", e.output.folder.display()))?;
-    let planned = plan_exports(&e)?;
+    let caps = scanner::capabilities(device);
+    let planned = plan_exports(&e, caps)?;
     let mut scanner = if e.from_scanner {
-        Some(scanner::open()?)
+        Some(scanner::open(device)?)
     } else {
         None
     };
+    let model = scanner
+        .as_ref()
+        .map(|s| s.model().name)
+        .unwrap_or("ScannerCraft file import");
     let n = e.frames.len();
     let mut saved = Vec::new();
     // frames whose infrared plane could not be aligned (dust removal used no offset)
@@ -1774,7 +1797,7 @@ fn export(
         // File Type and Color Depth are per-frame. Only TIFF and DNG
         // support un-rendered HDR RAW output; JPEG/PNG/PSD always run the full filter chain.
         let is_raw = raw_output(s);
-        let want_ir = wants_ir(e.holder, s);
+        let want_ir = wants_ir(caps, e.holder, s);
         let want_long = wants_long(s);
         let ExportPaths {
             stem: unique_stem,
@@ -1967,6 +1990,7 @@ fn export(
         });
 
         let out = SaveArgs {
+            model,
             img: out_img,
             depth: out_depth,
             ppi: effective_ppi,
@@ -2005,7 +2029,7 @@ fn export(
             if s.file_type == FileType::Dng {
                 let o = fileout::dng::DngOptions {
                     dpi: effective_ppi,
-                    model: "Epson GT-X980",
+                    model,
                     software: concat!("ScannerCraft ", env!("CARGO_PKG_VERSION")),
                     icc: None,
                     is_srgb: false,
@@ -2065,6 +2089,7 @@ fn export(
 
 /// What a frame's output file is written from: the processed image and its options.
 struct SaveArgs<'a> {
+    model: &'a str,
     img: &'a Image16,
     depth: fileout::OutputDepth,
     ppi: u32,
@@ -2086,7 +2111,7 @@ fn save_file(ft: FileType, path: &std::path::Path, a: &SaveArgs) -> anyhow::Resu
         FileType::Dng => {
             let o = fileout::dng::DngOptions {
                 dpi: a.ppi,
-                model: "Epson GT-X980",
+                model: a.model,
                 software: concat!("ScannerCraft ", env!("CARGO_PKG_VERSION")),
                 // a RAW DNG describes its data with its own tags, not an ICC profile
                 icc: if a.is_raw { None } else { a.icc },
@@ -2327,9 +2352,15 @@ mod tests {
 
     fn export_paths(e: Export) -> Vec<PathBuf> {
         let (tx, _rx) = channel();
-        export(e, &tx, &egui::Context::default(), &AtomicBool::new(false))
-            .unwrap()
-            .1
+        export(
+            None,
+            e,
+            &tx,
+            &egui::Context::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .1
     }
 
     #[test]
@@ -2444,7 +2475,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let e = export_fixture(&dir, depth, file_type, with_ir, angle);
         let (tx, _rx) = channel();
-        let (msg, _) = export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+        let (msg, _) = export(
+            None,
+            e,
+            &tx,
+            &egui::Context::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         let expected_files = if depth.is_raw() && file_type.supports_raw() && with_ir {
             4
         } else {
@@ -2742,8 +2780,14 @@ mod tests {
             slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
         };
         let (tx, _rx) = channel();
-        let (_, paths) =
-            export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+        let (_, paths) = export(
+            None,
+            e,
+            &tx,
+            &egui::Context::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(paths.len(), 1);
         let bytes = std::fs::read(&paths[0]).unwrap();
         assert_eq!(&bytes[..2], &[0xFF, 0xD8], "valid JPEG");
@@ -2791,8 +2835,14 @@ mod tests {
             slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
         };
         let (tx, rx) = channel();
-        let (_, paths) =
-            export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+        let (_, paths) = export(
+            None,
+            e,
+            &tx,
+            &egui::Context::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0].extension().unwrap(), "tif");
         assert_eq!(paths[1].extension().unwrap(), "jpg");
@@ -2839,8 +2889,14 @@ mod tests {
             slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
         };
         let (tx, _rx) = channel();
-        let (_, paths) =
-            export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+        let (_, paths) = export(
+            None,
+            e,
+            &tx,
+            &egui::Context::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(paths.len(), 2, "{paths:?}");
         assert!(paths.contains(&dir.join("both.tif")), "{paths:?}");
         let jpg = dir.join("JPEG").join("both.jpg");
@@ -2963,8 +3019,14 @@ mod tests {
                     slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
                 };
                 let (tx, _rx) = channel();
-                let (_, saved) =
-                    export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
+                let (_, saved) = export(
+                    None,
+                    e,
+                    &tx,
+                    &egui::Context::default(),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
                 let opened = load(&saved[0], &filein::DecoderRegistry::new_builtin(), wb).unwrap();
                 let fb = opened.film_base.as_ref().expect("film base block");
                 assert_eq!(fb.state, FilmBaseState::Auto);
