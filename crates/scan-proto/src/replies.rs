@@ -107,7 +107,7 @@ pub struct StartReply {
     pub block_bytes: u32,
     /// Bytes 6–9: number of *full* blocks.
     pub block_count: u32,
-    /// Bytes 10–13: bytes in one extra, shorter block sent after the full blocks
+    /// Bytes 10–13: bytes in one extra block, possibly full-sized [HW]
     /// (0 = no extra block [I]).
     pub last_block_bytes: u32,
 }
@@ -125,7 +125,7 @@ impl StartReply {
         })
     }
 
-    /// Number of blocks actually transferred: the full blocks plus the shorter last
+    /// Number of blocks actually transferred: the counted blocks plus the extra last
     /// block when `last_block_bytes` is non-zero.
     ///
     /// [HW] Observed on the GT-X980: a 300×300 px 16-bit RGB scan reported 28 blocks of

@@ -347,14 +347,14 @@ impl<T: Transport, D: Delay> Session<T, D> {
     {
         // Protocol section 2 steps 11-12: verify the complete transfer before
         // delivering any data. A short pass cannot be reinterpreted as 8-bit.
-        let announced = u64::from(start.block_bytes) * u64::from(start.block_count)
-            + u64::from(start.last_block_bytes);
+        let announced = start.total_bytes();
         let malformed = start.not_ready
             || announced == 0
             || announced != expected as u64
             || (start.block_count > 0 && start.block_bytes == 0)
             || (start.block_count == u32::MAX && start.last_block_bytes != 0)
-            || (start.block_count > 0 && start.last_block_bytes >= start.block_bytes)
+            // [HW] An exact multiple may end with a full-sized extra block (§2 step 11).
+            || (start.block_count > 0 && start.last_block_bytes > start.block_bytes)
             || start.last_block_bytes as usize >= MAX_BLOCK_BYTES;
         if malformed || start.bytes_in_block(0) as usize >= MAX_BLOCK_BYTES {
             self.abort_transfer(start)?;
@@ -569,7 +569,7 @@ mod tests {
         }
 
         fn start_reply(&self) -> Vec<u8> {
-            // Like the real scanner: count of full blocks, plus a shorter last block.
+            // This fixture encodes an extra block only when the last one is shorter.
             let mut b = vec![0u8; 14];
             if self.start_not_ready > 0 {
                 b[1] = 0x80;
@@ -826,6 +826,64 @@ mod tests {
                 })
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn gt_x980_full_sized_final_block() {
+        // [HW] FS G fields from the 1200 PPI film scan, 2026-12-23 (spec §2 step 11).
+        let start = StartReply {
+            not_ready: false,
+            block_bytes: 47_616,
+            block_count: 68,
+            last_block_bytes: 47_616,
+        };
+        let scan = ScanSettings {
+            width: 744,
+            height: 736,
+            depth: 16,
+            x_dpi: 1200,
+            y_dpi: 1200,
+            ..settings()
+        };
+        let mut fake = Fake {
+            blocks: (0..69u8).map(|i| vec![i; 47_616]).collect(),
+            ..Default::default()
+        };
+        fake.push_next_block();
+        let mut session = Session::new(fake, CountDelay::default());
+        let mut received = 0;
+        let done = session
+            .read_blocks(&start, scan.payload_bytes().unwrap(), |i, data| {
+                assert_eq!(data.len(), 47_616);
+                assert_eq!(data[0], i as u8);
+                received += data.len();
+                BlockFlow::Continue
+            })
+            .unwrap();
+        assert!(done);
+        assert_eq!(received, 3_285_504);
+        let (fake, _) = session.into_inner();
+        assert_eq!(fake.log, vec![vec![ACK]; 69]);
+        assert!(fake.out.is_empty());
+    }
+
+    #[test]
+    fn oversized_final_block_is_rejected_even_when_total_matches() {
+        let start = StartReply {
+            not_ready: false,
+            block_bytes: 11,
+            block_count: 1,
+            last_block_bytes: 13,
+        };
+        let mut fake = Fake {
+            blocks: vec![vec![0; 11]],
+            ..Default::default()
+        };
+        fake.push_next_block();
+        let mut session = Session::new(fake, CountDelay::default());
+        let result = session.read_blocks(&start, 24, |_, _| panic!("unexpected data"));
+        assert!(matches!(result, Err(Error::InvalidTransfer { .. })));
+        assert!(session.transport_mut().cancelled);
     }
 
     #[test]

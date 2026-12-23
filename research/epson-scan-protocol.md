@@ -105,13 +105,18 @@ pass with a gain applied). Each pass runs the full sequence below.
     - byte 1: status (bit 7 = not ready),
     - bytes 2–5: block byte count,
     - bytes 6–9: number of **full** blocks,
-    - bytes 10–13: byte count of one **extra, shorter** block sent after the full blocks.
+    - bytes 10–13: byte count of one **extra** block, which can be full-sized [HW].
 
     [HW] The scanner sends `count + 1` blocks when the last-block count is non-zero. A
     300 × 300 px 16-bit film scan reported 28 × 19 200 + 2 400 and delivered 29 blocks,
     540 000 bytes in all (= 300 × 300 × 3 × 2). Treating the 28th block as the short one
     misreads a data byte as the error flag. [I] A last-block count of 0 means no extra
     block.
+
+    [HW 2026-12-23] A 744 × 736 px 16-bit RGB film scan at 1200 PPI reported
+    68 × 47 616 + 47 616 bytes. All 69 blocks carry pixels, totaling 3 285 504
+    bytes before flags. [V] When regular blocks are present, accept a final
+    length equal to the regular length and reject a larger one.
 
     While "not ready", retry every 500 ms, for up to 120 s.
 12. **Data loop [V].** For each block:
@@ -141,7 +146,7 @@ pass with a gain applied). Each pass runs the full sequence below.
   after the deadline. Reject a late ready reply and cancel an already started pass.
 - [V] Calculate the expected payload using checked multiplication of width,
   height, sensor planes and requested bytes per sample. Require the full block
-  count times the block length plus the final partial length to equal that
+  count times the block length plus the extra block length to equal that
   payload before forwarding any pixels. Reject empty transfers, zero-length
   full blocks, invalid tails and blocks over 64 MiB including their flag.
 - [V] For a rejected transfer with a bounded first block, discard that block and
