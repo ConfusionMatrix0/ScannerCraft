@@ -1,11 +1,89 @@
-# Session handoff (2026-11-29, opened-file mode)
+# Session handoff (2026-12-23, multi-scanner infrastructure)
 
-**Next job:** merge `claude/bold-ritchie-798c4d` (opened-file mode, user-checked) into
-main when the user asks. Then the hardware items
-in `research/README.md` "Pending hardware checks" at the next scanner session; otherwise
-continue the component roadmap.
+**Next hardware task** [I] Start with an Epson GT-X830. Collect a passive device
+report, confirm its USB identity and installed interface, then document a controlled
+read-only status check before enabling acquisition. Keep unverified profiles disabled.
+Follow with the Nikon LS-50 and Canon 9000F. For other work see the
+[roadmap and pending hardware checks](research/README.md).
 
-## Latest work: opened-file mode (2026-11-29)
+## What landed on main
+
+- [V] `e64997f` adds the [scanner catalog and acquisition contract](research/multi-scanner.md).
+  Opened-file mode is already on main through `d8753c4`. No merge remains pending.
+- [V] `crates/scanner-core` defines 14 profiles, aliases, families and capabilities.
+  Only the GT-X980 profile enables acquisition. [HW] The GT-X980 is the only unit
+  tested here. [I] V800 and V850 aliases still need independent verification.
+- [V] Ten additional USB profiles allow passive recognition. They cover GT-X830,
+  V600/GT-X820, V550, Expression 12000XL, Expression 13000XL/DS-G30000,
+  CanoScan 9000F and Mark II, and Nikon LS-40, LS-50 and LS-5000.
+  [I] Regional pairings are tentative. Confirm the requested “130000XL” spelling
+  against the unit label. [V] Nikon LS-4000, LS-8000 and LS-9000 are catalog-only
+  pending a FireWire transport.
+- [V] `scan-usb` merges Windows imaging and native USB discovery. Automatic
+  selection requires one ready match. Unsupported selections stop before commands.
+  [I] Mixed driver bindings on identical units can hide a native USB device.
+- [V] CLI and GUI jobs use the shared `scanners` request, events and Epson adapter.
+  CLI info remains Epson-specific. Replay uses decoded images and optional IR
+  for crop, progress and cancellation tests. It does not simulate wire traffic.
+- [V] In the GUI use Image > Scanner > Refresh devices. Selection lasts for the
+  session. Explicit selections bypass the holder-only prescan cache.
+  [I] Test the menu interactively, detach/reconnect, identical devices and other
+  operating systems. Key caches and ICC choices by device before expanding support.
+- [V] Reviewed [nkscan](https://github.com/activexray/nkscan) documentation only.
+  No dependency or driver changes. [I] Investigate Windows WinUSB binding conflicts
+  before integration. See [scanner plugins](research/scanner-plugins.md).
+
+## Verification and reproduction
+
+- [V] Formatting and workspace Clippy passed. Offline workspace tests passed 360
+  with 9 ignored. Built release ScannerCraft.exe, scannercraft-cli.exe and
+  ScannerCraft-Diagnostics.exe. The new GUI menu still needs interactive testing.
+- [V] From `target/release`, run `.\scannercraft-cli.exe models` for the catalog
+  or `.\scannercraft-cli.exe list` for passive discovery. Tested unsupported Canon
+  and Nikon selections. `.\ScannerCraft-Diagnostics.exe --output devices.txt`
+  requires a new file and excludes serials, raw paths and pixels.
+  `info --device gt-x980` actively communicates with the scanner.
+- [HW] Windows GT-X980 via the installed Epson usbscan driver. Before CLI
+  consolidation, the opt-in test below reported a 1770 × 2910 area at 300 ppi,
+  acquired a 120 × 96 16-bit patch and delivered 48 ordered preview rows.
+  After consolidation, a physical CLI film scan at 300 ppi, 8-bit RGB,
+  10.16 × 8.128 mm produced 34,560 raw bytes. Status returned to ready.
+
+```powershell
+cargo test --offline -p scanners --test acquisition gt_x980_selected_backend -- --ignored --exact --nocapture
+```
+
+## Earlier audit fixes and hardware evidence
+
+- [V] `4d8a11a` fixed five issues with eight tests. Plan primary, secondary and IR
+  paths together with shared collision suffixes. Publish each file without clobbering
+  via a same-directory temporary file. No batch rollback. Replace settings safely,
+  skip unused RAW long exposures and propagate JPEG flush failures.
+- [V] `d276556` fixed eight issues with twelve tests. Validate depth and transfer
+  totals, restrict Windows idle recovery to FS F status, use monotonic deadlines,
+  stream bounded complete-row previews, filter asynchronously, correct zoomed
+  straightening and resampled filter DPI, and skip mismatched IR siblings.
+  [I] Synchronous I/O already in flight may exceed the deadline.
+- [HW] `72ea2c9` added two tests after the GT-X980 returned 68 regular blocks
+  plus one full final block of 47,616 bytes each at 1200 ppi. All 1,642,752
+  samples matched for 744 × 736 RGB. [V] Larger tails remain invalid.
+  See the [Epson protocol](research/epson-scan-protocol.md).
+- [HW] Earlier 300 × 300 color, IR and reflective checks matched 630,000 samples.
+  Cancellation after two blocks returned to ready. A 590 × 970 prescan delivered
+  91 updates. A 3° crop at 200% gave 354 × 349 at 600 effective ppi and
+  708 × 698 at 1200. Wrong-size IR fallback and 300 to 150 ppi resampling passed.
+- [HW] Nearly white film triggered zero-offset fallback. One detached setup
+  returned 0x02 for ESC Z. A monitored retry succeeded. [I] Cause unknown.
+  Repeat alignment on detailed film. [V] No fault injection or memory benchmark.
+- [V] Local evidence stays under `target/` in `physical-d276556-20261223-124709/`,
+  `full-block-20261223-131705/` and `registry-check-20261223-133939/`.
+  Keep scans, reports, binaries and vendor literature out of Git.
+- [V] Updated the shared qwen-offload skill outside this repository after two
+  discarded drafts. [I] Estimated loss was 6,853 tokens. Keep complex fixtures,
+  race and failure tests, exact binary/image behavior and unsettled APIs local to
+  the primary agent. [V] No offload for the multi-file scanner design.
+
+## Previous work — opened-file mode (2026-11-29)
 
 - When a file is opened instead of scanned (ui spec §5g): Scan becomes **Save**; Batch
   Scan, Exp. Merge, the Transparency (holder) button and Image ▸ Scanmode, the Frame button
