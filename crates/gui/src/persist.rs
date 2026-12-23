@@ -190,17 +190,13 @@ fn write_ron<T: Serialize>(path: &Path, val: &T) -> Result<()> {
     }
     let pretty = ron::ser::PrettyConfig::default();
     let text = ron::ser::to_string_pretty(val, pretty).context("serialising RON")?;
-    // Atomic temp-file + rename so an interrupted write never corrupts prefs/presets.
-    let tmp = path.with_extension("ron.tmp");
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        // Windows `rename` can fail if target exists on older filesystems; fall back safely.
-        let _ = std::fs::remove_file(path);
-        if let Err(e2) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e2).with_context(|| format!("renaming {} (after {e})", path.display()));
-        }
-    }
+    // File output spec §5h. Never unlink the last good copy on a rename failure.
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    std::io::Write::write_all(&mut tmp, text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)
+        .map_err(|e| e.error)
+        .with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
 }
 
@@ -502,6 +498,37 @@ mod tests {
             std::env::temp_dir().join(format!("scannercraft-persist-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn settings_save_does_not_consume_another_writers_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.ron");
+        let other = path.with_extension("ron.tmp");
+        std::fs::write(&other, b"other writer").unwrap();
+        write_ron(&path, &1u32).unwrap();
+        write_ron(&path, &2u32).unwrap();
+        assert_eq!(read_ron::<u32>(&path).unwrap(), 2);
+        assert_eq!(std::fs::read(other).unwrap(), b"other writer");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_preferences_survive_failed_replacement() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.ron");
+        write_ron(&path, &1u32).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(write_ron(&path, &2u32).is_err());
+        drop(lock);
+        assert_eq!(read_ron::<u32>(&path).unwrap(), 1);
+        write_ron(&path, &3u32).unwrap();
+        assert_eq!(read_ron::<u32>(&path).unwrap(), 3);
     }
 
     #[test]

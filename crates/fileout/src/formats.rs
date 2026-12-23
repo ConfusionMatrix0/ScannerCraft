@@ -108,8 +108,19 @@ pub fn save_jpeg(
         .map_err(|_| Error::Unsupported("image width exceeds JPEG 65535 limit"))?;
     let h = u16::try_from(image.height())
         .map_err(|_| Error::Unsupported("image height exceeds JPEG 65535 limit"))?;
-    let file = File::create(path)?;
-    let mut enc = jpeg_encoder::Encoder::new(BufWriter::new(file), quality.clamp(1, 100));
+    write_jpeg(File::create(path)?, image, quality, dpi, icc, (w, h))
+}
+
+fn write_jpeg(
+    writer: impl Write,
+    image: &Image16,
+    quality: u8,
+    dpi: u32,
+    icc: Option<&[u8]>,
+    (w, h): (u16, u16),
+) -> Result<(), Error> {
+    let mut out = BufWriter::new(writer);
+    let mut enc = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
     let dpi16 = dpi.min(u32::from(u16::MAX)) as u16;
     enc.set_density(jpeg_encoder::Density::Inch { x: dpi16, y: dpi16 });
     if let Some(profile) = icc {
@@ -117,13 +128,15 @@ pub fn save_jpeg(
             .map_err(|_| Error::Unsupported("failed to embed ICC profile in JPEG"))?;
     }
     let bytes: Vec<u8> = image.data().iter().map(|&v| to8_round(v)).collect();
-    let color = if ch == 3 {
+    let color = if image.channels() == 3 {
         jpeg_encoder::ColorType::Rgb
     } else {
         jpeg_encoder::ColorType::Luma
     };
     enc.encode(&bytes, w, h, color)
         .map_err(|_| Error::Unsupported("failed to encode JPEG"))?;
+    // File output spec §5h: BufWriter drops final write errors unless flushed.
+    out.flush()?;
     Ok(())
 }
 
@@ -275,6 +288,21 @@ mod tests {
             }
         }
         Image16::from_vec(w, h, 3, data).unwrap()
+    }
+
+    #[test]
+    fn jpeg_propagates_final_flush_error() {
+        struct FlushFailure;
+        impl Write for FlushFailure {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("final flush failed"))
+            }
+        }
+        let err = write_jpeg(FlushFailure, &sample_rgb(), 90, 300, None, (32, 24)).unwrap_err();
+        assert!(err.to_string().contains("final flush failed"));
     }
 
     fn sample_gray() -> Image16 {

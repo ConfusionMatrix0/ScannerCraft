@@ -1569,48 +1569,39 @@ fn scanner_size(e: &Export, _frame: &Frame) -> Result<(u32, u32)> {
     ))
 }
 
-fn export(
-    e: Export,
-    tx: &Sender<Msg>,
-    ctx: &egui::Context,
-    stop: &AtomicBool,
-) -> Result<(String, Vec<PathBuf>)> {
-    let negative = e
-        .frames
-        .first()
-        .is_some_and(|(_, f)| f.settings.image_type == crate::state::ImageType::Negative);
-    let mut rep = Reporter::new(
-        tx,
-        ctx,
-        stop,
-        negative,
-        e.orientation,
-        false,
-        [0.0, 0.0, 1.0, 1.0],
-    );
-    std::fs::create_dir_all(&e.output.folder)
-        .with_context(|| format!("creating {}", e.output.folder.display()))?;
-    let mut scanner = if e.from_scanner {
-        Some(scanner::open()?)
-    } else {
-        None
-    };
+// File output spec §5h. The raw chain never consumes a long exposure.
+fn raw_output(s: &FrameSettings) -> bool {
+    s.depth.is_raw() && s.file_type.supports_raw()
+}
+
+fn wants_long(s: &FrameSettings) -> bool {
+    s.active(Tool::MultiExposure) && !raw_output(s)
+}
+
+fn wants_ir(holder: Holder, s: &FrameSettings) -> bool {
+    holder != Holder::Reflective
+        && (s.active(Tool::IrDust) || (raw_output(s) && s.depth == Depth::Raw48Ir))
+}
+
+struct ExportPaths {
+    stem: String,
+    main: PathBuf,
+    second: Option<(FileType, PathBuf)>,
+    infrared: Option<PathBuf>,
+}
+
+fn plan_exports(e: &Export) -> Result<Vec<ExportPaths>> {
+    let mut used = std::collections::HashSet::new();
     let n = e.frames.len();
-    let mut saved = Vec::new();
-    // frames whose infrared plane could not be aligned (dust removal used no offset)
-    let mut unaligned: Vec<usize> = Vec::new();
-    let mut used_names = std::collections::HashSet::<String>::new();
-    let effective_ppi = e.output.effective_ppi();
-    for (k, (index, frame)) in e.frames.iter().enumerate() {
-        let base = k as f32 / n as f32;
-        let span = 1.0 / n as f32;
+    let mut planned = Vec::with_capacity(n);
+    for (index, frame) in &e.frames {
         let s = &frame.settings;
-        // File Type and Color Depth are per-frame. Only TIFF and DNG
-        // support un-rendered HDR RAW output; JPEG/PNG/PSD always run the full filter chain.
-        let is_raw = s.depth.is_raw() && s.file_type.supports_raw();
-        let want_ir = e.holder != Holder::Reflective
-            && (s.active(Tool::IrDust) || (is_raw && s.depth == Depth::Raw48Ir));
-        let want_long = s.active(Tool::MultiExposure);
+        let is_raw = raw_output(s);
+        let has_ir = if e.from_scanner {
+            wants_ir(e.holder, s)
+        } else {
+            e.ir.is_some()
+        };
         let ext = s.file_type.ext();
         let sanitize_stem = |raw: &str| -> String {
             raw.trim()
@@ -1642,20 +1633,111 @@ fn export(
         } else {
             format!("{fallback_base}_{:02}", index + 1)
         };
-        let mut unique_stem = stem.clone();
-        if !used_names.insert(unique_stem.to_lowercase()) {
-            let mut suffix = index + 1;
-            loop {
-                let candidate = format!("{stem}_{suffix:02}");
-                if used_names.insert(candidate.to_lowercase()) {
-                    unique_stem = candidate;
+        for number in 1u64.. {
+            let candidate = if number == 1 {
+                stem.clone()
+            } else {
+                format!("{stem}_{number:02}")
+            };
+            let main = e.output.folder.join(format!("{candidate}.{ext}"));
+            let second = s.second().map(|ft| {
+                let dir = e.output.second_folder(&e.output.folder, ft);
+                (ft, dir.join(format!("{candidate}.{}", ft.ext())))
+            });
+            let infrared =
+                (is_raw && has_ir).then(|| e.output.folder.join(format!("{candidate}_ir.{ext}")));
+            let paths = std::iter::once(&main)
+                .chain(second.iter().map(|(_, p)| p))
+                .chain(infrared.iter());
+            let mut keys = Vec::new();
+            for path in paths {
+                let key = path.to_string_lossy().to_lowercase();
+                if used.contains(&key)
+                    || path
+                        .try_exists()
+                        .with_context(|| format!("checking {}", path.display()))?
+                {
+                    keys.clear();
                     break;
                 }
-                suffix += 1;
+                keys.push(key);
+            }
+            if !keys.is_empty() {
+                used.extend(keys);
+                planned.push(ExportPaths {
+                    stem: candidate,
+                    main,
+                    second,
+                    infrared,
+                });
+                break;
             }
         }
-        let name = format!("{unique_stem}.{ext}");
-        let path = e.output.folder.join(name);
+    }
+    Ok(planned)
+}
+
+// A competing export may create the destination after planning. Never replace it.
+fn publish(
+    path: &std::path::Path,
+    write: impl FnOnce(&std::path::Path) -> Result<()>,
+) -> Result<()> {
+    let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?
+        .into_temp_path();
+    write(&tmp).with_context(|| format!("encoding {}", path.display()))?;
+    tmp.persist_noclobber(path)
+        .map_err(|e| e.error)
+        .with_context(|| format!("saving {}", path.display()))?;
+    Ok(())
+}
+
+fn export(
+    e: Export,
+    tx: &Sender<Msg>,
+    ctx: &egui::Context,
+    stop: &AtomicBool,
+) -> Result<(String, Vec<PathBuf>)> {
+    let negative = e
+        .frames
+        .first()
+        .is_some_and(|(_, f)| f.settings.image_type == crate::state::ImageType::Negative);
+    let mut rep = Reporter::new(
+        tx,
+        ctx,
+        stop,
+        negative,
+        e.orientation,
+        false,
+        [0.0, 0.0, 1.0, 1.0],
+    );
+    std::fs::create_dir_all(&e.output.folder)
+        .with_context(|| format!("creating {}", e.output.folder.display()))?;
+    let planned = plan_exports(&e)?;
+    let mut scanner = if e.from_scanner {
+        Some(scanner::open()?)
+    } else {
+        None
+    };
+    let n = e.frames.len();
+    let mut saved = Vec::new();
+    // frames whose infrared plane could not be aligned (dust removal used no offset)
+    let mut unaligned: Vec<usize> = Vec::new();
+    let effective_ppi = e.output.effective_ppi();
+    for (k, ((index, frame), paths)) in e.frames.iter().zip(planned).enumerate() {
+        let base = k as f32 / n as f32;
+        let span = 1.0 / n as f32;
+        let s = &frame.settings;
+        // File Type and Color Depth are per-frame. Only TIFF and DNG
+        // support un-rendered HDR RAW output; JPEG/PNG/PSD always run the full filter chain.
+        let is_raw = raw_output(s);
+        let want_ir = wants_ir(e.holder, s);
+        let want_long = wants_long(s);
+        let ExportPaths {
+            stem: unique_stem,
+            main: path,
+            second,
+            infrared,
+        } = paths;
         rep.status.title = format!("{} PPI \u{2192} {}", effective_ppi, path.display());
         rep.status.counter = Some((k + 1, n));
         rep.negative = s.image_type == ImageType::Negative;
@@ -1762,7 +1844,7 @@ fn export(
                 };
                 for (name, img) in [("normal", &raw), ("long", l)] {
                     let p = dir.join(format!("{unique_stem}_{name}.tif"));
-                    if let Err(err) = fileout::save(&p, img, &opts) {
+                    if let Err(err) = publish(&p, |tmp| Ok(fileout::save(tmp, img, &opts)?)) {
                         log::warn!("keeping the {name} pass: {err}");
                     }
                 }
@@ -1869,15 +1951,14 @@ fn export(
             scan_area: scan_area.as_ref(),
             output: &e.output,
         };
-        save_file(s.file_type, &path, &out)?;
+        publish(&path, |tmp| save_file(s.file_type, tmp, &out))?;
         // the main file first: Scanner Status shows the first saved file
         saved.push(path.clone());
         // the same image in the second format, if on (not scanned again)
-        if let Some(ft2) = s.second() {
-            let dir = e.output.second_folder(&e.output.folder, ft2);
-            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-            let path2 = dir.join(format!("{unique_stem}.{}", ft2.ext()));
-            save_file(ft2, &path2, &out)?;
+        if let Some((ft2, path2)) = second {
+            let dir = path2.parent().context("missing secondary output folder")?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            publish(&path2, |tmp| save_file(ft2, tmp, &out))?;
             saved.push(path2);
         }
         // RAW output (TIFF or DNG) with an infrared pass: "48 Bit RAW + IR", or a RAW
@@ -1893,8 +1974,8 @@ fn export(
                 None => ir_raw.clone(),
             };
             let ir_oriented = build::rotation(e.orientation).apply(&ir_scaled);
-            let ir_path = if s.file_type == FileType::Dng {
-                let p = e.output.folder.join(format!("{unique_stem}_ir.dng"));
+            let p = infrared.context("missing infrared output path")?;
+            if s.file_type == FileType::Dng {
                 let o = fileout::dng::DngOptions {
                     dpi: effective_ppi,
                     model: "Epson GT-X980",
@@ -1905,10 +1986,10 @@ fn export(
                     film_base: None,
                     scan_area: None,
                 };
-                fileout::dng::save_linear_dng(&p, &ir_oriented, &o)?;
-                p
+                publish(&p, |tmp| {
+                    Ok(fileout::dng::save_linear_dng(tmp, &ir_oriented, &o)?)
+                })?;
             } else {
-                let p = e.output.folder.join(format!("{unique_stem}_ir.tif"));
                 let ir_opts = fileout::TiffOptions {
                     depth: fileout::OutputDepth::Bits16,
                     icc: None,
@@ -1916,10 +1997,9 @@ fn export(
                     metadata: meta_ref,
                     ..fileout::TiffOptions::new(effective_ppi)
                 };
-                fileout::save(&p, &ir_oriented, &ir_opts)?;
-                p
-            };
-            saved.push(ir_path);
+                publish(&p, |tmp| Ok(fileout::save(tmp, &ir_oriented, &ir_opts)?))?;
+            }
+            saved.push(p);
         }
         // Show the finished processed frame in Scanner Status with ALL filters applied
         // (direct sRGB downsample when processed; linear gamma view only for RAW output).
@@ -2163,15 +2243,13 @@ mod tests {
         run_angle(depth, file_type, with_ir, 0.0)
     }
 
-    fn run_angle(depth: Depth, file_type: FileType, with_ir: bool, angle: f32) -> Vec<PathBuf> {
-        let dir = std::env::temp_dir().join(format!(
-            "gui-export-{}-{:?}-{:?}-{}",
-            std::process::id(),
-            depth,
-            file_type,
-            angle
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn export_fixture(
+        dir: &std::path::Path,
+        depth: Depth,
+        file_type: FileType,
+        with_ir: bool,
+        angle: f32,
+    ) -> Export {
         let full = Arc::new(strip());
         let ir = with_ir
             .then(|| Arc::new(Image16::from_vec(240, 160, 1, vec![40000; 240 * 160]).unwrap()));
@@ -2195,7 +2273,7 @@ mod tests {
         let mut f2 = f1.clone();
         f2.name = "Image 2".into();
         f2.rect = [0.1, 0.1, 0.5, 0.6];
-        let e = Export {
+        Export {
             frames: vec![(0, f1), (1, f2)],
             full,
             ir,
@@ -2205,7 +2283,7 @@ mod tests {
             holder: Holder::Film,
             output: Output {
                 name: "t".into(),
-                folder: dir.clone(),
+                folder: dir.to_owned(),
                 ppi: 600,
                 zoom_pct: 100.0,
                 embed_profile: true,
@@ -2217,7 +2295,127 @@ mod tests {
             },
             film_db: db,
             slide_db: Arc::new(imgproc::slidefilm::SlideProfileDb::new()),
+        }
+    }
+
+    fn export_paths(e: Export) -> Vec<PathBuf> {
+        let (tx, _rx) = channel();
+        export(e, &tx, &egui::Context::default(), &AtomicBool::new(false))
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn infrared_and_primary_names_cannot_collide_in_either_order() {
+        for reverse in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut e = export_fixture(dir.path(), Depth::Raw48Ir, FileType::Tiff, true, 0.0);
+            e.frames[0].1.name = "Roll".into();
+            e.frames[1].1.name = "Roll_ir".into();
+            if reverse {
+                e.frames.reverse();
+            }
+            let files = export_paths(e);
+            assert_eq!(files.len(), 4);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+            for pair in files.as_chunks::<2>().0 {
+                assert_eq!(fileout::load_tiff16(&pair[0]).unwrap().channels(), 3);
+                assert_eq!(fileout::load_tiff16(&pair[1]).unwrap().channels(), 1);
+                assert_eq!(
+                    pair[1],
+                    pair[0].with_file_name(format!(
+                        "{}_ir.tif",
+                        pair[0].file_stem().unwrap().to_str().unwrap()
+                    ))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn existing_primary_and_secondary_force_one_shared_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = export_fixture(dir.path(), Depth::Bits48, FileType::Tiff, false, 0.0);
+        e.frames.truncate(1);
+        e.frames[0].1.name = "both".into();
+        e.frames[0].1.settings.second_file_type = Some(FileType::Jpeg);
+        e.output.second_in_subfolder = true;
+        std::fs::create_dir(dir.path().join("JPEG")).unwrap();
+        let existing = [
+            dir.path().join("both.tif"),
+            dir.path().join("JPEG/both_02.jpg"),
+        ];
+        for path in &existing {
+            std::fs::write(path, b"original").unwrap();
+        }
+        assert_eq!(
+            export_paths(e),
+            [
+                dir.path().join("both_03.tif"),
+                dir.path().join("JPEG/both_03.jpg")
+            ]
+        );
+        for path in existing {
+            assert_eq!(std::fs::read(path).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn failed_encoding_does_not_publish_partial_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("output.tif");
+        let result = publish(&dest, |tmp| {
+            std::fs::write(tmp, b"partial")?;
+            anyhow::bail!("simulated encoding failure")
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn publish_preserves_destination_created_during_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("output.tif");
+        let result = publish(&dest, |tmp| {
+            std::fs::write(tmp, b"new scan")?;
+            std::fs::write(&dest, b"concurrent writer")?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"concurrent writer");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn exposure_merge_only_scans_long_for_processed_output() {
+        let mut s = FrameSettings {
+            file_type: FileType::Tiff,
+            depth: Depth::Bits48,
+            tools: vec![Tool::MultiExposure],
+            me_on: true,
+            ..Default::default()
         };
+        assert!(wants_long(&s));
+        for depth in [Depth::Raw48, Depth::Raw48Ir, Depth::GrayRaw16] {
+            s.depth = depth;
+            assert!(!wants_long(&s));
+        }
+        s.file_type = FileType::Jpeg;
+        assert!(wants_long(&s));
+        s.me_on = false;
+        assert!(!wants_long(&s));
+    }
+
+    fn run_angle(depth: Depth, file_type: FileType, with_ir: bool, angle: f32) -> Vec<PathBuf> {
+        let dir = std::env::temp_dir().join(format!(
+            "gui-export-{}-{:?}-{:?}-{}",
+            std::process::id(),
+            depth,
+            file_type,
+            angle
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let e = export_fixture(&dir, depth, file_type, with_ir, angle);
         let (tx, _rx) = channel();
         let (msg, _) = export(e, &tx, &egui::Context::default(), &AtomicBool::new(false)).unwrap();
         let expected_files = if depth.is_raw() && file_type.supports_raw() && with_ir {

@@ -27,6 +27,7 @@ anyhow.workspace = true
 rayon.workspace = true
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
+tempfile = "3"
 
 [lints]
 workspace = true

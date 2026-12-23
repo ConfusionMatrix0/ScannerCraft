@@ -680,6 +680,21 @@ in `worker::load`.
 - **Rust:** `jpeg-encoder` (supports progressive), `openjpeg-sys` or `jpeg2k`, `printpdf` or
   `lopdf`, and a minimal PSD writer if needed.
 
+## 5h. Desktop export and save failures
+
+- [V] Before scanning, reserve the primary, optional second format and any RAW infrared
+  sibling together. If a path exists or matches an earlier reservation ignoring case,
+  retry the whole frame with a common suffix starting at `_02`, then `_03` and so on.
+  Put the suffix before `_ir`. Check second formats in their actual output folder.
+- [V] Encode each file in its destination directory under a temporary name. A completed
+  file may take its final name only if that name is still free. Report a conflict or
+  encoding error and leave previously completed files in place. JPEG completion includes
+  flushing the buffered writer and reporting any flush error.
+- [V] RAW TIFF and DNG exports skip the long exposure even with Exposure Merge enabled.
+  These outputs retain the normal exposure. Infrared acquisition is independent.
+- [V] Saved settings use a separate temporary file for each write. Sync the contents
+  before replacing the previous settings. A failed replacement must preserve the old file.
+
 ## 6. Open questions
 
 - **Q1.** The DNG digest: check against a real reference software DNG to see whether it matches the
