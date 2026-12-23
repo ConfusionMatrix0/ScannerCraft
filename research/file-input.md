@@ -22,10 +22,9 @@ Every input decoder — built-in or external — produces a `LoadedImage`:
   - **Sibling infrared lookup (desktop app).** Names tried in order: `<stem>_ir.tif`,
     `<stem>_ir.tiff`, `<stem>_ir.dng`, `<stem>_ir.<ext>`, `<stem>-ir.<ext>`. A `.dng`
     candidate is read as a Linear DNG (its raw image, not the IFD0 thumbnail), any other
-    as a TIFF. The first that loads as a
-    **single-channel** 16-bit image is used; a missing, unreadable or multi-channel
-    candidate is skipped. It must also match the image's width and height, or no infrared
-    is attached. Reason [HW, 2026-11-28]: in `testdata/hw-2026-11-27/` the file
+    as a TIFF. [V] Use a compatible embedded plane first. Otherwise select the first
+    readable single-channel 16-bit image matching both main image dimensions.
+    Continue past missing, unreadable, multi-channel or wrong-sized candidates. Reason [HW, 2026-11-28]: in `testdata/hw-2026-11-27/` the file
     `e100_frame4_2400_ir.tif` is an RGB output saved with IR cleaning, while the infrared
     plane is `e100_frame4_2400-ir.tif`. Taking the RGB file as infrared marked almost the
     whole frame as dust.

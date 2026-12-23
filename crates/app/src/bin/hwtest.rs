@@ -87,11 +87,11 @@ fn pass(
     let start = s.start()?;
     let mut data = Vec::new();
     let completed = match stop_after {
-        None => s.read_blocks(&start, |_, d| {
+        None => s.read_blocks(&start, st.payload_bytes()?, |_, d| {
             data.extend_from_slice(d);
             BlockFlow::Continue
         })?,
-        Some(n) => s.read_blocks(&start, |i, d| {
+        Some(n) => s.read_blocks(&start, st.payload_bytes()?, |i, d| {
             data.extend_from_slice(d);
             if i + 1 >= n {
                 BlockFlow::Cancel

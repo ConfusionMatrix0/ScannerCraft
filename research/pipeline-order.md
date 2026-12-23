@@ -119,6 +119,11 @@ graphs show. They are missing above only because they were not resolved in this 
 
 ## 2. Consequences
 
+- [V] For desktop file exports, use the effective output PPI including zoom for
+  infrared registration, software dust detection and exposure alignment. These
+  stages operate on the resampled image. The original file PPI determines the
+  resampling ratio.
+
 - **Dust removal runs after inversion [V].**
   - For negatives, the infrared dust remover works on the **inverted** image. It receives
     the inversion table so it can map values back to raw transmission (infrared dust removal spec §1 step 2,

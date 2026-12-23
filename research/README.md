@@ -12,7 +12,7 @@ checks" below), *a product decision for the user*, or *open for full coverage* (
 
 | Document | Subsystem | State |
 |---|---|---|
-| [epson-scan-protocol.md](epson-scan-protocol.md) | USB / ESC/I scan protocol, settings block, focus, IR pass | Color and infrared passes verified on hardware with our own driver (block count, sample layout, endianness corrected; IR needs no handshake); open questions triaged |
+| [epson-scan-protocol.md](epson-scan-protocol.md) | USB / ESC/I scan protocol, settings block, focus, IR pass | Color and infrared passes verified on hardware with our own driver (block count, sample layout, endianness corrected; IR needs no handshake); open questions triaged. ScannerCraft transfer guards and elapsed-time deadlines tested with simulated replies |
 | [infrared-dust-removal.md](infrared-dust-removal.md) | Infrared dust and scratch removal | All stages specified and implemented (`imgproc::dust`); verified on real GT-X980 RGB+IR scans; Kodachrome: our per-frame fit removes the picture from the infrared (§2a); open questions triaged |
 | [multi-exposure.md](multi-exposure.md) | Multi-exposure merge | Preparation, saturation threshold and crossfade merge specified; implemented (`imgproc::multiexp`) with a measured factor; the reference software's GT-X980 factor is open |
 | [unsharp-mask.md](unsharp-mask.md) | Unsharp masking | Kernel, per-pixel rule, clamps, min/max window (square, radius = kernel size) and preview scaling specified; implemented (`imgproc::sharpen`); preset values and edge fill open |

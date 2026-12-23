@@ -115,7 +115,9 @@ pub fn pass(
                 (on_event.borrow_mut())(PassEvent::Phase(p));
             },
             |i, d| {
-                raw.push(i, d);
+                if raw.push(i, d) == BlockFlow::Cancel {
+                    return BlockFlow::Cancel;
+                }
                 if (on_event.borrow_mut())(PassEvent::Block(&raw)) {
                     BlockFlow::Continue
                 } else {
@@ -129,6 +131,7 @@ pub fn pass(
             if let Err(e) = s.rearm_infrared() {
                 log::warn!("re-arming infrared after a cancel failed: {e}");
             }
+            raw.check_buffer()?;
             bail!("cancelled");
         }
         match raw.into_image() {

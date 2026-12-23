@@ -29,6 +29,9 @@ pub enum Error {
     #[error("block {index} ended with error flag {flag:#04x}")]
     BlockError { index: u32, flag: u8 },
 
+    #[error("invalid scan transfer: {reason}")]
+    InvalidTransfer { reason: &'static str },
+
     #[error("invalid settings: {0}")]
     InvalidSettings(&'static str),
 

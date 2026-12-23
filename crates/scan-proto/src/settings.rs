@@ -110,6 +110,20 @@ impl ScanSettings {
         if self.depth > 8 { 2 } else { 1 }
     }
 
+    /// Exact wire payload, excluding block flags (protocol spec section 2.1).
+    pub fn payload_bytes(&self) -> Result<usize> {
+        [
+            self.width,
+            self.height,
+            self.color.planes(),
+            self.bytes_per_sample(),
+        ]
+        .into_iter()
+        .try_fold(1usize, |n, v| n.checked_mul(v as usize))
+        .filter(|&n| n > 0 && n <= isize::MAX as usize)
+        .ok_or(Error::InvalidSettings("invalid scan payload size"))
+    }
+
     pub fn is_infrared(&self) -> bool {
         self.source == Source::TpuInfrared
     }

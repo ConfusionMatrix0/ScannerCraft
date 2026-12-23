@@ -29,11 +29,26 @@ pub struct DeviceStatus {
     pub tpu2_present: bool,
 }
 
+/// Idle reply observed on the Windows still-image transport (protocol section 6).
+pub const IDLE_PACKET: [u8; 4] = [0x02, 0x12, 0x01, 0x00];
+
 impl DeviceStatus {
     pub const LEN: usize = 16;
 
     pub fn parse(b: &[u8]) -> Result<Self> {
         need("FS F status", b, Self::LEN)?;
+        // Only FS F: never discard matching bytes in an image or other command.
+        if b[..Self::LEN]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == IDLE_PACKET)
+        {
+            return Err(Error::Transport(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "idle packets instead of scanner status",
+            )));
+        }
         Ok(Self {
             lamp_busy: b[0] & 0x02 != 0,
             tpu_present: b[2] & 0x80 != 0,

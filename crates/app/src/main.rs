@@ -388,6 +388,7 @@ fn scan(a: ScanArgs) -> Result<()> {
         info!("long-exposure pass, gain {gain}");
         let mut raw = RawPass::new(&settings);
         if !session.scan_pass(&settings, gain, |i, d| raw.push(i, d))? {
+            raw.check_buffer()?;
             bail!("scan cancelled");
         }
         let long = raw.into_image()?;
@@ -437,6 +438,7 @@ fn run_pass(
         let mut raw = RawPass::new(settings);
         let done = session.scan_pass(settings, 1.0, |i, d| raw.push(i, d))?;
         if !done {
+            raw.check_buffer()?;
             bail!("scan cancelled");
         }
         info!("received {} bytes", raw.received());

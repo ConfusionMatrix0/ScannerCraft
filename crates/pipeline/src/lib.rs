@@ -12,9 +12,12 @@ use scan_proto::{BlockFlow, ColorMode, ScanSettings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("received {got} bytes, expected {width}×{height}×{planes} samples of 1 or 2 bytes")]
+    #[error("unable to allocate {0} bytes for scan data")]
+    Allocation(usize),
+    #[error("received {got} bytes, expected {width}×{height}×{planes} samples ({expected} bytes)")]
     SizeMismatch {
         got: usize,
+        expected: usize,
         width: u32,
         height: u32,
         planes: u32,
@@ -73,21 +76,25 @@ pub struct RawPass {
     bytes: Vec<u8>,
     /// Bytes the whole pass will deliver.
     expected: usize,
+    sample_bytes: usize,
+    failed: bool,
+    allocation_failed: bool,
 }
 
 impl RawPass {
     pub fn new(settings: &ScanSettings) -> Self {
         let planes = settings.color.planes();
-        let cap = settings.width as usize
-            * settings.height as usize
-            * planes as usize
-            * settings.bytes_per_sample() as usize;
+        // Avoid allocating the whole bed before the scanner confirms its size.
+        let cap = settings.payload_bytes().unwrap_or(0);
         Self {
             width: settings.width,
             height: settings.height,
             planes,
             layout: Layout::for_settings(settings),
-            bytes: Vec::with_capacity(cap),
+            bytes: Vec::new(),
+            sample_bytes: settings.bytes_per_sample() as usize,
+            failed: cap == 0,
+            allocation_failed: false,
             expected: cap,
         }
     }
@@ -101,26 +108,42 @@ impl RawPass {
         }
     }
 
-    /// The image as received so far, with the rows still to come left black. Used to show
-    /// a scan filling in while it runs (frames/prescan spec §2.5).
-    pub fn snapshot(&self) -> Result<Image16, Error> {
-        let mut bytes = self.bytes.clone();
-        bytes.resize(self.expected, 0);
-        RawPass {
+    /// A sink for [`scan_proto::Session::read_blocks`].
+    pub fn push(&mut self, _index: u32, payload: &[u8]) -> BlockFlow {
+        if self.failed || payload.len() > self.expected - self.bytes.len() {
+            self.failed = true;
+            return BlockFlow::Cancel;
+        }
+        // The start reply has now been checked. Reserve exactly once so Vec growth
+        // cannot copy gigabytes in the middle of a transfer.
+        if self.bytes.capacity() == 0 && self.bytes.try_reserve_exact(self.expected).is_err() {
+            self.failed = true;
+            self.allocation_failed = true;
+            return BlockFlow::Cancel;
+        }
+        self.bytes.extend_from_slice(payload);
+        BlockFlow::Continue
+    }
+
+    /// Distinguish a rejected block from a user cancellation after CAN.
+    pub fn check_buffer(&self) -> Result<(), Error> {
+        if self.allocation_failed {
+            return Err(Error::Allocation(self.expected));
+        }
+        if self.failed {
+            return Err(self.size_error());
+        }
+        Ok(())
+    }
+
+    fn size_error(&self) -> Error {
+        Error::SizeMismatch {
+            got: self.bytes.len(),
+            expected: self.expected,
             width: self.width,
             height: self.height,
             planes: self.planes,
-            layout: self.layout,
-            bytes,
-            expected: self.expected,
         }
-        .into_image()
-    }
-
-    /// A sink for [`scan_proto::Session::read_blocks`].
-    pub fn push(&mut self, _index: u32, payload: &[u8]) -> BlockFlow {
-        self.bytes.extend_from_slice(payload);
-        BlockFlow::Continue
     }
 
     pub fn received(&self) -> usize {
@@ -134,29 +157,17 @@ impl RawPass {
 
     /// Unpack into a pixel-interleaved 16-bit image.
     ///
-    /// Sample width follows the amount of data received:
-    /// - 1 byte per sample: widened by `<< 8` (protocol spec §2.1);
-    /// - 2 bytes per sample: little-endian. [HW] verified on the GT-X980 (the high byte
-    ///   of a 16-bit scan matched an 8-bit scan of the same area exactly).
+    /// The requested bit depth fixes the exact byte count (protocol section 2.1).
     pub fn into_image(self) -> Result<Image16, Error> {
-        let samples = self.width as usize * self.height as usize * self.planes as usize;
-        let err = || Error::SizeMismatch {
-            got: self.bytes.len(),
-            width: self.width,
-            height: self.height,
-            planes: self.planes,
-        };
-        let stream: Vec<u16> = if self.bytes.len() == samples {
+        self.check_buffer()?;
+        if self.bytes.len() != self.expected {
+            return Err(self.size_error());
+        }
+        let stream: Vec<u16> = if self.sample_bytes == 1 {
             self.bytes.iter().map(|&b| widen_shift(b)).collect()
-        } else if self.bytes.len() == samples * 2 {
+        } else {
             let (pairs, _) = self.bytes.as_chunks::<2>();
             pairs.iter().map(|&c| u16::from_le_bytes(c)).collect()
-        } else {
-            warn!(
-                "raw pass size {} does not match {samples} samples",
-                self.bytes.len()
-            );
-            return Err(err());
         };
         let (data, channels) = match self.layout {
             Layout::Mono | Layout::PixelInterleaved => (stream, self.planes as u8),
@@ -166,7 +177,69 @@ impl RawPass {
                 (mean_of_lines(&stream, self.width as usize), 1)
             }
         };
-        Image16::from_vec(self.width, self.height, channels, data).ok_or_else(err)
+        Image16::from_vec(self.width, self.height, channels, data).ok_or_else(|| self.size_error())
+    }
+}
+
+/// Incremental preview of a visible pass (frames/prescan spec section 2.5).
+/// Only completed source rows are sampled. A block may split a sample or a color line.
+pub struct LivePreview {
+    image: Image16,
+    step: u32,
+    rows: u32,
+}
+
+impl LivePreview {
+    pub fn new(raw: &RawPass, side: u32) -> Self {
+        let step = raw.width.max(raw.height).div_ceil(side.max(1)).max(1);
+        Self {
+            image: Image16::new(
+                (raw.width / step).max(1),
+                (raw.height / step).max(1),
+                raw.planes as u8,
+            ),
+            step,
+            rows: 0,
+        }
+    }
+
+    pub fn image(&self) -> &Image16 {
+        &self.image
+    }
+    pub fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    pub fn update(&mut self, raw: &RawPass) {
+        let width = raw.width as usize;
+        let channels = raw.planes as usize;
+        if raw.failed
+            || channels != self.image.channels() as usize
+            || self.image.width() != (raw.width / self.step).max(1)
+        {
+            return;
+        }
+        let stride = width * channels * raw.sample_bytes;
+        let complete = (raw.received() / stride) as u32;
+        let end = complete.div_ceil(self.step).min(self.image.height());
+        for y in self.rows..end {
+            let start = (y * self.step) as usize * stride;
+            let src = &raw.bytes[start..start + stride];
+            for (i, out) in self.image.row_mut(y).iter_mut().enumerate() {
+                let x = i / channels * self.step as usize;
+                let c = i % channels;
+                let sample = match raw.layout {
+                    Layout::LineSequential | Layout::InfraredLines => c * width + x,
+                    _ => x * channels + c,
+                };
+                *out = if raw.sample_bytes == 1 {
+                    widen_shift(src[sample])
+                } else {
+                    u16::from_le_bytes([src[2 * sample], src[2 * sample + 1]])
+                };
+            }
+        }
+        self.rows = end;
     }
 }
 
@@ -395,6 +468,83 @@ mod tests {
             p.push(y, &row);
         }
         assert!(matches!(p.into_image(), Err(Error::NotInfrared(..))));
+    }
+
+    #[test]
+    fn rejects_half_16bit_payload() {
+        let mut p = RawPass::new(&settings(16, ColorMode::Color));
+        assert_eq!(p.push(0, &[1; 6]), BlockFlow::Continue);
+        assert!(matches!(
+            p.into_image(),
+            Err(Error::SizeMismatch {
+                got: 6,
+                expected: 12,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn cancel_does_not_append_excess() {
+        for depth in [8, 16] {
+            let mut p = RawPass::new(&settings(depth, ColorMode::Color));
+            p.push(0, &[1; 6]);
+            assert_eq!(p.push(1, &[2; 7]), BlockFlow::Cancel);
+            assert_eq!(p.received(), 6);
+            assert!(p.into_image().is_err());
+        }
+    }
+
+    #[test]
+    fn preview_ignores_partial_rows() {
+        let s = ScanSettings {
+            height: 2,
+            ..settings(16, ColorMode::Color)
+        };
+        let mut raw = RawPass::new(&s);
+        let mut pv = LivePreview::new(&raw, 2);
+        let bytes: Vec<_> = (0x101u16..0x10d).flat_map(u16::to_le_bytes).collect();
+        for (i, b) in bytes.iter().enumerate() {
+            raw.push(i as u32, &[*b]);
+            pv.update(&raw);
+            assert_eq!(pv.rows(), (i as u32 + 1) / 12);
+            if i < 11 {
+                assert_eq!(pv.image().data(), &[0; 12]);
+            }
+        }
+        assert_eq!(pv.image().data(), raw.into_image().unwrap().data());
+    }
+
+    #[test]
+    fn preview_samples_from_origin() {
+        let s = ScanSettings {
+            width: 4,
+            height: 4,
+            ..settings(8, ColorMode::ColorReflective)
+        };
+        let mut raw = RawPass::new(&s);
+        raw.push(0, &(0..48).collect::<Vec<_>>());
+        let mut pv = LivePreview::new(&raw, 2);
+        pv.update(&raw);
+        assert_eq!(
+            pv.image().data(),
+            &[0, 1, 2, 6, 7, 8, 24, 25, 26, 30, 31, 32].map(|v| v << 8)
+        );
+    }
+
+    #[test]
+    fn preview_bounded_4000x2000_side160() {
+        let s = ScanSettings {
+            width: 4000,
+            height: 2000,
+            ..settings(16, ColorMode::Color)
+        };
+        let mut raw = RawPass::new(&s);
+        let mut pv = LivePreview::new(&raw, 160);
+        raw.push(0, &vec![1; 24000]);
+        pv.update(&raw);
+        assert_eq!(pv.rows(), 1);
+        assert_eq!(pv.image().data().len(), 160 * 80 * 3);
     }
 
     #[test]

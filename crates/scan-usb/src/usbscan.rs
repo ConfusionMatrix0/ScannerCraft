@@ -69,7 +69,7 @@ struct UsbscanTimeout {
 const CHUNK: usize = 256 * 1024;
 const DEFAULT_TIMEOUT_S: u32 = 30;
 /// What the GT-X980 returns for a bulk-in read with nothing pending [HW].
-const IDLE_PACKET: [u8; 4] = [0x02, 0x12, 0x01, 0x00];
+use scan_proto::replies::IDLE_PACKET;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

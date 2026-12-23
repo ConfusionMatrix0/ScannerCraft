@@ -20,9 +20,11 @@ impl<T: Transport + ?Sized> Transport for &mut T {
 
 /// Waiting between polls. Abstracted so tests run instantly and deterministically.
 ///
-/// Time limits in the protocol (60 s warm-up, 120 s start) are enforced by summing the
-/// requested sleeps rather than by reading a wall clock.
+/// The clock includes time spent waiting for scanner replies.
 pub trait Delay {
+    fn now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
     fn sleep(&mut self, d: Duration);
 }
 

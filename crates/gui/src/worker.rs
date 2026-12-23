@@ -1056,57 +1056,100 @@ impl<'a> Reporter<'a> {
         self.ctx.request_repaint();
     }
 
-    /// Progress for a pass that covers `span` of the job, starting at `base`.
-    fn block(&mut self, event: scanner::PassEvent<'_>, base: f32, span: f32, label: &str) -> bool {
-        let raw = match event {
-            scanner::PassEvent::Phase(p) => {
-                // a cold lamp takes a while; say so instead of a stuck "Calibrating"
-                self.send(
-                    base,
-                    match p {
-                        scan_proto::Phase::WarmingUp => "Warming up lamp",
-                        scan_proto::Phase::Calibrating => "Calibrating",
-                    },
-                );
-                return true;
+    /// Frames/prescan section 2.5: a scoped renderer cannot post a stale
+    /// thumbnail after the final image. Never wait for a renderer to accept work.
+    #[allow(clippy::too_many_arguments)]
+    fn pass(
+        &mut self,
+        scanner: &mut scanner::Scanner,
+        holder: Holder,
+        dpi: u32,
+        area: (u32, u32, u32, u32),
+        infrared: bool,
+        gain: f64,
+        progress: (f32, f32, &str),
+    ) -> Result<Image16> {
+        let stop = self.stop;
+        let (base, span, label) = progress;
+        let side = if self.main { 1200 } else { 160 };
+        let (tx, ctx, main, display_area) = (self.tx, self.ctx, self.main, self.area);
+        let (negative, orientation, filter) = (self.negative, self.orientation, self.filter);
+        let backdrop = self.backdrop.take();
+        let result = std::thread::scope(|scope| {
+            let (send, recv) = std::sync::mpsc::sync_channel::<(Image16, u32)>(1);
+            if self.emit_live {
+                let bg = backdrop.as_ref();
+                scope.spawn(move || {
+                    for (image, rows) in recv {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let image = live_view_filtered(
+                            &image,
+                            rows,
+                            negative,
+                            side,
+                            orientation,
+                            bg,
+                            filter,
+                        );
+                        let _ = tx.send(Msg::Live {
+                            image,
+                            main,
+                            area: display_area,
+                        });
+                        ctx.request_repaint();
+                    }
+                });
             }
-            scanner::PassEvent::Block(raw) => raw,
-        };
-        let f = raw.fraction();
-        if self.last_status.elapsed() > Duration::from_millis(100) {
-            self.last_status = Instant::now();
-            let pct = (f * 100.0).round();
-            self.send(base + f * span, &format!("{label} ({pct}%)"));
-        }
-        if self.emit_live
-            && self.last_live.elapsed() > Duration::from_millis(400)
-            && let Ok(snap) = raw.snapshot()
-        {
-            self.last_live = Instant::now();
-            let side = if self.main { 1200 } else { 160 };
-            let scanned_rows = if f >= 1.0 {
-                snap.height()
-            } else {
-                // Leave off the partial boundary row so line-sequential RGB never shows a
-                // half-filled stripe on the leading edge.
-                ((f * snap.height() as f32).floor() as u32).saturating_sub(1)
-            };
-            let _ = self.tx.send(Msg::Live {
-                image: live_view_filtered(
-                    &snap,
-                    scanned_rows,
-                    self.negative,
-                    side,
-                    self.orientation,
-                    self.backdrop.as_ref(),
-                    self.filter,
-                ),
-                main: self.main,
-                area: self.area,
-            });
-            self.ctx.request_repaint();
-        }
-        !self.stop.load(Ordering::SeqCst)
+            let mut preview = None;
+            scanner::pass(
+                scanner,
+                holder,
+                dpi,
+                area,
+                infrared,
+                gain,
+                stop,
+                &mut |event| {
+                    let raw = match event {
+                        scanner::PassEvent::Phase(p) => {
+                            // a cold lamp takes a while; say so instead of a stuck "Calibrating"
+                            self.send(
+                                base,
+                                match p {
+                                    scan_proto::Phase::WarmingUp => "Warming up lamp",
+                                    scan_proto::Phase::Calibrating => "Calibrating",
+                                },
+                            );
+                            return true;
+                        }
+                        scanner::PassEvent::Block(raw) => raw,
+                    };
+                    let f = raw.fraction();
+                    if self.last_status.elapsed() > Duration::from_millis(100) {
+                        self.last_status = Instant::now();
+                        let pct = (f * 100.0).round();
+                        self.send(base + f * span, &format!("{label} ({pct}%)"));
+                    }
+                    if self.emit_live {
+                        let pv =
+                            preview.get_or_insert_with(|| pipeline::LivePreview::new(raw, side));
+                        let before = pv.rows();
+                        pv.update(raw);
+                        if pv.rows() > before
+                            && self.last_live.elapsed() > Duration::from_millis(400)
+                        {
+                            self.last_live = Instant::now();
+                            let _ = send.try_send((pv.image().clone(), pv.rows()));
+                        }
+                    }
+                    !stop.load(Ordering::SeqCst)
+                },
+            )
+        });
+        self.backdrop = backdrop;
+        result
     }
 }
 
@@ -1138,16 +1181,16 @@ fn load_plane(p: &std::path::Path) -> Result<Image16, filein::Error> {
 /// (file input spec §1). A candidate that is missing, unreadable or not single-channel is
 /// skipped: an RGB file named `<stem>_ir.tif` is usually a processed output saved with IR
 /// cleaning on, not an infrared plane, and reading it as one marks the whole frame as dust.
-fn sibling_ir(candidates: &[PathBuf]) -> Option<Image16> {
+fn sibling_ir(candidates: &[PathBuf], size: (u32, u32)) -> Option<Image16> {
     candidates
         .iter()
         .filter(|p| p.exists())
         .find_map(|p| match load_plane(p) {
-            Ok(img) if img.channels() == 1 => Some(img),
+            Ok(img) if img.channels() == 1 && (img.width(), img.height()) == size => Some(img),
             Ok(img) => {
-                log::info!(
-                    "not using {} as infrared: {} channels, not 1",
-                    p.display(),
+                log::warn!(
+                    "not using {} as infrared: {}x{}, {} channels, expected {size:?} single-channel",
+                    p.display(), img.width(), img.height(),
                     img.channels()
                 );
                 None
@@ -1160,8 +1203,8 @@ fn sibling_ir(candidates: &[PathBuf]) -> Option<Image16> {
 }
 
 /// Load a raw scan, Linear DNG, or camera RAW file via the modular `filein::DecoderRegistry`,
-/// along with its infrared (embedded or sibling `_ir`/`-ir`) and long exposure (`-long`) in
-/// parallel. 1-channel greyscale inputs are expanded to 3-channel RGB for the preview pipeline.
+/// in parallel with its long exposure. Match infrared after decoding the main dimensions.
+/// Expand greyscale to RGB for the preview pipeline.
 fn load(
     path: &std::path::Path,
     decoders: &filein::DecoderRegistry,
@@ -1179,17 +1222,13 @@ fn load(
     ir_candidates.dedup();
     let long_sibling = Some(sibling(path, "-long")).filter(|p| p.exists());
 
-    let (main_res, (sib_ir, long)) = rayon::join(
+    // File input section 1: defer IR selection until dimensions are known.
+    let (main_res, long) = rayon::join(
         || decoders.load_with_wb(path, wb),
         || {
-            rayon::join(
-                || sibling_ir(&ir_candidates),
-                || {
-                    long_sibling
-                        .as_deref()
-                        .and_then(|p| filein::tiff::load_tiff16(p).ok())
-                },
-            )
+            long_sibling
+                .as_deref()
+                .and_then(|p| filein::tiff::load_tiff16(p).ok())
         },
     );
 
@@ -1230,9 +1269,10 @@ fn load(
         }
         _ => anyhow::bail!("{} is not an RGB or greyscale scan", path.display()),
     };
-    let ir = embedded_ir.or(sib_ir);
     let same = |i: &Image16| (i.width(), i.height()) == (full.width(), full.height());
-    let ir = ir.filter(same);
+    let ir = embedded_ir
+        .filter(|i| same(i) && i.channels() == 1)
+        .or_else(|| sibling_ir(&ir_candidates, (full.width(), full.height())));
     let long = long.filter(same);
     // a full-bed scan: its marker, else its size at its resolution (output spec §5g)
     let full_bed = match fileout::scan_area::recognise(
@@ -1305,15 +1345,14 @@ fn prescan(
     let mut s = scanner::open()?;
     let (w, h) = scanner::scan_area(&mut s, holder, dpi)?;
     rep.send(0.0, "Calibrating");
-    let full = scanner::pass(
+    let full = rep.pass(
         &mut s,
         holder,
         dpi,
         (0, 0, w, h),
         false,
         1.0,
-        stop,
-        &mut |raw| rep.block(raw, 0.0, 1.0, "Prescan"),
+        (0.0, 1.0, "Prescan"),
     )?;
     rep.send(1.0, "Finished");
     Ok(Source::new(full, None, None, dpi, None, true))
@@ -1365,30 +1404,28 @@ fn zoom_prescan(
     rep.send(0.0, "Calibrating");
     let passes = 1.0 + f32::from(u8::from(do_ir)) + f32::from(u8::from(with_long));
     let span = 1.0 / passes;
-    let raw = scanner::pass(
+    let raw = rep.pass(
         &mut s,
         holder,
         dpi,
         (x0, y0, w, h),
         false,
         1.0,
-        stop,
-        &mut |r| rep.block(r, 0.0, span, "Zoom Prescan"),
+        (0.0, span, "Zoom Prescan"),
     )?;
     let ir = if do_ir {
         // Don't overwrite the visible color preview or status thumb with raw IR strips.
         rep.main = false;
         rep.emit_live = false;
         rep.filter = None;
-        Some(Arc::new(scanner::pass(
+        Some(Arc::new(rep.pass(
             &mut s,
             holder,
             dpi,
             (x0, y0, w, h),
             true,
             1.0,
-            stop,
-            &mut |r| rep.block(r, span, span, "HQ Infrared"),
+            (span, span, "HQ Infrared"),
         )?))
     } else {
         None
@@ -1398,15 +1435,14 @@ fn zoom_prescan(
         rep.emit_live = false;
         rep.filter = None;
         let base = span * (passes - 1.0);
-        Some(Arc::new(scanner::pass(
+        Some(Arc::new(rep.pass(
             &mut s,
             holder,
             dpi,
             (x0, y0, w, h),
             false,
             ME_GAIN,
-            stop,
-            &mut |r| rep.block(r, base, span, "Long Exposure"),
+            (base, span, "Long Exposure"),
         )?))
     } else {
         None
@@ -1465,15 +1501,14 @@ fn zoom_extra_pass(
     let y1 = px(rect[1].max(rect[3]), fh).max((y0 + 1).min(fh));
     let (w, h) = ((x1 - x0).max(1), (y1 - y0).max(1));
     rep.send(0.0, "Calibrating");
-    let mut img = scanner::pass(
+    let mut img = rep.pass(
         &mut s,
         holder,
         dpi,
         (x0, y0, w, h),
         infrared,
         gain,
-        stop,
-        &mut |r| rep.block(r, 0.0, 1.0, label),
+        (0.0, 1.0, label),
     )?;
     if (img.width(), img.height()) != target_size {
         img = imgproc::geometry::scale(
@@ -1523,15 +1558,14 @@ fn focus_spots(
         rep.status.counter = Some((i + 1, n));
         rep.area = *r;
         let label = format!("Position {position}: spot {} of {n}", i + 1);
-        let img = scanner::pass(
+        let img = rep.pass(
             &mut s,
             holder,
             dpi,
             (x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)),
             false,
             1.0,
-            stop,
-            &mut |ev| rep.block(ev, i as f32 * span, span, &label),
+            (i as f32 * span, span, &label),
         )?;
         out.push(img);
     }
@@ -1559,14 +1593,24 @@ fn to_gray16(img: &Image16) -> Image16 {
     Image16::from_vec(w, h, 1, out).expect("same size")
 }
 
-/// Film-area size at the output resolution (scanner sources), for frame geometry.
-fn scanner_size(e: &Export, _frame: &Frame) -> Result<(u32, u32)> {
-    // the frame was measured on the prescan: same area, output resolution
-    let k = e.output.ppi as f32 / e.dpi as f32;
-    Ok((
-        (e.full.width() as f32 * k).round() as u32,
-        (e.full.height() as f32 * k).round() as u32,
-    ))
+// Frames spec section 1: scanner dimensions are already at the effective PPI.
+fn straighten_size(frame: &Frame, source: (u32, u32), scale: f32) -> (u32, u32) {
+    let (_, _, w, h) = frame.pixels(source.0, source.1);
+    (
+        ((w as f32 * scale).round() as u32).max(1),
+        ((h as f32 * scale).round() as u32).max(1),
+    )
+}
+
+fn export_target(e: &Export, has_ir: bool, has_long: bool) -> Target {
+    // Pipeline order: run-time resampling precedes the resolution-dependent filters.
+    Target {
+        dpi: e.output.effective_ppi(),
+        scale: 1.0,
+        has_ir,
+        has_long,
+        detail_tools: true,
+    }
 }
 
 // File output spec §5h. The raw chain never consumes a long exposure.
@@ -1757,7 +1801,7 @@ fn export(
 
         // the frame's raw data at its working resolution; `whole` is the scanned size when
         // the frame covers the holder's whole scan area (output spec §5g)
-        let (raw, ir, long, dpi, whole) = if let Some(sc) = scanner.as_mut() {
+        let (raw, ir, long, dpi, whole, source_size) = if let Some(sc) = scanner.as_mut() {
             let ppi = effective_ppi;
             let (fw, fh) = scanner::scan_area(sc, e.holder, ppi)?;
             let (x, y, w, h) = if is_raw {
@@ -1767,51 +1811,48 @@ fn export(
             };
             let passes = 1.0 + f32::from(u8::from(want_ir)) + f32::from(u8::from(want_long));
             let part = span * 0.9 / passes;
-            let raw = scanner::pass(
+            let raw = rep.pass(
                 sc,
                 e.holder,
                 ppi,
                 (x, y, w, h),
                 false,
                 1.0,
-                stop,
-                &mut |r| rep.block(r, base, part, "Scanning Image"),
+                (base, part, "Scanning Image"),
             )?;
             // Keep the filtered color thumbnail in Scanner Status during IR / long passes.
             rep.emit_live = false;
             rep.filter = None;
             let ir = if want_ir {
-                Some(scanner::pass(
+                Some(rep.pass(
                     sc,
                     e.holder,
                     ppi,
                     (x, y, w, h),
                     true,
                     1.0,
-                    stop,
-                    &mut |r| rep.block(r, base + part, part, "Scanning Infrared"),
+                    (base + part, part, "Scanning Infrared"),
                 )?)
             } else {
                 None
             };
             let long = if want_long {
                 let b = base + part * (passes - 1.0);
-                Some(scanner::pass(
+                Some(rep.pass(
                     sc,
                     e.holder,
                     ppi,
                     (x, y, w, h),
                     false,
                     ME_GAIN,
-                    stop,
-                    &mut |r| rep.block(r, b, part, "Scanning Long Exposure"),
+                    (b, part, "Scanning Long Exposure"),
                 )?)
             } else {
                 None
             };
             let covers = x <= 2 && y <= 2 && w + 4 >= fw && h + 4 >= fh && frame.angle == 0.0;
             let whole = covers.then_some((raw.width(), raw.height()));
-            (raw, ir, long, ppi, whole)
+            (raw, ir, long, ppi, whole, (fw, fh))
         } else {
             // a turned frame is read as its bounding box and straightened at the end; the
             // raw formats have no fine rotation (frames spec §1)
@@ -1827,6 +1868,7 @@ fn export(
                 e.long.as_deref().map(crop),
                 e.dpi,
                 None,
+                (e.full.width(), e.full.height()),
             )
         };
 
@@ -1849,13 +1891,7 @@ fn export(
                     }
                 }
             }
-            let t = Target {
-                dpi,
-                scale: 1.0,
-                has_ir: ir.is_some(),
-                has_long: long.is_some(),
-                detail_tools: true,
-            };
+            let t = export_target(&e, ir.is_some(), long.is_some());
             let mut c = build::chain(s, t, me, &e.film_db, &e.slide_db);
             c.rotation = Some(build::rotation(e.orientation));
             c
@@ -1879,17 +1915,8 @@ fn export(
             && !is_raw
             && let Some(r) = chain.rotation.as_mut()
         {
-            let (sw, sh) = if e.from_scanner {
-                scanner_size(&e, frame)?
-            } else {
-                (e.full.width(), e.full.height())
-            };
-            let (_, _, fw, fh) = frame.pixels(sw, sh);
             r.fine_degrees = -f64::from(frame.angle);
-            r.size = Some((
-                ((fw as f32 * k).round() as u32).max(1),
-                ((fh as f32 * k).round() as u32).max(1),
-            ));
+            r.size = Some(straighten_size(frame, source_size, k));
         }
         let (img, report) = chain
             .run_with_long(&raw, ir.as_ref(), long.as_ref())
@@ -2213,12 +2240,12 @@ mod tests {
             scan.with_file_name("frame_ir.tiff"),
             scan.with_file_name("frame-ir.tif"),
         ];
-        let ir = sibling_ir(&candidates).expect("the single-channel file is found");
+        let ir = sibling_ir(&candidates, (8, 6)).expect("the single-channel file is found");
         assert_eq!(ir.channels(), 1);
         assert_eq!(ir.data()[0], 40_000);
         // With only the RGB file present there is no infrared at all.
         std::fs::remove_file(&real_ir).unwrap();
-        assert!(sibling_ir(&candidates).is_none());
+        assert!(sibling_ir(&candidates, (8, 6)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2442,6 +2469,60 @@ mod tests {
         let files = run(Depth::To24, FileType::Tiff, false);
         let b = fileout::load_tiff16(&files[1]).unwrap();
         assert!(b.data().iter().all(|v| v % 257 == 0), "8-bit data widened");
+    }
+
+    #[test]
+    fn tilted_scanner_frame_uses_actual_scan_area_at_zoom() {
+        let mut f = Frame::default_for_area();
+        f.rect = [0.25, 0.25, 0.75, 0.75];
+        f.angle = 3.0;
+        for (zoom, expected) in [(50.0, (600, 300)), (200.0, (2400, 1200))] {
+            let output = Output {
+                ppi: 2400,
+                zoom_pct: zoom,
+                ..Default::default()
+            };
+            let dpi = output.effective_ppi();
+            // One inch by half an inch, measured at the requested scanner PPI.
+            assert_eq!(straighten_size(&f, (dpi, dpi / 2), 1.0), expected);
+        }
+    }
+
+    #[test]
+    fn resampled_file_filters_use_working_dpi_including_zoom() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = export_fixture(dir.path(), Depth::Bits48, FileType::Tiff, true, 0.0);
+        e.dpi = 6400;
+        e.output.ppi = 3200;
+        e.output.zoom_pct = 50.0;
+        let mut s = e.frames[0].1.settings.clone();
+        s.tools = vec![Tool::IrDust, Tool::SoftDust, Tool::MultiExposure];
+        s.me_on = true;
+        let chain = build::chain(
+            &s,
+            export_target(&e, true, true),
+            Some(4.0),
+            &e.film_db,
+            &e.slide_db,
+        );
+        assert_eq!(chain.dust.unwrap().dpi, 1600);
+        assert_eq!(chain.soft_dust.unwrap().dpi, 1600);
+        assert_eq!(chain.multi_exposure.unwrap().dpi, 1600);
+    }
+
+    #[test]
+    fn wrong_sized_infrared_does_not_hide_valid_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [
+            dir.path().join("scan_ir.tif"),
+            dir.path().join("scan-ir.tif"),
+        ];
+        for (path, width) in paths.iter().zip([4, 8]) {
+            fileout::save_tiff16(path, &Image16::new(width, 6, 1), 2400).unwrap();
+        }
+        let ir = sibling_ir(&paths, (8, 6)).unwrap();
+        assert_eq!(ir.width(), 8);
+        assert!(sibling_ir(&paths, (8, 5)).is_none());
     }
 
     #[test]

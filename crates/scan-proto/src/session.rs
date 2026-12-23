@@ -12,6 +12,9 @@ use crate::settings::{ColorMode, ScanSettings};
 use crate::transport::{Delay, Transport};
 use crate::{Error, Result};
 
+/// Per-block cap including its flag (GT-X980 blocks are at most 16 MiB).
+const MAX_BLOCK_BYTES: usize = 64 * 1024 * 1024;
+
 /// Poll interval for lamp, ready and start waits.
 pub const POLL: Duration = Duration::from_millis(500);
 /// Give up waiting for warm-up after this long (§2 step 3).
@@ -178,29 +181,42 @@ impl<T: Transport, D: Delay> Session<T, D> {
         self.wait_lamp_observed(is_cancelled, &mut |_| {})
     }
 
-    /// The lamp wait, reporting [`Phase::WarmingUp`] once if the lamp is busy at all.
+    fn poll_again(&mut self, started: std::time::Instant, limit: Duration) -> Result<()> {
+        let elapsed = self.delay.now().duration_since(started);
+        if elapsed < limit {
+            self.delay.sleep(POLL.min(limit - elapsed));
+        }
+        let elapsed = self.delay.now().duration_since(started);
+        if elapsed >= limit {
+            return Err(Error::Timeout(elapsed));
+        }
+        Ok(())
+    }
+
     fn wait_lamp_observed(
         &mut self,
         is_cancelled: &mut dyn FnMut() -> bool,
         on_phase: &mut dyn FnMut(Phase),
     ) -> Result<bool> {
-        let mut waited = Duration::ZERO;
+        let started = self.delay.now();
+        let mut warming = false;
         loop {
             if is_cancelled() {
                 return Ok(false);
             }
-            if !self.device_status()?.lamp_busy {
+            let status = self.device_status()?;
+            let elapsed = self.delay.now().duration_since(started);
+            if elapsed >= WARMUP_LIMIT {
+                return Err(Error::Timeout(elapsed));
+            }
+            if !status.lamp_busy {
                 return Ok(true);
             }
-            if waited.is_zero() {
+            if !warming {
+                warming = true;
                 on_phase(Phase::WarmingUp);
             }
-            if waited >= WARMUP_LIMIT {
-                // [I] the spec gives no limit for the lamp wait; reuse the warm-up limit.
-                return Err(Error::Timeout(waited));
-            }
-            self.delay.sleep(POLL);
-            waited += POLL;
+            self.poll_again(started, WARMUP_LIMIT)?;
         }
     }
 
@@ -226,7 +242,7 @@ impl<T: Transport, D: Delay> Session<T, D> {
     /// [`Self::wait_ready`] that also stops early when `is_cancelled()` turns true.
     /// Returns `false` if cancelled (status queries only, so nothing to undo).
     fn wait_ready_or_cancel(&mut self, is_cancelled: &mut dyn FnMut() -> bool) -> Result<bool> {
-        let mut waited = Duration::ZERO;
+        let started = self.delay.now();
         loop {
             if is_cancelled() {
                 return Ok(false);
@@ -235,14 +251,14 @@ impl<T: Transport, D: Delay> Session<T, D> {
             if s & 0x80 != 0 {
                 return Err(Error::Fatal(s));
             }
+            let elapsed = self.delay.now().duration_since(started);
+            if elapsed >= WARMUP_LIMIT {
+                return Err(Error::Timeout(elapsed));
+            }
             if s & 0x02 == 0 {
                 return Ok(true);
             }
-            if waited >= WARMUP_LIMIT {
-                return Err(Error::Timeout(waited));
-            }
-            self.delay.sleep(POLL);
-            waited += POLL;
+            self.poll_again(started, WARMUP_LIMIT)?;
         }
     }
 
@@ -282,29 +298,70 @@ impl<T: Transport, D: Delay> Session<T, D> {
 
     /// `FS G`, retried every 500 ms while the scanner reports "not ready" (up to 120 s).
     pub fn start(&mut self) -> Result<StartReply> {
-        let mut waited = Duration::ZERO;
+        let started = self.delay.now();
         loop {
             let r = StartReply::parse(&self.query(CMD_START, StartReply::LEN)?)?;
             if !r.not_ready {
+                let elapsed = self.delay.now().duration_since(started);
+                if elapsed >= START_LIMIT {
+                    self.abort_transfer(&r)?;
+                    return Err(Error::Timeout(elapsed));
+                }
                 debug!("start: {r:?}");
                 return Ok(r);
             }
-            if waited >= START_LIMIT {
-                return Err(Error::Timeout(waited));
-            }
-            self.delay.sleep(POLL);
-            waited += POLL;
+            self.poll_again(started, START_LIMIT)?;
         }
+    }
+
+    fn abort_transfer(&mut self, start: &StartReply) -> Result<()> {
+        // CAN belongs at a block boundary. Drain only the bounded first block;
+        // never allocate or wait for an untrusted oversized length.
+        let first = start.bytes_in_block(0) as usize;
+        if !start.not_ready && (1..MAX_BLOCK_BYTES).contains(&first) {
+            let mut scratch = [0u8; 8192];
+            let mut left = first + 1;
+            while left > 0 {
+                let take = left.min(scratch.len());
+                self.io.read_exact(&mut scratch[..take])?;
+                left -= take;
+            }
+            self.io.write_all(&[CAN])?;
+            self.expect_ack([CAN, 0])?;
+        } else if !start.not_ready {
+            let _ = self.io.write_all(&[CAN]);
+        }
+        Ok(())
     }
 
     /// The data loop (§2 step 12). Each block is `n + 1` bytes; the trailing byte is an
     /// error flag. The sink sees the payload only. Returns `false` if cancelled.
-    pub fn read_blocks<F>(&mut self, start: &StartReply, mut sink: F) -> Result<bool>
+    pub fn read_blocks<F>(
+        &mut self,
+        start: &StartReply,
+        expected: usize,
+        mut sink: F,
+    ) -> Result<bool>
     where
         F: FnMut(u32, &[u8]) -> BlockFlow,
     {
-        // Sanity cap on a single scanner block (64 MiB; GT-X980 blocks are ≤ 16 MiB).
-        const MAX_BLOCK_BYTES: usize = 64 * 1024 * 1024;
+        // Protocol section 2 steps 11-12: verify the complete transfer before
+        // delivering any data. A short pass cannot be reinterpreted as 8-bit.
+        let announced = u64::from(start.block_bytes) * u64::from(start.block_count)
+            + u64::from(start.last_block_bytes);
+        let malformed = start.not_ready
+            || announced == 0
+            || announced != expected as u64
+            || (start.block_count > 0 && start.block_bytes == 0)
+            || (start.block_count == u32::MAX && start.last_block_bytes != 0)
+            || (start.block_count > 0 && start.last_block_bytes >= start.block_bytes)
+            || start.last_block_bytes as usize >= MAX_BLOCK_BYTES;
+        if malformed || start.bytes_in_block(0) as usize >= MAX_BLOCK_BYTES {
+            self.abort_transfer(start)?;
+            return Err(Error::InvalidTransfer {
+                reason: "block sizes or count disagree with requested scan",
+            });
+        }
         let mut buf = Vec::new();
         for index in 0..start.total_blocks() {
             let n = start.bytes_in_block(index) as usize;
@@ -410,6 +467,7 @@ impl<T: Transport, D: Delay> Session<T, D> {
         P: FnMut(Phase),
         F: FnMut(u32, &[u8]) -> BlockFlow,
     {
+        let expected = settings.payload_bytes()?;
         let mut s = settings.clone();
         if s.lines_per_block == 0 {
             s.lines_per_block = lines_per_block(
@@ -420,6 +478,7 @@ impl<T: Transport, D: Delay> Session<T, D> {
                 s.color == ColorMode::ColorReflective,
             );
         }
+        s.validate()?;
         if !self.wait_lamp_observed(&mut is_cancelled, &mut on_phase)? {
             return Ok(false);
         }
@@ -432,7 +491,7 @@ impl<T: Transport, D: Delay> Session<T, D> {
         self.send_settings(&s)?;
         self.set_gamma_mode(&s)?;
         let start = self.start()?;
-        self.read_blocks(&start, |i, d| {
+        self.read_blocks(&start, expected, |i, d| {
             if is_cancelled() {
                 BlockFlow::Cancel
             } else {
@@ -486,6 +545,8 @@ mod tests {
         log: Vec<Vec<u8>>,
         expect_payload: bool,
         lamp_busy_polls: u32,
+        idle: bool,
+        elapsed: Option<Rc<Cell<Duration>>>,
         start_not_ready: u32,
         blocks: Vec<Vec<u8>>,
         block_flags: Vec<u8>,
@@ -542,6 +603,10 @@ mod tests {
                     self.out.push_back(ACK);
                 }
                 [FS, b'F'] => {
+                    if self.idle {
+                        self.out.extend(crate::replies::IDLE_PACKET.repeat(4));
+                        return Ok(());
+                    }
                     let mut r = [0u8; 16];
                     if self.lamp_busy_polls > 0 {
                         self.lamp_busy_polls -= 1;
@@ -577,6 +642,9 @@ mod tests {
         }
 
         fn read_exact(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
+            if let Some(time) = &self.elapsed {
+                time.set(time.get() + Duration::from_secs(41));
+            }
             for b in buf.iter_mut() {
                 *b = self
                     .out
@@ -587,9 +655,16 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct CountDelay(Duration);
+    struct CountDelay(Duration, std::time::Instant);
+    impl Default for CountDelay {
+        fn default() -> Self {
+            Self(Duration::ZERO, std::time::Instant::now())
+        }
+    }
     impl Delay for CountDelay {
+        fn now(&self) -> std::time::Instant {
+            self.1 + self.0
+        }
         fn sleep(&mut self, d: Duration) {
             self.0 += d;
         }
@@ -617,7 +692,7 @@ mod tests {
         let run = |lamp_busy_polls| {
             let fake = Fake {
                 lamp_busy_polls,
-                blocks: vec![vec![1; 12], vec![2; 12], vec![3; 4]],
+                blocks: vec![vec![1; 10], vec![2; 10], vec![3; 4]],
                 ..Default::default()
             };
             let mut s = Session::new(fake, CountDelay::default());
@@ -647,7 +722,7 @@ mod tests {
         let fake = Fake {
             lamp_busy_polls: 2,
             start_not_ready: 1,
-            blocks: vec![vec![1; 12], vec![2; 12], vec![3; 4]],
+            blocks: vec![vec![1; 10], vec![2; 10], vec![3; 4]],
             ..Default::default()
         };
         let mut s = Session::new(fake, CountDelay::default());
@@ -661,7 +736,7 @@ mod tests {
         assert!(done);
         assert_eq!(
             got,
-            vec![(0, vec![1; 12]), (1, vec![2; 12]), (2, vec![3; 4])]
+            vec![(0, vec![1; 10]), (1, vec![2; 10]), (2, vec![3; 4])]
         );
         let (fake, delay) = s.into_inner();
         // two lamp polls + one start retry
@@ -679,7 +754,7 @@ mod tests {
     #[test]
     fn cancel_sends_can_and_stops() {
         let fake = Fake {
-            blocks: vec![vec![0; 4]; 3],
+            blocks: vec![vec![0; 8]; 3],
             ..Default::default()
         };
         let mut s = Session::new(fake, CountDelay::default());
@@ -698,7 +773,7 @@ mod tests {
     #[test]
     fn block_error_flag_aborts() {
         let fake = Fake {
-            blocks: vec![vec![0; 4]; 2],
+            blocks: vec![vec![0; 12]; 2],
             block_flags: vec![0, 0x40],
             ..Default::default()
         };
@@ -733,6 +808,96 @@ mod tests {
     }
 
     #[test]
+    fn idle_packets_fail_status_probe_but_remain_valid_pixels() {
+        let bytes = crate::replies::IDLE_PACKET.repeat(6);
+        let fake = Fake {
+            idle: true,
+            blocks: vec![bytes.clone()],
+            ..Default::default()
+        };
+        let mut session = Session::new(fake, CountDelay::default());
+        assert!(matches!(session.device_status(), Err(Error::Transport(_))));
+        session.transport_mut().idle = false;
+        assert!(
+            session
+                .scan_pass(&settings(), 1.0, |_, d| {
+                    assert_eq!(d, bytes);
+                    BlockFlow::Continue
+                })
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn invalid_totals_cancel_without_delivering_pixels() {
+        for n in [12, 25] {
+            let fake = Fake {
+                blocks: vec![vec![0; n]],
+                ..Default::default()
+            };
+            let mut session = Session::new(fake, CountDelay::default());
+            let err = session.scan_pass(&settings(), 1.0, |_, _| panic!("unexpected data"));
+            assert!(matches!(err, Err(Error::InvalidTransfer { .. })));
+            assert!(session.transport_mut().cancelled);
+            assert!(session.device_status().is_ok());
+        }
+    }
+
+    #[test]
+    fn impossible_sizes_are_rejected_without_allocation() {
+        let mut st = settings();
+        st.width = u32::MAX;
+        st.height = u32::MAX;
+        assert!(st.payload_bytes().is_err());
+        for (bytes, count, last) in [(0, u32::MAX, 24), (u32::MAX, u32::MAX, u32::MAX), (0, 0, 0)] {
+            let start = StartReply {
+                not_ready: false,
+                block_bytes: bytes,
+                block_count: count,
+                last_block_bytes: last,
+            };
+            let mut session = Session::new(Fake::default(), CountDelay::default());
+            assert!(matches!(
+                session.read_blocks(&start, 24, |_, _| panic!()),
+                Err(Error::InvalidTransfer { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn deadlines_count_usb_time_for_lamp_ready_and_start() {
+        struct Clock(std::time::Instant, Rc<Cell<Duration>>);
+        impl Delay for Clock {
+            fn now(&self) -> std::time::Instant {
+                self.0 + self.1.get()
+            }
+            fn sleep(&mut self, d: Duration) {
+                self.1.set(self.1.get() + d);
+            }
+        }
+        for stage in 0..3 {
+            let time = Rc::new(Cell::new(Duration::ZERO));
+            let fake = Fake {
+                elapsed: Some(time.clone()),
+                lamp_busy_polls: 1,
+                start_not_ready: 2,
+                blocks: vec![vec![1; 24]],
+                ..Default::default()
+            };
+            let mut session = Session::new(fake, Clock(std::time::Instant::now(), time.clone()));
+            let result = match stage {
+                0 => session.wait_lamp(),
+                1 => session.wait_ready(),
+                _ => session.start().map(|_| ()),
+            };
+            assert!(matches!(result, Err(Error::Timeout(_))));
+            if stage == 2 {
+                assert!(session.transport_mut().cancelled);
+            }
+        }
+    }
+
+    #[test]
     fn lamp_wait_times_out() {
         let fake = Fake {
             lamp_busy_polls: u32::MAX,
@@ -745,7 +910,7 @@ mod tests {
     fn cancel_during_warm_up_sends_no_scan_commands() {
         let fake = Fake {
             lamp_busy_polls: 5,
-            blocks: vec![vec![0; 4]; 2],
+            blocks: vec![vec![0; 12]; 2],
             ..Default::default()
         };
         let mut s = Session::new(fake, CountDelay::default());
@@ -773,7 +938,7 @@ mod tests {
         let started = Rc::new(Cell::new(false));
         let fake = Fake {
             start_not_ready: 3,
-            blocks: vec![vec![0; 4]; 3],
+            blocks: vec![vec![0; 8]; 3],
             on_start: Some(started.clone()),
             ..Default::default()
         };

@@ -129,6 +129,18 @@ The log prints the same rectangle as `x0/y0 x1/y1; angle`. Storage order is **y 
 
 ### 2.5 Live display and per-frame processing [V]
 
+- [V] ScannerCraft samples completed rows incrementally. Use a pixel step of
+  `ceil(max(width, height) / side)` from the origin in both directions, with
+  side 1200 for the main preview or 160 for status. Round the preview dimensions
+  down with a minimum of one pixel. Retain earlier rows and wait for all channels
+  of a row even when a block ends inside a sample.
+- [V] Offer a preview at most once every 400 ms. Display filtering runs separately
+  from acquisition. Skip a submission when a preview is already queued and finish
+  rendering before the pass returns.
+- [V] Straighten tilted scanner frames using the actual full-area dimensions at
+  the effective resolution including zoom. Apply no further zoom factor. For files,
+  scale the frame dimensions by effective PPI divided by original PPI.
+
 - **While a prescan runs**, each block written into the preview's input image raises
   "input block changed (rectangle)" for just that strip. The image fills in from the top
   as the carriage moves [V: user video].

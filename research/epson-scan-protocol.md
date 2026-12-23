@@ -130,6 +130,27 @@ pass with a gain applied). Each pass runs the full sequence below.
 **Older-model variant (not the GT-X980):** a classic `ESC G` start, with a 6-byte reply and a
 6-byte header before each block after the first. Out of scope.
 
+### ScannerCraft transfer checks [V]
+
+- [V] Four consecutive Windows idle packets (`02 12 01 00`) in one 16-byte
+  `FS F` status reply fail the probe and trigger the existing recovery path.
+  The same bytes in pixel data pass through unchanged.
+- [V] Lamp, ready and start polling count monotonic elapsed time including
+  command I/O. The limits are 60, 60 and 120 seconds respectively. Cap each
+  500 ms pause at the remaining time. A pending synchronous exchange can finish
+  after the deadline. Reject a late ready reply and cancel an already started pass.
+- [V] Calculate the expected payload using checked multiplication of width,
+  height, sensor planes and requested bytes per sample. Require the full block
+  count times the block length plus the final partial length to equal that
+  payload before forwarding any pixels. Reject empty transfers, zero-length
+  full blocks, invalid tails and blocks over 64 MiB including their flag.
+- [V] For a rejected transfer with a bounded first block, discard that block and
+  its flag before sending CAN and reading ACK. If the first length is unusable,
+  attempt CAN without allocating the block. [I] Recovery after a malformed
+  hardware reply still needs a device check.
+- [V] Stop before appending excess bytes. A partial 16-bit pass cannot be
+  decoded as an 8-bit pass even if its size matches an 8-bit image exactly.
+
 ### 2.1 Sample layout
 
 Observed on the user's GT-X980 over USB with our own implementation (WinUSB, 2026-11-17)
