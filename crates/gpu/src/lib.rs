@@ -29,6 +29,12 @@ impl GpuContext {
         Self { device, queue }
     }
 
+    /// Whether images can be processed on this device. If not, use the CPU path.
+    pub fn can_process(&self) -> bool {
+        let info = self.device.adapter_info();
+        !is_windows_software_renderer(info.backend, info.device_type)
+    }
+
     /// Create a standalone headless `wgpu` context for unit tests and CLI benchmarks.
     pub fn new_headless() -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -52,6 +58,12 @@ impl GpuContext {
             queue: Arc::new(queue),
         })
     }
+}
+
+/// Windows draws with its own software renderer (`d3d10warp.dll`) where no graphics driver is
+/// installed. It crashes the process on two of the Software Dust shaders (soft-dust spec §4f).
+fn is_windows_software_renderer(backend: wgpu::Backend, kind: wgpu::DeviceType) -> bool {
+    backend == wgpu::Backend::Dx12 && kind == wgpu::DeviceType::Cpu
 }
 
 #[repr(C)]

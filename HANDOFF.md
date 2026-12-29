@@ -5,8 +5,8 @@
 Release steps: [packaging guide](packaging/README.md#release-checklist).
 
 **Waiting for the user:** the version number; making the repository public (needed to publish
-packages, because of the LGPL camera RAW decoder); code signing; starting the release workflows
-(Windows never ran on GitHub); a scanner session for the
+packages, because of the LGPL camera RAW decoder); code signing; starting CI and the Windows
+release workflow again; a scanner session for the
 [pending hardware checks](research/README.md#pending-hardware-checks) and the points below.
 
 ## Release readiness (2026-12-29)
@@ -20,13 +20,21 @@ packages, because of the LGPL camera RAW decoder); code signing; starting the re
   drivers with a 32-byte offset alignment and stopped with a validation error. Now rounded up
   (`gpu::softdust::uniform_stride`). Found on Mesa's software driver (`lvp`). [I] Drivers of
   real cards that report 32 or less were affected too.
+- [V] **No graphics driver on Windows:** Windows' software renderer (`d3d10warp.dll`) crashed
+  the app as soon as GPU Software Dust ran. Images are now processed on the CPU there
+  (`gpu::GpuContext::can_process`, soft-dust spec §4f point 9). Found by the first Windows
+  build on GitHub, whose machines have no graphics card.
+- [V] **GitHub builds of 2026-12-29 (`3e4c07e`):** Linux and macOS (Apple Silicon) built and
+  passed 368 tests each. Windows stopped at the crash above, before packaging. CI stopped in
+  all three jobs at a Clippy rule new in Rust 1.101. Both are fixed; the fixes have not run on
+  GitHub yet.
 - [V] **Decoder plug-ins** are not looked up in the working directory, above an installed copy
   or in drive-root folders on Windows (file input spec §4.1).
 - [V] **Packages:** `THIRD-PARTY-LICENSES.txt` (`tools/third_party_licenses.py`), our own
   licenses, `ScannerCraft-Diagnostics` and the CLI in all of them; app icon and version details
   in the Windows exe.
 - [V] RustSec/GitHub advisories: none for the 424 locked packages on 2026-12-29.
-- [V] Formatting, Clippy and all tests pass on Windows (371 passed, 9 ignored); all tests
+- [V] Formatting, Clippy and all tests pass on Windows (372 passed, 9 ignored); all tests
   pass on Linux (Freedesktop SDK 25.08 in WSL `Ubuntu`), and the packaged Linux app shows its
   preview there on the software GPU driver. 60 real scans from `testdata/` open with the changed TIFF reader.
 - [V] The Windows zip, unpacked outside the repository with empty settings, opens a color
@@ -38,8 +46,8 @@ packages, because of the LGPL camera RAW decoder); code signing; starting the re
   `cargo test --workspace --offline --locked`. Its Clippy (1.98) is older than ours and warns
   about three loops that 1.100 accepts.
 - **Not checked:** closing during a real scan and Stop and Quit with the scanner attached; the
-  start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; macOS at all;
-  the Windows installer (Inno Setup is not installed here).
+  start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; the macOS app
+  by hand (only its build and tests ran); the Windows installer (never built so far).
 - **Known limits:** a failed frame still stops the rest of a batch. On Linux the scanner lock
   file is in the shared temporary folder, so a second user of the same machine can be refused.
 

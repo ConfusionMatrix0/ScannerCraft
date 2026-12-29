@@ -370,10 +370,33 @@ fn gpu_mark_overlay_matches_cpu_paint_marks() {
 }
 
 #[test]
+fn only_the_windows_software_renderer_is_refused() {
+    use wgpu::{Backend, DeviceType};
+    assert!(is_windows_software_renderer(Backend::Dx12, DeviceType::Cpu));
+    assert!(!is_windows_software_renderer(
+        Backend::Dx12,
+        DeviceType::DiscreteGpu
+    ));
+    assert!(!is_windows_software_renderer(
+        Backend::Dx12,
+        DeviceType::IntegratedGpu
+    ));
+    // the Linux software renderer runs every shader
+    assert!(!is_windows_software_renderer(
+        Backend::Vulkan,
+        DeviceType::Cpu
+    ));
+}
+
+#[test]
 fn gpu_softdust_analyze_and_repair_match_cpu() {
     let Some(ctx) = GpuContext::new_headless() else {
         return;
     };
+    if !ctx.can_process() {
+        eprintln!("skipped: the Windows software renderer crashes on these shaders");
+        return;
+    }
     let (w, h) = (160u32, 160u32);
     let mut im = Image16::new(w, h, 3);
     let mut s = 12345u32;

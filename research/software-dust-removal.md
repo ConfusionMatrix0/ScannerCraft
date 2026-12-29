@@ -480,6 +480,12 @@ clamped to 16-bit unsigned (`0..=65535`).
 8. **Preview resolution rule.** On downscaled previews (`scale < 0.85`), the GUI skips
    Software Dust and shows a panel notice ("Zoom in to 1:1 to preview Software Dust (runs
    on the final scan)."). 1:1 zoom previews and final scans run the full filter.
+9. **GPU preview and the Windows software renderer [V].** Where no graphics driver is
+   installed, Windows offers "Microsoft Basic Render Driver" (DirectX 12, device type CPU).
+   Its `d3d10warp.dll` 10.0.26100.10248 ends the process with an access violation while it
+   runs the tile-statistics shader, and also in the later min/max and top-hat step. The app
+   therefore processes images on the CPU whenever the device is DirectX 12 with type CPU.
+   Linux software rendering (Mesa) runs all shaders.
 
 **Measured sweeps (release build, `cargo test --release -p app soft_dust_sweep -- --ignored --nocapture`) [HW]:**
 

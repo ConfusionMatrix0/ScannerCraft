@@ -766,7 +766,13 @@ impl App {
                     Arc::new(rs.device.clone()),
                     Arc::new(rs.queue.clone()),
                 );
-                (Some(rs), Some(gpu::GpuPreview::new(ctx)))
+                let gpu = if ctx.can_process() {
+                    Some(gpu::GpuPreview::new(ctx))
+                } else {
+                    log::warn!("no graphics driver: images are processed on the CPU");
+                    None
+                };
+                (Some(rs), gpu)
             }
             None => (None, None),
         };
