@@ -10,8 +10,7 @@ packages to publish must all be built from one commit, after the last change. Th
 bundle was not built and is not in the notes.
 
 **Waiting for the user:** confirming version 0.1.0; making the repository public (needed to publish
-packages, because of the LGPL camera RAW decoder); code signing; starting CI and the Windows
-release workflow again; a scanner session for the
+packages, because of the LGPL camera RAW decoder); code signing; a scanner session for the
 [pending hardware checks](research/README.md#pending-hardware-checks) and the points below.
 
 ## Release readiness (2026-12-29)
@@ -31,8 +30,9 @@ release workflow again; a scanner session for the
   build on GitHub, whose machines have no graphics card.
 - [V] **GitHub builds of 2026-12-29 (`3e4c07e`):** Linux and macOS (Apple Silicon) built and
   passed 368 tests each. Windows stopped at the crash above, before packaging. CI stopped in
-  all three jobs at a Clippy rule new in Rust 1.101. Both are fixed; the fixes have not run on
-  GitHub yet.
+  all three jobs at a Clippy rule new in Rust 1.101. Both are fixed: on `614298a` CI passed on
+  Linux (369 tests), macOS (369) and Windows (372), and the Windows release build made the zip
+  and, for the first time, the installer. Nobody has run that installer yet.
 - [V] **Decoder plug-ins** are not looked up in the working directory, above an installed copy
   or in drive-root folders on Windows (file input spec §4.1).
 - [V] **Packages:** `THIRD-PARTY-LICENSES.txt` (`tools/third_party_licenses.py`), our own
@@ -53,7 +53,8 @@ release workflow again; a scanner session for the
 - **Not checked:** closing during a real scan and Stop and Quit with the scanner attached; the
   start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; this
   version on macOS (an earlier build started, opened a large TIFF and scanned with the user's
-  GT-X980 on an M4 MacBook Pro with macOS 26.6.2 in November); the Windows installer (never built so far).
+  GT-X980 on an M4 MacBook Pro with macOS 26.6.2 in November); installing with the
+  Windows installer.
 - **Known limits:** a failed frame still stops the rest of a batch. On Linux the scanner lock
   file is in the shared temporary folder, so a second user of the same machine can be refused.
 
