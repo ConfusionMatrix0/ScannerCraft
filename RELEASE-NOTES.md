@@ -40,7 +40,8 @@ The programs don’t have a publisher’s certificate, so your system may warn y
 
 - **Windows:** choose **More info**, then **Run anyway**.
 - **macOS:** open the app once and dismiss the warning, then click **Open Anyway** in
-  **System Settings > Privacy & Security**.
+  **System Settings > Privacy & Security**. If it still won’t open, run
+  `xattr -cr /Applications/ScannerCraft.app` in Terminal.
 
 ### Before you scan
 
@@ -57,7 +58,8 @@ The programs don’t have a publisher’s certificate, so your system may warn y
 - **Windows:** prescan, scan, batch scan, infrared, Exposure Merge and cancel all work with
   the scanner.
 - **Linux:** we have only scanned inside WSL 2, not on a normal Linux installation.
-- **macOS:** the app builds and passes its automatic tests. Nobody has scanned with it yet.
+- **macOS:** initial testing on an M4 MacBook Pro with macOS 26.6.2. The app started, opened
+  large scans and connected to the scanner. A complete scan on a Mac isn’t confirmed yet.
 
 ### Known limits
 

@@ -51,8 +51,9 @@ release workflow again; a scanner session for the
   `cargo test --workspace --offline --locked`. Its Clippy (1.98) is older than ours and warns
   about three loops that 1.100 accepts.
 - **Not checked:** closing during a real scan and Stop and Quit with the scanner attached; the
-  start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; the macOS app
-  by hand (only its build and tests ran); the Windows installer (never built so far).
+  start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; a complete
+  scan on macOS (start, a large TIFF and opening the scanner were checked on an M4 MacBook Pro
+  with macOS 26.6.2 in November, before this work); the Windows installer (never built so far).
 - **Known limits:** a failed frame still stops the rest of a batch. On Linux the scanner lock
   file is in the shared temporary folder, so a second user of the same machine can be refused.
 
