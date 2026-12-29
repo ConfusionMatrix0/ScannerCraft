@@ -7,7 +7,7 @@
 //! that frame's own chain. Frames whose settings and area did not change are reused.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -1002,7 +1002,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
             let m = match r {
                 Ok(m) => m,
                 Err(_) if stop.load(Ordering::SeqCst) => Msg::Cancelled,
-                Err(e) => Msg::Error(format!("{e:#}")),
+                Err(e) => Msg::Error(error_text(&e)),
             };
             if msg_tx.send(m).is_err() {
                 break;
@@ -1805,15 +1805,34 @@ fn export(
     let mut saved = Vec::new();
     match export_frames(device, e, tx, ctx, stop, &mut saved) {
         Ok(text) => Ok((text, saved)),
-        Err(err) if saved.is_empty() => Err(err),
-        Err(err) => {
-            let files = match saved.len() {
-                1 => "1 file was".to_owned(),
-                n => format!("{n} files were"),
-            };
-            Err(err.context(format!("{files} saved to {} before this", folder.display())))
+        Err(err) => Err(match saved_before(saved.len(), &folder) {
+            Some(text) => err.context(text),
+            None => err,
+        }),
+    }
+}
+
+/// An error with its causes, each once: many library errors already name their cause.
+fn error_text(e: &anyhow::Error) -> String {
+    let mut text = String::new();
+    for cause in e.chain().map(|c| c.to_string()) {
+        if text.is_empty() {
+            text = cause;
+        } else if !text.contains(&cause) {
+            text = format!("{text}: {cause}");
         }
     }
+    text
+}
+
+/// What a batch had saved when one of its frames failed.
+fn saved_before(files: usize, folder: &Path) -> Option<String> {
+    let n = match files {
+        0 => return None,
+        1 => "1 file was".to_owned(),
+        n => format!("{n} files were"),
+    };
+    Some(format!("{n} saved to {} before this", folder.display()))
 }
 
 fn export_frames(
@@ -2427,6 +2446,31 @@ mod tests {
         .1
     }
 
+    #[test]
+    fn an_error_names_each_cause_once() {
+        let e = anyhow::Error::new(filein::Error::Io(std::io::Error::other("disk is gone")))
+            .context("reading a.tif");
+        assert_eq!(error_text(&e), "reading a.tif: I/O: disk is gone");
+        let e = anyhow::anyhow!("inner").context("outer");
+        assert_eq!(error_text(&e), "outer: inner");
+    }
+
+    #[test]
+    fn the_files_saved_before_an_error_are_counted() {
+        let dir = Path::new("scans");
+        assert_eq!(saved_before(0, dir), None);
+        assert_eq!(
+            saved_before(1, dir).unwrap(),
+            "1 file was saved to scans before this"
+        );
+        assert_eq!(
+            saved_before(12, dir).unwrap(),
+            "12 files were saved to scans before this"
+        );
+    }
+
+    /// Windows only: elsewhere the blocked folder is already found before the first frame.
+    #[cfg(windows)]
     #[test]
     fn a_failed_batch_says_what_it_saved() {
         let dir = tempfile::tempdir().unwrap();

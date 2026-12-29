@@ -1,4 +1,4 @@
-//! Damaged and hostile files must give an error, never a panic (file input spec §3).
+//! Damaged and hostile files must give an error, never a panic (file input spec §3.0).
 //!
 //! Small valid files are written, then bytes are changed, removed or cut off at pseudo-random
 //! places from a fixed seed, so a failure repeats. The header and directory bytes, where

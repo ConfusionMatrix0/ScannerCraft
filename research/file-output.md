@@ -690,6 +690,12 @@ in `worker::load`.
   file may take its final name only if that name is still free. Report a conflict or
   encoding error and leave previously completed files in place. JPEG completion includes
   flushing the buffered writer and reporting any flush error.
+- [V] On Linux and macOS a saved file gets the permissions the user's umask gives any new
+  file (0666 less the umask), not the private 0600 of a temporary file.
+- [I] Some file systems (exFAT, some network shares) have no rename that refuses to replace.
+  When that rename fails for another reason than an existing file, check that the name is
+  free and rename normally. Taken from the library's source; not yet tried on such a disk.
+- [V] When a frame of a batch fails, the error says how many files were saved before it.
 - [V] RAW TIFF and DNG exports skip the long exposure even with Exposure Merge enabled.
   These outputs retain the normal exposure. Infrared acquisition is independent.
 - [V] Saved settings use a separate temporary file for each write. Sync the contents

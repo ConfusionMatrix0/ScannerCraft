@@ -628,7 +628,8 @@ pub struct App {
     /// Screen points per display-normalised unit (x, y) in the preview as last drawn, for
     /// the enlarged Loupe.
     preview_scale: Vec2,
-    /// Debug: SCANNERCRAFT_SCREENSHOT=<file.tif> saves the window once the preview is up, then exits.
+    /// Debug: SCANNERCRAFT_SCREENSHOT=<file.tif> saves the window once the preview or an
+    /// error is shown, then exits.
     debug_shot: Option<(std::path::PathBuf, u32)>,
     find_prefs: crate::state::FindPrefs,
     show_options: bool,
@@ -2172,6 +2173,7 @@ impl App {
                     self.dirty = true;
                 }
                 Msg::Error(e) => {
+                    log::error!("{e}");
                     self.focus_scan_failed(&e);
                     self.busy = false;
                     self.live_main_scan = false;
@@ -2183,6 +2185,7 @@ impl App {
                     self.dirty = true;
                 }
                 Msg::PreviewError(e) => {
+                    log::error!("preview: {e}");
                     self.status = format!("Error: {e}");
                 }
             }
@@ -4057,13 +4060,16 @@ impl App {
 }
 
 impl App {
-    /// Debug screenshot (see `debug_shot`).
+    /// Debug screenshot (see `debug_shot`), of the preview or of an error.
     fn debug_screenshot(&mut self, ctx: &egui::Context) {
-        let has_tex = self.preview_tex_id_size().is_some();
+        /// The picture has been asked for. The app exits when it arrives.
+        const ASKED: u32 = u32::MAX;
+        let ready = self.preview_tex_id_size().is_some() || self.status.starts_with("Error");
         let Some((path, n)) = self.debug_shot.as_mut() else {
             return;
         };
-        if !has_tex || self.busy {
+        // Repaint until the end: the picture only arrives while frames are drawn.
+        if !ready || self.busy || *n == ASKED {
             ctx.request_repaint();
             return;
         }
@@ -4073,7 +4079,7 @@ impl App {
             return;
         }
         let path = path.clone();
-        self.debug_shot = None;
+        *n = ASKED;
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
             egui::ScreenshotCallback::new(move |img| {
                 let [w, h] = img.size;

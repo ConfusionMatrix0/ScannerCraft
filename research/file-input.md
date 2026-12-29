@@ -73,9 +73,30 @@ header (`II*\0` or `MM\0*`).
 
 ## 3. Built-in decoders
 
+### 3.0 Damaged files [V]
+A damaged or hostile file must give an error, never end the app. A size a file states is
+checked before memory is asked for, because a Rust program ends when an ordinary allocation
+fails and nothing can catch that:
+
+| Data | Largest size accepted |
+|---|---|
+| Uncompressed TIFF image, Linear DNG image | the file's length |
+| Compressed TIFF image | the memory that can be had now, tested with a trial allocation; an 8-bit image needs its own size plus the widened 16-bit copy |
+| One TIFF strip or tile as stored | the file's length |
+| All strips or tiles of a DNG together | the file's length |
+| Lossless JPEG frame | one sample per bit of the stream, and 2^30 samples |
+| Image made of Lossless JPEG segments | the samples actually decoded |
+| TIFF tag values | the `tiff` crate's default (256 MiB) |
+
+Found on 2026-12-29: four changed bytes in a 5 KB file asked for 137 GB and ended the
+program. `filein/tests/corrupt_files.rs` damages valid files (TIFF uncompressed, LZW and
+Deflate; DNG uncompressed and Lossless JPEG; 1 and 3 channels) from a fixed seed; 36,000
+damaged files gave errors or images and no crash.
+
 ### 3.1 `TiffDecoder` (`builtin-tiff`) [V]
-- Buffered reader (1 MiB `BufReader`) with `tiff::decoder::Limits::unlimited()` so large 16-bit
-  scans (>256 MiB) and BigTIFF files open cleanly.
+- Buffered reader (1 MiB `BufReader`). The image may be larger than the `tiff` crate's default
+  limit of 256 MiB, within §3.0, so large 16-bit scans and BigTIFF files open.
+- It is the only TIFF reader: the command line and `fileout`'s load functions use it too.
 - Decodes 1-channel or 3-channel 16-bit/8-bit images, reads DPI (`XResolution` +
   `ResolutionUnit`), and scans subsequent IFDs for `NewSubfileType & 4 != 0` (1-channel 16-bit
   infrared plane).
@@ -143,12 +164,18 @@ complementary mechanisms, requiring zero `unsafe` code:
 ### 4.1 Out-of-process decoder plugin manifests (`decoders/*.ron`)
 ScannerCraft scans decoder directories in order (later entries with the same `id` override earlier
 ones):
-1. Bundled app directory: `<exe_dir>/decoders/` and `<exe_dir>/../Resources/decoders/` (macOS `.app`)
-2. Development workspace fallback: `./decoders/`
-3. User config directory:
+1. Linux system locations: `/app/share/scannercraft/decoders` (Flatpak) and
+   `/usr/share/scannercraft/decoders`
+2. Development builds only: `decoders/` in the workspace root, when the executable is in Cargo's
+   `target/<profile>/`
+3. Bundled app directory: `<exe_dir>/../Resources/decoders/` (macOS `.app`) and `<exe_dir>/decoders/`
+4. User config directory:
    - Windows: `%APPDATA%\ScannerCraft\decoders\`
    - macOS: `~/Library/Application Support/ScannerCraft/decoders/`
    - Linux: `$XDG_CONFIG_HOME/scannercraft/decoders/` or `~/.config/scannercraft/decoders/`
+
+A manifest names a program to run, so the working directory and folders above an installed copy
+are never searched: another person's files could be there. [V]
 
 Each `.ron` manifest defines:
 ```ron

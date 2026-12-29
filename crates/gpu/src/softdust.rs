@@ -164,13 +164,16 @@ pub struct GpuSoftDust {
 
 const MAX_ANALYZE_SLOTS: u32 = 64;
 
+/// Distance between the parameter blocks in the uniform buffer: a block's size rounded up to
+/// a multiple of the device's offset alignment (256, 64 or 32, depending on the driver).
+fn uniform_stride(alignment: u32) -> u32 {
+    (std::mem::size_of::<AnalyzeParams>() as u32).next_multiple_of(alignment.max(1))
+}
+
 impl GpuSoftDust {
     pub fn new(ctx: GpuContext) -> Self {
         let device = &ctx.device;
-        let uni_stride = device
-            .limits()
-            .min_uniform_buffer_offset_alignment
-            .max(std::mem::size_of::<AnalyzeParams>() as u32);
+        let uni_stride = uniform_stride(device.limits().min_uniform_buffer_offset_alignment);
 
         let analyze_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("softdust_analyze.wgsl"),
@@ -1550,4 +1553,18 @@ fn read_pod_buffer<T: Pod>(
     drop(data);
     buf.unmap();
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uniform_offsets_respect_every_device_alignment() {
+        for alignment in [16, 32, 64, 128, 256] {
+            let stride = uniform_stride(alignment);
+            assert_eq!(stride % alignment, 0, "alignment {alignment}");
+            assert!(stride as usize >= std::mem::size_of::<AnalyzeParams>());
+        }
+    }
 }

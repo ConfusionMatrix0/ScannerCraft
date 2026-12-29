@@ -101,7 +101,7 @@ fn open_tiff_decoder(path: &Path) -> Result<(FileDecoder, u64), Error> {
 
 /// Decode the current directory's image. The size its tags state is checked first, against
 /// the file's length (uncompressed data cannot be larger) and against the free memory
-/// (file input spec §3.1).
+/// (file input spec §3.0).
 fn decode_current(mut dec: FileDecoder, file_len: u64) -> Result<(FileDecoder, Image16), Error> {
     let (w, h) = dec.dimensions()?;
     let color = dec.colortype()?;

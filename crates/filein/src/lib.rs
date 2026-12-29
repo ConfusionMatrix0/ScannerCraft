@@ -41,7 +41,7 @@ pub enum Error {
 }
 
 /// Check that `bytes` of memory can be had before allocating an amount a file states (file
-/// input spec §3). Rust ends the whole program when an ordinary allocation fails, so one
+/// input spec §3.0). Rust ends the whole program when an ordinary allocation fails, so one
 /// damaged size field would otherwise close the app.
 pub(crate) fn check_memory(bytes: u64) -> Result<(), Error> {
     let mut probe: Vec<u8> = Vec::new();

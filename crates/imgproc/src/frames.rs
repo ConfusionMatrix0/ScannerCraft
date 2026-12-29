@@ -527,7 +527,7 @@ fn strips_along_y(
 
         // 3a. polarity of this strip: where its uniform gap rows sit, at the film base
         // (negative) or at the dark floor (positive); a tie keeps the requested polarity
-        // only runs of gap-like length vote: on a colour negative, whole picture rows can
+        // only runs of gap-like length vote: on a color negative, whole picture rows can
         // sit at the dark floor and read as long "positive gaps" [HW: a 645 strip had 5
         // negative gaps of 1-9 mm against 7 dark runs, 6 of them 18-42 mm long]
         let vote = |g: &[bool]| {
