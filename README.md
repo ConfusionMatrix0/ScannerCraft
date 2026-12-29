@@ -11,8 +11,8 @@ the crops and try different dust removal settings without scanning again.
 ## Scanner support
 
 **The Epson GT-X980 on Windows is our main tested setup.** On Linux we’ve only
-scanned with it inside WSL 2. On macOS, initial testing on an M4 MacBook Pro
-covered starting the app, opening scans and connecting to the scanner.
+scanned with it inside WSL 2. On macOS, we’ve done initial testing with it on an
+M4 MacBook Pro, including a scan.
 The Perfection V800 and V850 share its scanner profile, but we haven’t tested
 either model separately.
 

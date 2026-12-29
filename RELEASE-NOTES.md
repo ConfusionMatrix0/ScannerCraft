@@ -58,8 +58,8 @@ The programs don’t have a publisher’s certificate, so your system may warn y
 - **Windows:** prescan, scan, batch scan, infrared, Exposure Merge and cancel all work with
   the scanner.
 - **Linux:** we have only scanned inside WSL 2, not on a normal Linux installation.
-- **macOS:** initial testing on an M4 MacBook Pro with macOS 26.6.2. The app started, opened
-  large scans and connected to the scanner. A complete scan on a Mac isn’t confirmed yet.
+- **macOS:** initial testing on an M4 MacBook Pro with macOS 26.6.2, including a scan with the
+  GT-X980 and opening large files.
 
 ### Known limits
 
