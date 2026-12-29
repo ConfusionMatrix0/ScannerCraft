@@ -941,7 +941,7 @@ impl App {
                         let d = to_norm(act.to_local(q));
                         let (su, sv) = o.to_source(d.x, d.y);
                         (su >= fx0 && su <= fx0 + fw && sv >= fy0 && sv <= fy0 + fh)
-                            .then(|| [(su - fx0) / fw, (sv - fy0) / fh])
+                            .then_some([(su - fx0) / fw, (sv - fy0) / fh])
                     };
                     // the Erase toggle, or Alt held while painting, erases
                     let erase = self.brush_erase || ui.input(|i| i.modifiers.alt);
