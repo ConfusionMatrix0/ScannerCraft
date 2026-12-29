@@ -1,19 +1,41 @@
 # Packaging ScannerCraft (Windows, Linux & macOS)
 
+## Release checklist
+
+1. Set the version in the root `Cargo.toml` (packages, About box, exe details and `Info.plist`
+   take it from there), and the version and date of `<release>` in
+   `packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.metainfo.xml`.
+2. `python tools/third_party_licenses.py` writes `THIRD-PARTY-LICENSES.txt`. Run it after any
+   change to `Cargo.lock` and commit the result; `--check` tells whether it is up to date.
+3. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+   `cargo test --workspace`; for a longer run on damaged files set `CORRUPT_ROUNDS=600`.
+4. Start the CI workflow and the three release workflows by hand and download their artifacts.
+5. Unpack each package in a new folder and start it there, outside this repository, so it
+   cannot find files of the source tree. Check Help ▸ About, open a TIFF and a camera RAW file.
+6. The camera RAW decoder contains `rawler` (LGPL-2.1), so whoever gets a package must be able
+   to get its source: publish packages only while this repository is public, or add the source.
+
+Every package holds the four programs (`ScannerCraft`, `scannercraft-cli`,
+`ScannerCraft-Diagnostics`, `scannercraft-raw-decoder`), the film databases, `decoders/` and the
+license files. The scripts stop when a program is missing.
+
+The Windows programs are not code-signed, so SmartScreen warns about a downloaded copy
+(**More info ▸ Run anyway**).
+
 ## Windows (Portable `.zip` & Inno Setup Installer)
 
 ### 1. Building via GitHub Actions
 
-The workflow `.github/workflows/windows-release.yml` is manual-only (**Actions ▸ Windows Release Build ▸ Run workflow**). It runs on `windows-latest`, optionally runs `cargo test --workspace`, builds `ScannerCraft.exe`, `scannercraft-cli.exe`, and `scannercraft-raw-decoder.exe`, packages a portable `.zip` via `packaging/windows/package-zip.ps1` and an Inno Setup installer (`ScannerCraft-<version>-windows-x86_64-setup.exe`) via `packaging/windows/ScannerCraft.iss`, and uploads both as workflow artifacts.
+The workflow `.github/workflows/windows-release.yml` is manual-only (**Actions ▸ Windows Release Build ▸ Run workflow**). It runs on `windows-latest`, optionally runs `cargo test --workspace`, builds the four programs, packages a portable `.zip` via `packaging/windows/package-zip.ps1` and an Inno Setup installer (`ScannerCraft-<version>-windows-x86_64-setup.exe`) via `packaging/windows/ScannerCraft.iss`, and uploads both as workflow artifacts.
 
 ### 2. Building locally on Windows
 
 ```powershell
-cargo build --release -p gui -p app -p raw-decoder
+cargo build --release --locked -p gui -p app -p raw-decoder
 pwsh -File packaging/windows/package-zip.ps1
 ```
 
-The script stages `target\windows\ScannerCraft-<version>-windows-x86_64\` and creates `target\windows\ScannerCraft-<version>-windows-x86_64.zip` containing the binaries, `profiles.filmdb`, `slides.filmdb`, `decoders\`, `THIRD-PARTY-NOTICES.md`, `LICENSE-MIT`, `LICENSE-APACHE`, and `README-Windows.txt`.
+The script stages `target\windows\ScannerCraft-<version>-windows-x86_64\` and creates `target\windows\ScannerCraft-<version>-windows-x86_64.zip` containing the programs, `profiles.filmdb`, `slides.filmdb`, `decoders\`, the license files and `README-Windows.txt`.
 
 If [Inno Setup](https://jrsoftware.org/isinfo.php) (`iscc`) is installed, build the per-user installer from the staged folder:
 
@@ -25,16 +47,16 @@ iscc /DAppVersion=0.1.0 /DStageDir=target\windows\ScannerCraft-0.1.0-windows-x86
 
 ### 1. Building via GitHub Actions (without a local Linux machine)
 
-The workflow `.github/workflows/linux-release.yml` is manual-only (**Actions ▸ Linux Release Build ▸ Run workflow**). It runs on `ubuntu-22.04` (glibc 2.35 for broad distro compatibility), optionally runs `cargo test --workspace`, builds `ScannerCraft`, `scannercraft-cli`, and `scannercraft-raw-decoder`, checks dynamic library links with `ldd`, and uploads `ScannerCraft-<version>-linux-x86_64.tar.gz` as a workflow artifact.
+The workflow `.github/workflows/linux-release.yml` is manual-only (**Actions ▸ Linux Release Build ▸ Run workflow**). It runs on `ubuntu-22.04` (glibc 2.35 for broad distro compatibility), optionally runs `cargo test --workspace`, builds the four programs, checks dynamic library links with `ldd`, and uploads `ScannerCraft-<version>-linux-x86_64.tar.gz` as a workflow artifact.
 
 ### 2. Building locally on Linux
 
 ```bash
-cargo build --release -p gui -p app -p raw-decoder
+cargo build --release --locked -p gui -p app -p raw-decoder
 bash packaging/linux/package-tarball.sh target/release/ScannerCraft
 ```
 
-The script writes `target/linux/ScannerCraft-<version>-linux-<arch>.tar.gz` containing the binaries, `profiles.filmdb`, `decoders/`, `70-scannercraft-epson.rules`, `THIRD-PARTY-NOTICES.md`, and `README-Linux.txt`. Extract anywhere and run `./ScannerCraft`.
+The script writes `target/linux/ScannerCraft-<version>-linux-<arch>.tar.gz` containing the programs, `profiles.filmdb`, `slides.filmdb`, `decoders/`, `70-scannercraft-epson.rules`, the license files and `README-Linux.txt`. Extract anywhere and run `./ScannerCraft`.
 
 The release workflow's `ldd` check covers only libraries linked into the binary. The window,
 keyboard and GPU libraries (`libxkbcommon`, `libxkbcommon-x11`, `libwayland-client`, the X11
@@ -49,13 +71,21 @@ ScannerCraft packages for Linux as a **Flatpak** (`io.github.confusionmatrix0.Sc
 X11 fallback, DRI GPU acceleration, XDG Desktop Portals, no network access, plus USB device
 access for the scanner).
 
-### 1. Host USB permission (`udev` rule, one-time)
+### 1. Host USB permission (`udev` rule, one-time, often not needed)
 
 ScannerCraft talks to the scanner over USB without root, both as a Flatpak and as a native
-build, so install the `udev` rule on the host so `nusb` can open the Epson GT-X980 / V800 /
-V850 (`04b8:0151`). The rule gives access to the user logged in at the machine (logind
-`uaccess`); it does not make the device writable by everyone. Keep the `70-` prefix: the
-rule only works if it sorts before `73-seat-late.rules`.
+build, so the logged-in user needs access to the Epson GT-X980 / V800 / V850 (`04b8:0151`).
+
+**Check first: SANE may already give you access.** The SANE library package (`libsane1` on
+Debian/Ubuntu, `sane-backends` elsewhere) lists `04b8:0151` in its udev hardware database,
+and systemd's standard `70-uaccess.rules` gives every scanner on that list to the user
+logged in at the machine. Most desktop installs have SANE, so try the scanner first; install
+the rule below only if ScannerCraft reports "USB: permission denied".
+
+Our `udev` rule does the same for systems without SANE. It gives access to the user logged
+in at the machine (logind `uaccess`), and to group `plugdev` (mode 0660) for sessions with no
+local seat, such as WSL 2; it does not make the device writable by everyone. Keep the `70-`
+prefix: the rule only works if it sorts before `73-seat-late.rules`.
 
 ```bash
 sudo cp packaging/linux/70-scannercraft-epson.rules /etc/udev/rules.d/
@@ -63,6 +93,11 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
 Unplug and replug the scanner (or power-cycle it) once after installing the rule.
+
+In WSL 2 (or any session without a local seat) the SANE route does not apply, because
+`uaccess` needs a seat. Either install the rule above and join `plugdev`, or, with SANE
+installed, join the `scanner` group, which SANE's own rule grants read-write access
+(`sudo usermod -aG scanner $USER`, then start a new session).
 
 ### 2. Building the Flatpak bundle locally
 
@@ -104,12 +139,12 @@ flatpak run io.github.confusionmatrix0.ScannerCraft
 
 ### 1. Building via GitHub Actions (without a local Mac)
 
-The workflow `.github/workflows/macos-release.yml` is manual-only (**Actions ▸ macOS Release Build ▸ Run workflow**). It runs on `macos-latest`, runs `cargo test --workspace` (optional toggle), builds `ScannerCraft` for `aarch64-apple-darwin`, bundles `ScannerCraft.app` (with `Info.plist`, `profiles.filmdb`, `THIRD-PARTY-NOTICES.md`, and `ScannerCraft.icns`), ad-hoc signs it, and uploads `ScannerCraft-<version>-macos-arm64.dmg` as a workflow artifact.
+The workflow `.github/workflows/macos-release.yml` is manual-only (**Actions ▸ macOS Release Build ▸ Run workflow**). It runs on `macos-latest`, runs `cargo test --workspace` (optional toggle), builds the four programs for `aarch64-apple-darwin`, bundles `ScannerCraft.app` (with `Info.plist`, the film databases, `decoders/`, the license files and `ScannerCraft.icns`), ad-hoc signs it, and uploads `ScannerCraft-<version>-macos-arm64.dmg` as a workflow artifact.
 
 ### 2. Building locally on macOS
 
 ```bash
-cargo build --release --target aarch64-apple-darwin -p gui
+cargo build --release --locked --target aarch64-apple-darwin -p gui -p app -p raw-decoder
 bash packaging/macos/package-dmg.sh target/aarch64-apple-darwin/release/ScannerCraft
 ```
 

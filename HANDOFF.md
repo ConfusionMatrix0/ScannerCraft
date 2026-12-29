@@ -1,4 +1,43 @@
-# Session handoff (2026-12-23, multi-scanner infrastructure)
+# Session handoff (2026-12-29, release readiness)
+
+**State.** Branch `claude/project-release-readiness-7a7d3b`, not merged into `main` and not
+pushed. It contains `claude/linux-flatpak-build-test-fa357a` (PR #1). Version still 0.1.0,
+nothing published. Release steps: [packaging guide](packaging/README.md#release-checklist).
+
+**Waiting for the user:** the version number; making the repository public (needed to publish
+packages, because of the LGPL camera RAW decoder); code signing; starting the release workflows
+(Windows never ran on GitHub); a scanner session for the
+[pending hardware checks](research/README.md#pending-hardware-checks) and the points below.
+
+## Release readiness (2026-12-29)
+
+- [V] **Damaged files** no longer end the app (file input spec §3.0). Sizes are checked before
+  memory is allocated. `fileout` now uses `filein`'s TIFF reader instead of its own copy.
+- [V] **Errors and closing** (ui spec §7): log file, guarded worker threads, question before
+  closing during work, start-up error box, visible error text, count of files a failed batch
+  had saved, unreadable settings kept as `.bad`.
+- [V] **GPU Software Dust on Linux:** uniform blocks were 48 bytes apart, which is invalid on
+  drivers with a 32-byte offset alignment and stopped with a validation error. Now rounded up
+  (`gpu::softdust::uniform_stride`). Found on Mesa's software driver (`lvp`). [I] Drivers of
+  real cards that report 32 or less were affected too.
+- [V] **Decoder plug-ins** are not looked up in the working directory, above an installed copy
+  or in drive-root folders on Windows (file input spec §4.1).
+- [V] **Packages:** `THIRD-PARTY-LICENSES.txt` (`tools/third_party_licenses.py`), our own
+  licenses, `ScannerCraft-Diagnostics` and the CLI in all of them; app icon and version details
+  in the Windows exe.
+- [V] RustSec/GitHub advisories: none for the 424 locked packages on 2026-12-29.
+- [V] Formatting, Clippy and all tests pass on Windows (371 passed, 9 ignored); all tests
+  pass on Linux (Freedesktop SDK 25.08 in WSL `Ubuntu`, scratch folder `~/sc-linux-check`,
+  which can be deleted). 60 real scans from `testdata/` open with the changed TIFF reader.
+- [V] The Windows zip, unpacked outside the repository with empty settings, opens a color
+  scan, a black-and-white scan and a camera RAW file, and shows an error for a damaged one.
+- **Not checked:** closing during a real scan and Stop and Quit with the scanner attached; the
+  start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; macOS at all;
+  the Windows installer (Inno Setup is not installed here).
+- **Known limits:** a failed frame still stops the rest of a batch. On Linux the scanner lock
+  file is in the shared temporary folder, so a second user of the same machine can be refused.
+
+# Earlier handoff (2026-12-23, multi-scanner infrastructure)
 
 **Next hardware task** [I] Start with an Epson GT-X830. Collect a passive device
 report, confirm its USB identity and installed interface, then document a controlled
@@ -82,6 +121,28 @@ cargo test --offline -p scanners --test acquisition gt_x980_selected_backend -- 
   discarded drafts. [I] Estimated loss was 6,853 tokens. Keep complex fixtures,
   race and failure tests, exact binary/image behavior and unsettled APIs local to
   the primary agent. [V] No offload for the multi-file scanner design.
+
+## Local Flatpak build check (2026-11-29)
+
+- **Builds and starts [local, WSL]:** `flatpak-builder` on Freedesktop 25.08 with
+  `rust-stable`, from `d8753c4`, in the WSL distro `Ubuntu` (26.04; `flatpak` 1.16.6,
+  `flatpak-builder` 1.4.8, user installation). The first Flatpak build since `openjp2`,
+  `wgpu` and the raw decoder were added. No errors and no Rust warnings; bundle 10 MB.
+- Checked in the installed app: the three binaries, both `.filmdb` files,
+  `decoders/rawler.ron`, notices, licenses and icon are present; `ldd` finds every
+  library in the sandbox; `desktop-file-validate` passes; `scannercraft-cli --help` runs;
+  the GUI ran 25 s on Wayland with no panic and registered the `rawler` decoder.
+- Fixed: metainfo `project_license` was `LicenseRef-proprietary`, now `MIT OR Apache-2.0`
+  (`appstreamcli validate` passes; one info: `developer-info-missing`).
+- WSLg-only limits, not packaging faults: inside the sandbox wgpu falls back to `llvmpipe`
+  (`/dev/dxg` is visible but WSL's `/usr/lib/wsl/lib` is not), and the clipboard does not
+  start (WSLg lacks the Wayland data-control protocol; no X11 socket with Wayland present).
+- Local recipe: export `HEAD` with `git archive`, run `cargo vendor --locked` (Windows
+  cargo is fine), copy into `~/flatpak-test/src` on the WSL ext4 disk, then the commands
+  in `packaging/README.md`. Run Windows-side `wsl.exe` calls with `MSYS_NO_PATHCONV=1`
+  from Git Bash.
+- **Still open:** the GUI by eye; a scan through the Flatpak (udev rule on the host); a
+  native Linux desktop (Wayland and X11) with a real GPU; the CI Flatpak workflow run.
 
 ## Previous work — opened-file mode (2026-11-29)
 
@@ -602,7 +663,8 @@ interrupted prescan (both user-checked 2026-11-28; audit item above closed).
   - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
     the scanner session test plan. Both sections below are kept for reference only.
 - The **Flatpak** workflow is manual-only too (not even for `v*` tags); run it once before a
-  Linux release (it last passed before `openjp2` was added).
+  Linux release (it last passed before `openjp2` was added; a local build from `d8753c4`
+  passed on 2026-11-29, see "Local Flatpak build check").
 
 ## This session (2026-11-22, evening): slides and Kodachrome
 

@@ -4,7 +4,7 @@
   <name>ScannerCraft</name>
   <summary>Film and flatbed scanning for Epson GT-X980 / Perfection V800/V850</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-proprietary</project_license>
+  <project_license>MIT OR Apache-2.0</project_license>
   <description>
     <p>
       ScannerCraft is a cross-platform Rust scanning application for the Epson GT-X980 /
@@ -17,6 +17,9 @@
       ICC calibration, IPTC/XMP metadata embedding, and a persistent Job Manager.
     </p>
   </description>
+  <developer id="io.github.confusionmatrix0">
+    <name>ScannerCraft contributors</name>
+  </developer>
   <launchable type="desktop-id">io.github.confusionmatrix0.ScannerCraft.desktop</launchable>
   <url type="homepage">https://github.com/ConfusionMatrix0/ScannerCraft</url>
   <content_rating type="oars-1.1" />

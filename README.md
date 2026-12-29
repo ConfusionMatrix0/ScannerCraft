@@ -16,8 +16,10 @@ either model separately.
 
 On Windows, install Epson’s normal scanner driver. ScannerCraft uses its
 still-image interface. Leave the USB driver in place and close any other
-scanning software before you start. Linux and macOS use USB directly. Linux
-users will need the [USB permissions rule](packaging/README.md#1-host-usb-permission-udev-rule-one-time).
+scanning software before you start. Linux and macOS use USB directly. On Linux, an
+installed SANE usually gives you access to the scanner already. If ScannerCraft reports
+“USB: permission denied”, install the
+[USB permissions rule](packaging/README.md#1-host-usb-permission-udev-rule-one-time-often-not-needed).
 
 The [scanner catalog](research/multi-scanner.md) also covers other Epson
 flatbeds, both Canon CanoScan 9000F models and six Nikon Coolscans.
@@ -98,11 +100,22 @@ To print frame positions in millimeters from a saved 16-bit RGB prescan, run
 `cargo run --release -p app -- frames prescan.tif`. The CLI also has commands
 for dust removal, negative inversion, image processing and IT8 calibration.
 
-### Reporting a detection problem
+## If something goes wrong
 
-Include your scanner model, operating system and the output of the following
-command in your issue. The report omits device paths, serial numbers and
-images. It won’t overwrite an existing file.
+ScannerCraft writes a log file. **Help > About ScannerCraft > Show Log File** opens its
+folder. If the app doesn’t start, you’ll find `ScannerCraft.log` here:
+
+- Windows: `%APPDATA%\ScannerCraft`
+- macOS: `~/Library/Application Support/ScannerCraft`
+- Linux: `~/.config/scannercraft`
+
+The log of the run before is kept as `ScannerCraft.prev.log`. Logs can contain the names
+and folders of files you opened, so read them before you share them.
+
+If the scanner isn’t found, include your scanner model, operating system and the output of
+the following command in your issue. The report omits device paths, serial numbers and
+images. It won’t overwrite an existing file. The packaged builds contain the same program
+as `ScannerCraft-Diagnostics`.
 
 ```sh
 cargo run --release -p app --bin ScannerCraft-Diagnostics -- --output devices.txt
@@ -137,7 +150,8 @@ ScannerCraft is available under the [MIT License](LICENSE-MIT) or the
 
 The optional `scannercraft-raw-decoder` runs as a separate process, wraps
 `rawler` and is licensed under `LGPL-2.1-only`. See
-[third-party notices](THIRD-PARTY-NOTICES.md) for other licenses and credits.
+[third-party notices](THIRD-PARTY-NOTICES.md) for the film data and credits, and
+[third-party licenses](THIRD-PARTY-LICENSES.txt) for the texts of every included package.
 
 ScannerCraft is an independent project. It is not affiliated with, endorsed
 by or sponsored by Seiko Epson Corporation. Product names and trademarks
