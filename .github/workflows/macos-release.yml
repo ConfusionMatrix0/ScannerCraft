@@ -34,8 +34,8 @@ jobs:
         if: ${{ inputs.run_tests }}
         run: cargo test --workspace
 
-      - name: Build ScannerCraft and RAW decoder (Apple Silicon release)
-        run: cargo build --release --target aarch64-apple-darwin -p gui -p raw-decoder
+      - name: Build all programs (Apple Silicon release)
+        run: cargo build --release --locked --target aarch64-apple-darwin -p gui -p app -p raw-decoder
 
       - name: Package ScannerCraft.app into .dmg
         run: bash packaging/macos/package-dmg.sh target/aarch64-apple-darwin/release/ScannerCraft

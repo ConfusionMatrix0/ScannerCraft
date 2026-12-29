@@ -29,12 +29,17 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$DMG_STAGE"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/ScannerCraft"
 chmod +x "$APP_DIR/Contents/MacOS/ScannerCraft"
 
-# Companion camera RAW decoder binary (optional if built alongside ScannerCraft)
-RAW_DECODER_BIN="$(dirname "$BIN_PATH")/scannercraft-raw-decoder"
-if [[ -f "$RAW_DECODER_BIN" ]]; then
-  cp "$RAW_DECODER_BIN" "$APP_DIR/Contents/MacOS/scannercraft-raw-decoder"
-  chmod +x "$APP_DIR/Contents/MacOS/scannercraft-raw-decoder"
-fi
+# Companion programs: command line, scanner diagnostics and camera RAW decoder. A package
+# without one of them is broken, so a missing one stops here.
+for extra in scannercraft-cli ScannerCraft-Diagnostics scannercraft-raw-decoder; do
+  if [[ ! -f "$(dirname "$BIN_PATH")/$extra" ]]; then
+    echo "error: $extra not found beside $BIN_PATH; build with:" >&2
+    echo "  cargo build --release --locked --target aarch64-apple-darwin -p gui -p app -p raw-decoder" >&2
+    exit 1
+  fi
+  cp "$(dirname "$BIN_PATH")/$extra" "$APP_DIR/Contents/MacOS/$extra"
+  chmod +x "$APP_DIR/Contents/MacOS/$extra"
+done
 
 # Guard against accidental dynamic links to Homebrew / non-system dylibs
 echo "Linked libraries:"
@@ -52,12 +57,12 @@ sed "s|<string>0.1.0</string>|<string>${VERSION}</string>|g" \
 # Runtime resources (gui/src/build.rs searches Contents/Resources/profiles.filmdb & slides.filmdb)
 cp "$ROOT_DIR/profiles.filmdb" "$APP_DIR/Contents/Resources/profiles.filmdb"
 cp "$ROOT_DIR/slides.filmdb" "$APP_DIR/Contents/Resources/slides.filmdb"
-if [[ -d "$ROOT_DIR/decoders" ]]; then
-  cp -R "$ROOT_DIR/decoders" "$APP_DIR/Contents/Resources/decoders"
-fi
-if [[ -f "$ROOT_DIR/THIRD-PARTY-NOTICES.md" ]]; then
-  cp "$ROOT_DIR/THIRD-PARTY-NOTICES.md" "$APP_DIR/Contents/Resources/THIRD-PARTY-NOTICES.md"
-fi
+cp -R "$ROOT_DIR/decoders" "$APP_DIR/Contents/Resources/decoders"
+# In the app, so they stay with it, and beside it on the disk image, where they can be read
+LEGAL=(LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt)
+for doc in "${LEGAL[@]}"; do
+  cp "$ROOT_DIR/$doc" "$APP_DIR/Contents/Resources/$doc"
+done
 
 # Generate ScannerCraft.icns from the project SVG icon
 if [[ -f "$SVG_ICON" ]]; then
@@ -90,6 +95,10 @@ codesign --verify --deep --strict "$APP_DIR"
 # Stage DMG contents: ScannerCraft.app, /Applications symlink, and first-run note
 cp -R "$APP_DIR" "$DMG_STAGE/ScannerCraft.app"
 ln -s /Applications "$DMG_STAGE/Applications"
+mkdir "$DMG_STAGE/Licenses"
+for doc in "${LEGAL[@]}"; do
+  cp "$ROOT_DIR/$doc" "$DMG_STAGE/Licenses/$doc"
+done
 
 cat > "$DMG_STAGE/README-macOS.txt" <<'EOF'
 ScannerCraft for macOS (Apple Silicon)
@@ -111,6 +120,15 @@ ScannerCraft for macOS (Apple Silicon)
    ScannerCraft talks to the Epson GT-X980 / V800 / V850 directly over USB
    (no vendor driver needed). If the scanner is not found or reports busy,
    close Epson Scan and macOS Image Capture first.
+
+4. If something goes wrong:
+   Help > About ScannerCraft > Show Log File shows the log. If the scanner is
+   not found, run this in Terminal and attach what it writes to your report:
+     /Applications/ScannerCraft.app/Contents/MacOS/ScannerCraft-Diagnostics
+
+5. License:
+   ScannerCraft is dual-licensed under MIT OR Apache-2.0. The Licenses folder
+   has both, the third-party notices and all included license texts.
 EOF
 
 mkdir -p "$(dirname "$OUT_DMG")"

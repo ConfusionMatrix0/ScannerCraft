@@ -521,6 +521,7 @@ pub struct App {
     status: String,
     progress: Option<f32>,
     busy: bool,
+    close_guard: CloseGuard,
     /// The running task is a zoom prescan (color or infrared); frame jumps wait for it.
     busy_zoom: bool,
     /// True while a Prescan or ZoomPrescan is streaming `Msg::Live` frames to the main
@@ -671,7 +672,80 @@ pub struct App {
     decoders: Arc<filein::DecoderRegistry>,
 }
 
+/// Closing the window while the scanner works or files are written (ui spec §7).
+#[derive(Default)]
+struct CloseGuard {
+    /// The running task is a scan or a save.
+    working: bool,
+    /// The question is on screen.
+    asking: bool,
+    /// The user chose to stop: close as soon as the task has ended.
+    closing: bool,
+}
+
+/// What to do about a request to close the window.
+#[derive(Debug, PartialEq, Eq)]
+enum OnClose {
+    Close,
+    Ask,
+}
+
+impl CloseGuard {
+    /// `busy`: a task is running. A second request after "Stop and Quit" closes at once, so
+    /// a scanner that no longer answers cannot hold the window open.
+    fn on_close(&self, busy: bool) -> OnClose {
+        if busy && self.working && !self.closing {
+            OnClose::Ask
+        } else {
+            OnClose::Close
+        }
+    }
+}
+
 impl App {
+    /// Ask before closing during a scan or a save, and close once a stopped task has ended.
+    fn guard_close(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.close_guard.on_close(self.busy) == OnClose::Ask
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_guard.asking = true;
+        }
+        if !self.busy {
+            self.close_guard.asking = false;
+            if std::mem::take(&mut self.close_guard.closing) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        if !self.close_guard.asking {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("close_guard")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.heading("ScannerCraft is still working");
+            ui.label(
+                "Quitting now stops the current scan or save. Files already finished are \
+                 kept; the one in progress is lost.",
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Keep Working").clicked() {
+                    self.close_guard.asking = false;
+                }
+                if ui.button("Stop and Quit").clicked() {
+                    self.close_guard.asking = false;
+                    self.close_guard.closing = true;
+                    self.workers
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    self.status = "Stopping; the window closes when the scanner has \
+                                   finished. Close it again to quit at once."
+                        .into();
+                }
+            });
+        });
+    }
+
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         debug_log: Option<Arc<std::sync::Mutex<Vec<String>>>>,
@@ -776,6 +850,7 @@ impl App {
             status: "Open a raw scan (Ctrl+O) or Prescan (Ctrl+Shift+S).".into(),
             progress: None,
             busy: false,
+            close_guard: CloseGuard::default(),
             busy_zoom: false,
             live_main_scan: false,
             live_scan_has_frame: false,
@@ -999,6 +1074,8 @@ impl App {
             Task::ZoomPrescan { .. } | Task::ZoomIrOnly { .. } | Task::ZoomLongOnly { .. }
         );
         let is_main = matches!(t, Task::Prescan { .. } | Task::ZoomPrescan { .. });
+        // opening a file can be dropped at any time; a scan or a save cannot
+        let guards_close = !matches!(t, Task::Load(..));
         self.workers
             .cancel
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1012,6 +1089,7 @@ impl App {
             return;
         }
         self.busy = true;
+        self.close_guard.working = guards_close;
         self.busy_zoom = is_zoom;
         self.live_main_scan = is_main;
         self.live_scan_has_frame = false;
@@ -5545,6 +5623,22 @@ pub(super) fn flip_frame_physical(rect: [f32; 4], src_bed_in: (f32, f32)) -> [f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_asks_only_during_a_scan_or_save() {
+        let mut g = CloseGuard::default();
+        assert_eq!(g.on_close(false), OnClose::Close);
+        assert_eq!(g.on_close(true), OnClose::Close, "opening a file");
+        g.working = true;
+        assert_eq!(g.on_close(true), OnClose::Ask);
+        assert_eq!(g.on_close(false), OnClose::Close, "the scan has ended");
+        g.closing = true;
+        assert_eq!(
+            g.on_close(true),
+            OnClose::Close,
+            "asked again while stopping"
+        );
+    }
 
     fn phys_mm(r: [f32; 4], bed: (f32, f32), swaps: bool) -> (f32, f32) {
         let w = (r[2] - r[0]).abs() * bed.0 * 25.4;

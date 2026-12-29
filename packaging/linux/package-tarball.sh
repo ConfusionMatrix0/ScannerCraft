@@ -29,17 +29,22 @@ BIN_DIR="$(dirname "$BIN_PATH")"
 cp "$BIN_PATH" "$STAGE_DIR/ScannerCraft"
 chmod +x "$STAGE_DIR/ScannerCraft"
 
-# Companion CLI and camera RAW decoder binaries (if built alongside ScannerCraft)
-for extra in scannercraft-cli scannercraft-raw-decoder; do
-  if [[ -f "$BIN_DIR/$extra" ]]; then
-    cp "$BIN_DIR/$extra" "$STAGE_DIR/$extra"
-    chmod +x "$STAGE_DIR/$extra"
+# Companion programs: command line, scanner diagnostics and camera RAW decoder. A package
+# without one of them is broken, so a missing one stops here.
+EXTRAS=(scannercraft-cli ScannerCraft-Diagnostics scannercraft-raw-decoder)
+for extra in "${EXTRAS[@]}"; do
+  if [[ ! -f "$BIN_DIR/$extra" ]]; then
+    echo "error: $extra not found in $BIN_DIR; build with:" >&2
+    echo "  cargo build --release --locked -p gui -p app -p raw-decoder" >&2
+    exit 1
   fi
+  cp "$BIN_DIR/$extra" "$STAGE_DIR/$extra"
+  chmod +x "$STAGE_DIR/$extra"
 done
 
 # Strip debug symbols from staged copies to keep the portable archive compact
 if command -v strip >/dev/null 2>&1; then
-  for bin in ScannerCraft scannercraft-cli scannercraft-raw-decoder; do
+  for bin in ScannerCraft "${EXTRAS[@]}"; do
     if [[ -f "$STAGE_DIR/$bin" ]]; then
       strip --strip-unneeded "$STAGE_DIR/$bin" || true
     fi
@@ -66,13 +71,9 @@ fi
 # Runtime resources (ScannerCraft searches <exe_dir>/profiles.filmdb, slides.filmdb, and decoders/)
 cp "$ROOT_DIR/profiles.filmdb" "$STAGE_DIR/profiles.filmdb"
 cp "$ROOT_DIR/slides.filmdb" "$STAGE_DIR/slides.filmdb"
-if [[ -d "$ROOT_DIR/decoders" ]]; then
-  cp -R "$ROOT_DIR/decoders" "$STAGE_DIR/decoders"
-fi
-for doc in THIRD-PARTY-NOTICES.md LICENSE-MIT LICENSE-APACHE; do
-  if [[ -f "$ROOT_DIR/$doc" ]]; then
-    cp "$ROOT_DIR/$doc" "$STAGE_DIR/$doc"
-  fi
+cp -R "$ROOT_DIR/decoders" "$STAGE_DIR/decoders"
+for doc in THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt LICENSE-MIT LICENSE-APACHE; do
+  cp "$ROOT_DIR/$doc" "$STAGE_DIR/$doc"
 done
 if [[ -f "$ROOT_DIR/packaging/linux/70-scannercraft-epson.rules" ]]; then
   cp "$ROOT_DIR/packaging/linux/70-scannercraft-epson.rules" "$STAGE_DIR/70-scannercraft-epson.rules"
@@ -86,12 +87,17 @@ ScannerCraft for Linux (Portable Native Build)
    Extract this archive anywhere and run:
      ./ScannerCraft
 
-   Keep profiles.filmdb, decoders/, and scannercraft-raw-decoder in the same
-   folder as ScannerCraft so film profiles and camera RAW decoding work out of
-   the box. Pass --debug to open the in-app diagnostic log.
+   Keep profiles.filmdb, slides.filmdb, decoders/, and
+   scannercraft-raw-decoder in the same folder as ScannerCraft so film
+   profiles and camera RAW decoding work out of the box. Pass --debug to open
+   the in-app diagnostic log.
 
    The command-line tool is also included:
      ./scannercraft-cli --help
+
+   If something goes wrong, Help > About ScannerCraft > Show Log File shows
+   the log. If the scanner is not found, run ./ScannerCraft-Diagnostics and
+   attach what it writes to your report.
 
 2. USB scanner permissions (one-time, for Epson GT-X980 / V800 / V850):
    ScannerCraft talks directly to the scanner over USB without root. Install
@@ -133,6 +139,12 @@ ScannerCraft for Linux (Portable Native Build)
    WSL 2 (WSLg): starting with WAYLAND_DISPLAY= set to empty runs on X11,
    which avoids a WSLg crash when the window is resized but needs
    libxkbcommon-x11-0.
+
+5. License:
+   ScannerCraft is dual-licensed under MIT OR Apache-2.0 (see LICENSE-MIT and
+   LICENSE-APACHE). Third-party notices and the standalone camera RAW decoder
+   (LGPL-2.1-only) are documented in THIRD-PARTY-NOTICES.md; the license
+   texts of all included software are in THIRD-PARTY-LICENSES.txt.
 EOF
 
 mkdir -p "$(dirname "$OUT_TARBALL")"

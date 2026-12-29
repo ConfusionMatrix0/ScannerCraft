@@ -30,6 +30,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("TIFF: {0}")]
     Tiff(#[from] tiff::TiffError),
+    #[error(transparent)]
+    Input(#[from] filein::Error),
     #[error("unsupported TIFF: {0}")]
     Unsupported(&'static str),
     #[error("image data does not match its size")]
@@ -275,58 +277,14 @@ pub fn save_gray8(path: &Path, width: u32, height: u32, data: &[u8]) -> Result<(
     Ok(())
 }
 
-fn decode_current<R: std::io::Read + Seek>(
-    dec: &mut tiff::decoder::Decoder<R>,
-) -> Result<Image16, Error> {
-    use tiff::decoder::DecodingResult;
-    let (w, h) = dec.dimensions()?;
-    let data: Vec<u16> = match dec.read_image()? {
-        DecodingResult::U16(v) => v,
-        DecodingResult::U8(v) => v.into_iter().map(|b| u16::from(b) * 0x101).collect(),
-        _ => return Err(Error::Unsupported("sample format")),
-    };
-    let px = w as usize * h as usize;
-    let channels = match data.len() / px.max(1) {
-        1 => 1,
-        3 => 3,
-        _ => return Err(Error::Unsupported("channel count")),
-    };
-    Image16::from_vec(w, h, channels, data).ok_or(Error::Unsupported("image size"))
-}
-
-fn open_tiff_decoder(
-    path: &Path,
-) -> Result<tiff::decoder::Decoder<std::io::BufReader<File>>, Error> {
-    let reader = std::io::BufReader::with_capacity(1 << 20, File::open(path)?);
-    Ok(tiff::decoder::Decoder::new(reader)?.with_limits(tiff::decoder::Limits::unlimited()))
-}
-
 /// Read a 16-bit grey or RGB TIFF; 8-bit files are widened by `× 0x101`.
 pub fn load_tiff16(path: &Path) -> Result<Image16, Error> {
-    let mut dec = open_tiff_decoder(path)?;
-    decode_current(&mut dec)
-}
-
-fn read_dpi<R: std::io::Read + Seek>(dec: &mut tiff::decoder::Decoder<R>) -> Option<u32> {
-    use tiff::decoder::ifd::Value;
-    let per_unit = match dec.get_tag(Tag::XResolution).ok()? {
-        Value::Rational(n, d) if d > 0 => f64::from(n) / f64::from(d),
-        _ => return None,
-    };
-    // ResolutionUnit: 2 = inch (the default), 3 = centimetre
-    let unit = dec
-        .find_tag_unsigned::<u16>(Tag::ResolutionUnit)
-        .ok()
-        .flatten()
-        .unwrap_or(2);
-    let dpi = if unit == 3 { per_unit * 2.54 } else { per_unit };
-    (dpi >= 1.0).then(|| dpi.round() as u32)
+    Ok(filein::tiff::load_tiff16(path)?)
 }
 
 /// The horizontal resolution of a TIFF in pixels per inch, if it records one.
 pub fn tiff_dpi(path: &Path) -> Option<u32> {
-    let mut dec = open_tiff_decoder(path).ok()?;
-    read_dpi(&mut dec)
+    filein::tiff::tiff_dpi(path)
 }
 
 /// Read a TIFF and its infrared directory, if it has one (RAW with infrared, output spec §2.6).
@@ -339,22 +297,8 @@ pub fn load_with_infrared(path: &Path) -> Result<(Image16, Option<Image16>), Err
 pub fn load_with_infrared_and_dpi(
     path: &Path,
 ) -> Result<(Image16, Option<Image16>, Option<u32>), Error> {
-    let mut dec = open_tiff_decoder(path)?;
-    let dpi = read_dpi(&mut dec);
-    let main = decode_current(&mut dec)?;
-    while dec.more_images() {
-        dec.next_image()?;
-        let sub = dec
-            .find_tag_unsigned::<u32>(Tag::NewSubfileType)?
-            .unwrap_or(0);
-        if sub & NEW_SUBFILE_IR != 0 {
-            let ir = decode_current(&mut dec)?;
-            if ir.channels() == 1 {
-                return Ok((main, Some(ir), dpi));
-            }
-        }
-    }
-    Ok((main, None, dpi))
+    let f = filein::tiff::load_tiff_full(path)?;
+    Ok((f.image, f.infrared, f.dpi))
 }
 
 #[cfg(test)]

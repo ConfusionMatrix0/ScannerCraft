@@ -33,7 +33,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Build ScannerCraft, CLI, and RAW decoder (Linux x86_64 release)
-        run: cargo build --release -p gui -p app -p raw-decoder
+        run: cargo build --release --locked -p gui -p app -p raw-decoder
 
       - name: Package portable Linux tarball
         run: bash packaging/linux/package-tarball.sh target/release/ScannerCraft

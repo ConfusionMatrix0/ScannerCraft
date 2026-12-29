@@ -29,12 +29,32 @@ pub enum Error {
     Tiff(#[from] ::tiff::TiffError),
     #[error("unsupported format: {0}")]
     Unsupported(String),
+    /// The size the file states cannot be right, or needs more memory than there is.
+    #[error("{0}")]
+    TooLarge(String),
     #[error("no decoder available for {0}")]
     NoDecoder(PathBuf),
     #[error("external decoder '{decoder}' failed: {message}")]
     External { decoder: String, message: String },
     #[error("invalid plugin manifest {path}: {message}")]
     Manifest { path: PathBuf, message: String },
+}
+
+/// Check that `bytes` of memory can be had before allocating an amount a file states (file
+/// input spec §3). Rust ends the whole program when an ordinary allocation fails, so one
+/// damaged size field would otherwise close the app.
+pub(crate) fn check_memory(bytes: u64) -> Result<(), Error> {
+    let mut probe: Vec<u8> = Vec::new();
+    let ok = usize::try_from(bytes).is_ok_and(|n| probe.try_reserve_exact(n).is_ok());
+    // keeps the compiler from dropping the unused allocation, and with it the check
+    std::hint::black_box(&probe);
+    if ok {
+        return Ok(());
+    }
+    Err(Error::TooLarge(format!(
+        "the image needs {:.1} GB of memory, more than is available",
+        bytes as f64 / 1e9
+    )))
 }
 
 /// White-balance mode requested when developing a camera RAW file (`file-input.md` §5).
@@ -137,6 +157,19 @@ pub struct DecoderSummary {
     pub manifest_path: Option<PathBuf>,
 }
 
+/// The workspace root when the executable sits in Cargo's `target/<profile>/` folder.
+///
+/// A decoder manifest names a program to run, so manifests are only read from folders the
+/// user or the installer chose (file input spec §4.1). An installed copy must not look two
+/// levels up (`C:\\decoders` for `C:\\Program Files\\ScannerCraft`) or in the working
+/// directory, which can be any folder a file was opened from.
+fn dev_workspace_root(exe_dir: &Path) -> Option<&Path> {
+    let target = exe_dir.parent()?;
+    (target.file_name()? == "target")
+        .then(|| target.parent())
+        .flatten()
+}
+
 /// Central registry of built-in and runtime-discovered image decoders.
 pub struct DecoderRegistry {
     decoders: Vec<Box<dyn InputDecoder>>,
@@ -187,26 +220,28 @@ impl DecoderRegistry {
 
     /// Standard search directories for `decoders/*.ron` manifests (`file-input.md` §4.1).
     pub fn default_search_dirs(user_config_dir: Option<&Path>) -> Vec<PathBuf> {
-        let mut dirs = vec![
-            // Flatpak and system Linux install locations
-            PathBuf::from("/app/share/scannercraft/decoders"),
-            PathBuf::from("/usr/share/scannercraft/decoders"),
-        ];
+        let mut dirs = Vec::new();
+        // Flatpak and system Linux install locations. On Windows these would be folders in
+        // the root of the current drive, which any user can create.
+        if cfg!(unix) {
+            dirs.push(PathBuf::from("/app/share/scannercraft/decoders"));
+            dirs.push(PathBuf::from("/usr/share/scannercraft/decoders"));
+        }
         if let Ok(exe) = std::env::current_exe()
             && let Some(exe_dir) = exe.parent()
         {
             // When running `target/release/ScannerCraft.exe`, check the workspace root.
-            if let Some(root) = exe_dir.parent().and_then(|p| p.parent()) {
+            if let Some(root) = dev_workspace_root(exe_dir) {
                 dirs.push(root.join("decoders"));
             }
             // macOS .app bundle: Contents/MacOS/../Resources/decoders
-            if let Some(contents) = exe_dir.parent() {
+            if cfg!(target_os = "macos")
+                && let Some(contents) = exe_dir.parent()
+            {
                 dirs.push(contents.join("Resources").join("decoders"));
             }
             dirs.push(exe_dir.join("decoders"));
         }
-        // Development workspace fallback (current working directory)
-        dirs.push(PathBuf::from("decoders"));
         // User config directory (highest precedence — overrides bundled manifests)
         if let Some(cfg) = user_config_dir {
             dirs.push(cfg.join("decoders"));
@@ -559,6 +594,27 @@ mod tests {
             assert_eq!(loaded.icc.as_deref(), Some(icc.as_slice()));
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A manifest names a program to run, so it may only come from the installation, the
+    /// user's own settings folder or, for a development build, the workspace.
+    #[test]
+    fn plugin_folders_are_never_relative_or_outside_the_install() {
+        assert_eq!(
+            dev_workspace_root(Path::new("/src/project/target/release")),
+            Some(Path::new("/src/project"))
+        );
+        for installed in ["/opt/ScannerCraft", "/home/u/Downloads/ScannerCraft-1", "/"] {
+            assert_eq!(
+                dev_workspace_root(Path::new(installed)),
+                None,
+                "{installed}"
+            );
+        }
+        let cfg = std::env::temp_dir().join("cfg");
+        let dirs = DecoderRegistry::default_search_dirs(Some(&cfg));
+        assert_eq!(dirs.last(), Some(&cfg.join("decoders")));
+        assert!(dirs.iter().all(|d| d.is_absolute()), "{dirs:?}");
     }
 
     #[test]

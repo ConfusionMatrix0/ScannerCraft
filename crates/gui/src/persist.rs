@@ -206,6 +206,18 @@ fn read_ron<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
     ron::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// Copy a user file this version cannot read to `<name>.bad`, so that the next save does not
+/// destroy what was in it.
+pub fn set_aside(path: &Path) {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".bad");
+    let copy = path.with_file_name(name);
+    match std::fs::copy(path, &copy) {
+        Ok(_) => log::warn!("kept the unreadable file as {}", copy.display()),
+        Err(e) => log::warn!("could not back up {}: {e}", path.display()),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Preferences
 // ---------------------------------------------------------------------------
@@ -217,6 +229,7 @@ pub fn load_prefs_in(root: &Path) -> Prefs {
         Err(e) => {
             if path.exists() {
                 log::warn!("failed to load {}: {e:#}; using defaults", path.display());
+                set_aside(&path);
             }
             Prefs::default()
         }
@@ -529,6 +542,17 @@ mod tests {
         assert_eq!(read_ron::<u32>(&path).unwrap(), 1);
         write_ron(&path, &3u32).unwrap();
         assert_eq!(read_ron::<u32>(&path).unwrap(), 3);
+    }
+
+    #[test]
+    fn unreadable_preferences_are_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.ron");
+        std::fs::write(&path, "(dim_unit: not a number").unwrap();
+        assert_eq!(load_prefs_in(dir.path()), Prefs::default());
+        save_prefs_in(dir.path(), &Prefs::default()).unwrap();
+        let kept = std::fs::read_to_string(dir.path().join("prefs.ron.bad")).unwrap();
+        assert_eq!(kept, "(dim_unit: not a number");
     }
 
     #[test]

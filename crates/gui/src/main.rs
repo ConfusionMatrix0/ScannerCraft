@@ -5,66 +5,21 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 mod app;
 mod build;
 mod history;
 mod icons;
+mod logging;
 mod persist;
 mod scanner;
 mod state;
 mod worker;
 
-struct RingLogger {
-    lines: Arc<Mutex<Vec<String>>>,
-}
-
-impl log::Log for RingLogger {
-    fn enabled(&self, meta: &log::Metadata<'_>) -> bool {
-        if meta.target() == "winit::platform_impl::linux::wayland::window::state"
-            && meta.level() > log::Level::Error
-        {
-            return false;
-        }
-        meta.level() <= log::Level::Debug
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata())
-            && let Ok(mut guard) = self.lines.lock()
-        {
-            guard.push(format!(
-                "[{}] {}: {}",
-                record.level(),
-                record.target(),
-                record.args()
-            ));
-            if guard.len() > 2000 {
-                let drop_n = guard.len() - 2000;
-                guard.drain(0..drop_n);
-            }
-        }
-    }
-    fn flush(&self) {}
-}
-
 fn main() -> eframe::Result {
     let debug_mode = std::env::args().any(|a| a == "--debug" || a == "-d");
-    let debug_log =
-        if debug_mode {
-            let lines = Arc::new(Mutex::new(vec!["ScannerCraft debug log started.".into()]));
-            let _ = log::set_boxed_logger(Box::new(RingLogger {
-                lines: lines.clone(),
-            }));
-            log::set_max_level(log::LevelFilter::Debug);
-            Some(lines)
-        } else {
-            env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
-                "info,winit::platform_impl::linux::wayland::window::state=error",
-            ))
-            .init();
-            None
-        };
+    let debug_log = logging::init(debug_mode);
 
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(mut setup) = wgpu_options.wgpu_setup {
@@ -82,17 +37,49 @@ fn main() -> eframe::Result {
         wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
     }
 
+    let viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("ScannerCraft")
+        .with_icon(window_icon())
+        .with_inner_size([1500.0, 950.0])
+        .with_min_inner_size([1000.0, 640.0]);
+    // The desktop entry's name, so Linux docks show our icon and group the window. Only
+    // there: eframe also names its storage folder after it, which would move the saved
+    // window layout on the other systems.
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id("io.github.confusionmatrix0.ScannerCraft");
+
     let opts = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("ScannerCraft")
-            .with_inner_size([1500.0, 950.0])
-            .with_min_inner_size([1000.0, 640.0]),
+        viewport,
         wgpu_options,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "ScannerCraft",
         opts,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, debug_log)))),
-    )
+    );
+    if let Err(e) = &result {
+        // A windowed build has no console: without a message the app would just not appear.
+        log::error!("could not start: {e}");
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("ScannerCraft")
+            .set_description(format!(
+                "ScannerCraft could not open its window.\n\n{e}\n\nIt needs a graphics driver \
+                 with DirectX 12, Vulkan, Metal or OpenGL support; updating the driver often \
+                 helps. Details are in {}",
+                logging::log_path().display()
+            ))
+            .show();
+    }
+    result
+}
+
+/// The app's own icon, for the title bar and taskbar.
+fn window_icon() -> eframe::egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../packaging/ScannerCraft.png"))
+        .unwrap_or_else(|e| {
+            log::warn!("window icon: {e}");
+            Default::default()
+        })
 }

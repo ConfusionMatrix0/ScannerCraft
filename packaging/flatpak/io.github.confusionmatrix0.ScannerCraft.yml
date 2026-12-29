@@ -32,14 +32,15 @@ modules:
   - name: ScannerCraft
     buildsystem: simple
     build-commands:
-      - cargo --offline build --release -p gui -p app -p raw-decoder --bin ScannerCraft --bin scannercraft-cli --bin scannercraft-raw-decoder
+      - cargo --offline build --release -p gui -p app -p raw-decoder --bin ScannerCraft --bin scannercraft-cli --bin ScannerCraft-Diagnostics --bin scannercraft-raw-decoder
       - install -Dm755 target/release/ScannerCraft /app/bin/ScannerCraft
       - install -Dm755 target/release/scannercraft-cli /app/bin/scannercraft-cli
+      - install -Dm755 target/release/ScannerCraft-Diagnostics /app/bin/ScannerCraft-Diagnostics
       - install -Dm755 target/release/scannercraft-raw-decoder /app/bin/scannercraft-raw-decoder
       - install -Dm644 profiles.filmdb /app/share/scannercraft/profiles.filmdb
       - install -Dm644 slides.filmdb /app/share/scannercraft/slides.filmdb
       - install -Dm644 decoders/rawler.ron /app/share/scannercraft/decoders/rawler.ron
-      - install -Dm644 THIRD-PARTY-NOTICES.md /app/share/scannercraft/THIRD-PARTY-NOTICES.md
+      - install -Dm644 -t /app/share/licenses/io.github.confusionmatrix0.ScannerCraft LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt
       - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.desktop /app/share/applications/io.github.confusionmatrix0.ScannerCraft.desktop
       - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.metainfo.xml /app/share/metainfo/io.github.confusionmatrix0.ScannerCraft.metainfo.xml
       - install -Dm644 packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.svg /app/share/icons/hicolor/scalable/apps/io.github.confusionmatrix0.ScannerCraft.svg

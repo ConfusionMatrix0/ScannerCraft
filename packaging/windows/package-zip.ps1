@@ -47,25 +47,21 @@ $BinDir = Split-Path -Parent (Resolve-Path -LiteralPath $BinPath).Path
 # Main GUI binary
 Copy-Item -LiteralPath $BinPath -Destination (Join-Path $StageDir "ScannerCraft.exe")
 
-# Companion CLI and camera RAW decoder binaries (if built alongside ScannerCraft)
-foreach ($Extra in @("scannercraft-cli.exe", "scannercraft-raw-decoder.exe")) {
+# Companion programs: command line, scanner diagnostics and camera RAW decoder. A package
+# without one of them is broken, so a missing one stops here.
+foreach ($Extra in @("scannercraft-cli.exe", "ScannerCraft-Diagnostics.exe", "scannercraft-raw-decoder.exe")) {
     $ExtraPath = Join-Path $BinDir $Extra
-    if (Test-Path -LiteralPath $ExtraPath -PathType Leaf) {
-        Copy-Item -LiteralPath $ExtraPath -Destination (Join-Path $StageDir $Extra)
+    if (-not (Test-Path -LiteralPath $ExtraPath -PathType Leaf)) {
+        throw "$Extra not found in $BinDir. Build with: cargo build --release --locked -p gui -p app -p raw-decoder"
     }
+    Copy-Item -LiteralPath $ExtraPath -Destination (Join-Path $StageDir $Extra)
 }
 
 # Runtime resources (ScannerCraft searches <exe_dir>\profiles.filmdb, slides.filmdb, and decoders\)
-foreach ($File in @("profiles.filmdb", "slides.filmdb", "THIRD-PARTY-NOTICES.md", "LICENSE-MIT", "LICENSE-APACHE")) {
-    $Src = Join-Path $RootDir $File
-    if (Test-Path -LiteralPath $Src -PathType Leaf) {
-        Copy-Item -LiteralPath $Src -Destination (Join-Path $StageDir $File)
-    }
+foreach ($File in @("profiles.filmdb", "slides.filmdb", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-LICENSES.txt", "LICENSE-MIT", "LICENSE-APACHE")) {
+    Copy-Item -LiteralPath (Join-Path $RootDir $File) -Destination (Join-Path $StageDir $File)
 }
-$DecodersDir = Join-Path $RootDir "decoders"
-if (Test-Path -LiteralPath $DecodersDir -PathType Container) {
-    Copy-Item -LiteralPath $DecodersDir -Destination (Join-Path $StageDir "decoders") -Recurse
-}
+Copy-Item -LiteralPath (Join-Path $RootDir "decoders") -Destination (Join-Path $StageDir "decoders") -Recurse
 
 $ReadmeText = @"
 ScannerCraft for Windows (Portable Build)
@@ -82,6 +78,10 @@ ScannerCraft for Windows (Portable Build)
    The command-line tool is also included:
      .\scannercraft-cli.exe --help
 
+   If something goes wrong, Help > About ScannerCraft > Show Log File shows
+   the log. If the scanner is not found, run ScannerCraft-Diagnostics.exe and
+   attach what it writes to your report.
+
 2. Scanner driver (Epson GT-X980 / Perfection V800 / V850):
    ScannerCraft uses Epson's standard installed Windows still-image driver
    (usbscan.sys) — no driver replacement (such as Zadig / WinUSB) is needed.
@@ -91,7 +91,8 @@ ScannerCraft for Windows (Portable Build)
 3. License:
    ScannerCraft is dual-licensed under MIT OR Apache-2.0 (see LICENSE-MIT and
    LICENSE-APACHE). Third-party notices and the standalone camera RAW decoder
-   (LGPL-2.1-only) are documented in THIRD-PARTY-NOTICES.md.
+   (LGPL-2.1-only) are documented in THIRD-PARTY-NOTICES.md; the license
+   texts of all included software are in THIRD-PARTY-LICENSES.txt.
 "@
 Set-Content -LiteralPath (Join-Path $StageDir "README-Windows.txt") -Value $ReadmeText -Encoding UTF8
 

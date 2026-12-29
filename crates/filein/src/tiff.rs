@@ -5,8 +5,8 @@ use std::io::{BufReader, Seek};
 use std::path::Path;
 
 use imgproc::Image16;
-use tiff::decoder::DecodingResult;
-use tiff::tags::Tag;
+use tiff::decoder::{Decoder, DecodingResult, Limits};
+use tiff::tags::{CompressionMethod, Tag};
 
 use crate::{
     DecodeOptions, Error, InputDecoder, LoadedImage, ProbeConfidence, SourceInfo, ext_lower,
@@ -82,16 +82,57 @@ impl InputDecoder for TiffDecoder {
     }
 }
 
-fn open_tiff_decoder(path: &Path) -> Result<tiff::decoder::Decoder<BufReader<File>>, Error> {
-    let reader = BufReader::with_capacity(1 << 20, File::open(path)?);
-    Ok(tiff::decoder::Decoder::new(reader)?.with_limits(tiff::decoder::Limits::unlimited()))
+type FileDecoder = Decoder<BufReader<File>>;
+
+/// Limits while reading directories: the `tiff` crate's own cap on tag sizes, and no strip
+/// longer than the file. The size of the image itself is checked in [`decode_current`].
+fn directory_limits(file_len: u64) -> Limits {
+    let mut l = Limits::default();
+    l.intermediate_buffer_size = usize::try_from(file_len).unwrap_or(usize::MAX);
+    l
 }
 
-fn decode_current<R: std::io::Read + Seek>(
-    dec: &mut tiff::decoder::Decoder<R>,
-) -> Result<Image16, Error> {
+fn open_tiff_decoder(path: &Path) -> Result<(FileDecoder, u64), Error> {
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let dec = Decoder::new(BufReader::with_capacity(1 << 20, file))?;
+    Ok((dec.with_limits(directory_limits(len)), len))
+}
+
+/// Decode the current directory's image. The size its tags state is checked first, against
+/// the file's length (uncompressed data cannot be larger) and against the free memory
+/// (file input spec §3.1).
+fn decode_current(mut dec: FileDecoder, file_len: u64) -> Result<(FileDecoder, Image16), Error> {
     let (w, h) = dec.dimensions()?;
-    let data: Vec<u16> = match dec.read_image()? {
+    let color = dec.colortype()?;
+    let samples = u64::from(w)
+        .saturating_mul(u64::from(h))
+        .saturating_mul(u64::from(color.num_samples()));
+    let stored = samples.saturating_mul(u64::from(color.bit_depth())) / 8;
+    let compression = dec
+        .find_tag_unsigned::<u16>(Tag::Compression)?
+        .unwrap_or(CompressionMethod::None.to_u16());
+    if compression == CompressionMethod::None.to_u16() && stored > file_len {
+        return Err(Error::Unsupported(
+            "the TIFF is cut off or its size is wrong".into(),
+        ));
+    }
+    // 8-bit data is widened to 16 bits, and both copies exist for a moment
+    let widened = if color.bit_depth() <= 8 {
+        samples.saturating_mul(2)
+    } else {
+        0
+    };
+    crate::check_memory(stored.saturating_add(widened))?;
+    let mut image_limits = directory_limits(file_len);
+    image_limits.decoding_buffer_size = usize::try_from(stored)
+        .unwrap_or(usize::MAX)
+        .max(image_limits.decoding_buffer_size);
+    dec = dec.with_limits(image_limits);
+    let result = dec.read_image()?;
+    dec = dec.with_limits(directory_limits(file_len));
+
+    let data: Vec<u16> = match result {
         DecodingResult::U16(v) => v,
         DecodingResult::U8(v) => v.into_iter().map(|b| u16::from(b) * 0x101).collect(),
         _ => return Err(Error::Unsupported("TIFF sample format".into())),
@@ -104,8 +145,9 @@ fn decode_current<R: std::io::Read + Seek>(
             return Err(Error::Unsupported(format!("TIFF channel count ({other})")));
         }
     };
-    Image16::from_vec(w, h, channels, data)
-        .ok_or_else(|| Error::Unsupported("TIFF image size".into()))
+    let image = Image16::from_vec(w, h, channels, data)
+        .ok_or_else(|| Error::Unsupported("TIFF image size".into()))?;
+    Ok((dec, image))
 }
 
 fn read_dpi<R: std::io::Read + Seek>(dec: &mut tiff::decoder::Decoder<R>) -> Option<u32> {
@@ -149,7 +191,7 @@ pub(crate) fn xmp_text(bytes: &[u8]) -> Option<String> {
 
 /// Read a TIFF file (main image, optional embedded infrared IFD, DPI, and Make/Model).
 pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
-    let mut dec = open_tiff_decoder(path)?;
+    let (mut dec, file_len) = open_tiff_decoder(path)?;
     let dpi = read_dpi(&mut dec);
     let camera_make = read_ascii_tag(&mut dec, Tag::Make);
     let camera_model = read_ascii_tag(&mut dec, Tag::Model);
@@ -161,7 +203,8 @@ pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
         .get_tag_u8_vec(Tag::Unknown(TAG_XMP))
         .ok()
         .and_then(|b| xmp_text(&b));
-    let image = decode_current(&mut dec)?;
+    let image;
+    (dec, image) = decode_current(dec, file_len)?;
     let mut infrared = None;
     while dec.more_images() {
         dec.next_image()?;
@@ -169,7 +212,8 @@ pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
             .find_tag_unsigned::<u32>(Tag::NewSubfileType)?
             .unwrap_or(0);
         if sub & NEW_SUBFILE_IR != 0 {
-            let ir = decode_current(&mut dec)?;
+            let ir;
+            (dec, ir) = decode_current(dec, file_len)?;
             if ir.channels() == 1 {
                 infrared = Some(ir);
                 break;
@@ -193,6 +237,11 @@ pub fn load_tiff_full(path: &Path) -> Result<LoadedImage, Error> {
 
 /// Read a 16-bit grey or RGB TIFF directly (convenience helper for sibling `_ir.tif` / `-long`).
 pub fn load_tiff16(path: &Path) -> Result<Image16, Error> {
-    let mut dec = open_tiff_decoder(path)?;
-    decode_current(&mut dec)
+    let (dec, file_len) = open_tiff_decoder(path)?;
+    Ok(decode_current(dec, file_len)?.1)
+}
+
+/// The horizontal resolution of a TIFF in pixels per inch, if it records one.
+pub fn tiff_dpi(path: &Path) -> Option<u32> {
+    read_dpi(&mut open_tiff_decoder(path).ok()?.0)
 }

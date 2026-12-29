@@ -848,6 +848,18 @@ fn compose(job: &PreviewJob, cache: &mut PreviewCache) -> Result<ComposeOut, Str
     Ok((after, after_disp, before_disp, out_post_dust))
 }
 
+/// Run `f`, turning a panic into an ordinary error (ui spec §7). The panic hook has already
+/// written the details to the log.
+fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        Err(anyhow::anyhow!(
+            "internal error: {}. Details are in {}",
+            crate::logging::panic_text(p.as_ref()),
+            crate::logging::log_path().display()
+        ))
+    })
+}
+
 pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Workers {
     let (msg_tx, rx) = channel::<Msg>();
     let (preview_tx, preview_rx) = channel::<PreviewJob>();
@@ -862,7 +874,9 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
             while let Ok(newer) = preview_rx.try_recv() {
                 job = newer;
             }
-            let m = match compose(&job, &mut cache) {
+            // a panic must not end this thread: previews would stop for good
+            let r = guarded(|| compose(&job, &mut cache).map_err(anyhow::Error::msg));
+            let m = match r {
                 Ok((processed, image, before, post_dust)) => Msg::Preview {
                     generation: job.generation,
                     area: job.area,
@@ -871,7 +885,10 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     processed,
                     post_dust,
                 },
-                Err(e) => Msg::PreviewError(format!("preview: {e}")),
+                Err(e) => {
+                    cache = PreviewCache::default();
+                    Msg::PreviewError(format!("preview: {e}"))
+                }
             };
             if tx.send(m).is_err() {
                 break;
@@ -884,7 +901,8 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
     std::thread::spawn(move || {
         while let Ok((device, task)) = task_rx.recv() {
             let device = device.as_ref();
-            let r = match task {
+            // a panic must not end this thread: the app would stay busy and never scan again
+            let r = guarded(|| match task {
                 Task::Load(p, wb) => load(&p, &decoders, wb).map(|s| Msg::Loaded(Box::new(s))),
                 Task::Prescan {
                     holder,
@@ -980,7 +998,7 @@ pub fn start(ctx: egui::Context, decoders: Arc<filein::DecoderRegistry>) -> Work
                     position,
                 } => focus_spots(device, holder, dpi, &rects, position, &msg_tx, &ctx, &stop)
                     .map(Msg::FocusSpots),
-            };
+            });
             let m = match r {
                 Ok(m) => m,
                 Err(_) if stop.load(Ordering::SeqCst) => Msg::Cancelled,
@@ -1743,15 +1761,39 @@ fn publish(
     path: &std::path::Path,
     write: impl FnOnce(&std::path::Path) -> Result<()>,
 ) -> Result<()> {
-    let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?
-        .into_temp_path();
+    let folder = path.parent().unwrap_or(std::path::Path::new("."));
+    // Temporary files are private by default (0600); a scan gets the usual permissions, which
+    // the user's umask then narrows.
+    #[cfg(unix)]
+    let tmp = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
+        .tempfile_in(folder)?;
+    #[cfg(not(unix))]
+    let tmp = tempfile::NamedTempFile::new_in(folder)?;
+    let tmp = tmp.into_temp_path();
     write(&tmp).with_context(|| format!("encoding {}", path.display()))?;
-    tmp.persist_noclobber(path)
+    let tmp = match tmp.persist_noclobber(path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(e.error).with_context(|| format!("saving {}", path.display()));
+        }
+        Err(e) => {
+            log::warn!("{}: no exclusive rename here ({})", path.display(), e.error);
+            e.path
+        }
+    };
+    // Some file systems (exFAT and network shares on macOS [I]) have neither an exclusive
+    // rename nor hard links. Don't lose a finished scan over that: check, then rename.
+    if path.try_exists().unwrap_or(true) {
+        anyhow::bail!("saving {}: the file already exists", path.display());
+    }
+    tmp.persist(path)
         .map_err(|e| e.error)
-        .with_context(|| format!("saving {}", path.display()))?;
-    Ok(())
+        .with_context(|| format!("saving {}", path.display()))
 }
 
+/// Scan or read, process and save the frames; gives the status text and the saved files. When
+/// a frame fails, the error also says how many files were saved before it (ui spec §7).
 fn export(
     device: Option<&scanners::Device>,
     e: Export,
@@ -1759,6 +1801,29 @@ fn export(
     ctx: &egui::Context,
     stop: &AtomicBool,
 ) -> Result<(String, Vec<PathBuf>)> {
+    let folder = e.output.folder.clone();
+    let mut saved = Vec::new();
+    match export_frames(device, e, tx, ctx, stop, &mut saved) {
+        Ok(text) => Ok((text, saved)),
+        Err(err) if saved.is_empty() => Err(err),
+        Err(err) => {
+            let files = match saved.len() {
+                1 => "1 file was".to_owned(),
+                n => format!("{n} files were"),
+            };
+            Err(err.context(format!("{files} saved to {} before this", folder.display())))
+        }
+    }
+}
+
+fn export_frames(
+    device: Option<&scanners::Device>,
+    e: Export,
+    tx: &Sender<Msg>,
+    ctx: &egui::Context,
+    stop: &AtomicBool,
+    saved: &mut Vec<PathBuf>,
+) -> Result<String> {
     let negative = e
         .frames
         .first()
@@ -1786,7 +1851,6 @@ fn export(
         .map(|s| s.model().name)
         .unwrap_or("ScannerCraft file import");
     let n = e.frames.len();
-    let mut saved = Vec::new();
     // frames whose infrared plane could not be aligned (dust removal used no offset)
     let mut unaligned: Vec<usize> = Vec::new();
     let effective_ppi = e.output.effective_ppi();
@@ -2084,7 +2148,7 @@ fn export(
             list.join(", ")
         )
     };
-    Ok((text, saved))
+    Ok(text)
 }
 
 /// What a frame's output file is written from: the processed image and its options.
@@ -2364,6 +2428,28 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_batch_says_what_it_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = export_fixture(dir.path(), Depth::Bits48, FileType::Tiff, false, 0.0);
+        e.frames[1].1.settings.second_file_type = Some(FileType::Jpeg);
+        // a file stands where the second frame's JPEG folder has to go
+        let folder = e.output.second_folder(dir.path(), FileType::Jpeg);
+        std::fs::write(&folder, b"in the way").unwrap();
+        let (tx, _rx) = channel();
+        let err = export(
+            None,
+            e,
+            &tx,
+            &egui::Context::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.starts_with("2 files were saved to "), "{text}");
+        assert!(text.contains("creating "), "{text}");
+    }
+
+    #[test]
     fn infrared_and_primary_names_cannot_collide_in_either_order() {
         for reverse in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -2416,6 +2502,28 @@ mod tests {
         for path in existing {
             assert_eq!(std::fs::read(path).unwrap(), b"original");
         }
+    }
+
+    #[test]
+    fn a_panic_becomes_an_error_instead_of_ending_the_thread() {
+        let r: Result<()> = guarded(|| panic!("index {} out of range", 7));
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("internal error: index 7 out of range"), "{e}");
+        assert_eq!(guarded(|| Ok(3)).unwrap(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn published_files_are_not_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // what an ordinary new file gets under this umask
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, b"x").unwrap();
+        let dest = dir.path().join("scan.tif");
+        publish(&dest, |tmp| Ok(std::fs::write(tmp, b"scan")?)).unwrap();
+        let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dest), mode(&plain));
     }
 
     #[test]

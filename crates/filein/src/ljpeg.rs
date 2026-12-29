@@ -330,6 +330,10 @@ fn scan(
         .and_then(|n| n.checked_mul(nc))
         .filter(|&n| n <= 1 << 30)
         .ok_or_else(|| bad("frame too large"))?;
+    // Every sample takes at least one bit.
+    if total > data.len().saturating_mul(8) {
+        return Err(bad("the stream is too short for its frame"));
+    }
     // Reconstructed values Rx are kept unshifted (P − Pt bits); the point transform is
     // applied when the samples are returned.
     let mut out = vec![0u16; total];

@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 imgproc.workspace = true
+# The one TIFF reader; `filein` uses this crate in its tests only
+filein.workspace = true
 tiff.workspace = true
 png = "0.18"
 jpeg-encoder = "0.6"

@@ -1011,6 +1011,7 @@ dependencies = [
 name = "fileout"
 version = "0.1.0"
 dependencies = [
+ "filein",
  "image",
  "imgproc",
  "jpeg-encoder",

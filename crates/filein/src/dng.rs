@@ -155,6 +155,17 @@ fn read_segment<R: Read + Seek>(
     Ok(raw)
 }
 
+/// The strips or tiles of a file cannot hold more bytes than the file. Without this a small
+/// damaged file could ask for the same bytes millions of times.
+fn check_segment_bytes(byte_counts: &[u32], file_len: u64) -> Result<(), Error> {
+    if byte_counts.iter().map(|&n| u64::from(n)).sum::<u64>() > file_len {
+        return Err(Error::Unsupported(
+            "Linear DNG strips are longer than the file".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Lossless JPEG segments (file input spec §3.2a): each strip or tile is one complete JPEG
 /// stream covering a `seg_w × seg_h` region (strips: the image width × `RowsPerStrip`). Its
 /// samples fill that region row by row, `channels` per pixel, so a stream whose JPEG width ×
@@ -177,6 +188,7 @@ fn decode_lossless<R: Read + Seek>(
             "Linear DNG has fewer segments than its layout needs".into(),
         ));
     }
+    check_segment_bytes(&info.byte_counts[..segments], file_len)?;
     let mut raws = Vec::with_capacity(segments);
     for (&off, &cnt) in info.offsets.iter().zip(&info.byte_counts).take(segments) {
         raws.push(read_segment(f, file_len, off, cnt)?);
@@ -186,12 +198,18 @@ fn decode_lossless<R: Read + Seek>(
         .map(|raw| crate::ljpeg::decode(raw).map(|fr| fr.samples))
         .collect::<Result<_, _>>()?;
 
+    // Every sample of the image must have been decoded, which also bounds the allocation.
+    if decoded.iter().map(Vec::len).sum::<usize>() < px_count {
+        return Err(Error::Unsupported(
+            "Lossless JPEG segments hold fewer samples than the image".into(),
+        ));
+    }
     let mut data = vec![0u16; px_count];
     for (k, samples) in decoded.iter().enumerate() {
         let (x0, y0) = ((k % across) * sw, (k / across) * sh);
         let rw = sw.min(w - x0);
         let rh = sh.min(h - y0);
-        if samples.len() < rh * sw * ch {
+        if samples.len() < rh.saturating_mul(sw).saturating_mul(ch) {
             return Err(Error::Unsupported(
                 "Lossless JPEG segment holds fewer samples than its region".into(),
             ));
@@ -212,6 +230,13 @@ fn read_uncompressed<R: Read + Seek>(
     file_len: u64,
     px_count: usize,
 ) -> Result<Vec<u16>, Error> {
+    if (px_count as u64).saturating_mul(2) > file_len {
+        return Err(Error::Unsupported(
+            "the DNG is cut off or its size is wrong".into(),
+        ));
+    }
+    check_segment_bytes(&info.byte_counts, file_len)?;
+    crate::check_memory(px_count as u64 * 2)?;
     let mut data = Vec::with_capacity(px_count);
     for (&off, &cnt) in info.offsets.iter().zip(info.byte_counts.iter()) {
         let raw = read_segment(f, file_len, off, cnt)?;

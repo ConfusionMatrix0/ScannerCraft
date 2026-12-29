@@ -2922,7 +2922,10 @@ impl App {
         } else {
             st.text.as_str()
         };
-        if !status_trimmed.is_empty() && status_trimmed != progress_text {
+        if status_trimmed.starts_with("Error") {
+            // a failed scan must not read like ordinary progress text
+            ui.colored_label(ERROR_TEXT, status_trimmed);
+        } else if !status_trimmed.is_empty() && status_trimmed != progress_text {
             ui.weak(status_trimmed);
         }
         ui.add_space(4.0);
@@ -3352,6 +3355,20 @@ impl App {
                 ui.heading("ScannerCraft");
                 ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
                 ui.label(format!("Scanner profile: {scanner_name}"));
+                ui.add_space(6.0);
+                ui.label("Copyright © 2026 the ScannerCraft contributors.");
+                ui.label("Licensed under MIT or Apache 2.0, at your option.");
+                ui.label("Third-party licenses: THIRD-PARTY-LICENSES.txt, beside the app.");
+                ui.add_space(6.0);
+                if ui
+                    .button("Show Log File")
+                    .on_hover_text(
+                        "Attach it when you report a problem. It can contain file names.",
+                    )
+                    .clicked()
+                {
+                    reveal(&crate::logging::log_path());
+                }
             });
         if let Some(log_buf) = self.debug_log.clone() {
             let mut open = self.show_debug_log;
@@ -3700,6 +3717,9 @@ fn region_mask_ui(
     }
 }
 
+/// Failure messages under Scanner Status, readable on the dark panels [our choice].
+const ERROR_TEXT: Color32 = Color32::from_rgb(255, 138, 128);
+
 /// The UI zoom factor in Touchscreen Mode (ui spec §5e) [our choice].
 const TOUCH_ZOOM: f32 = 1.3;
 
@@ -3747,6 +3767,7 @@ impl eframe::App for App {
                 .insert(egui::TextStyle::Small, FontId::proportional(10.0));
         });
         self.poll(&ctx);
+        self.guard_close(&ctx);
         self.handle_shortcuts(&ctx);
         self.sync_gray_output();
         self.sync_input_profile();

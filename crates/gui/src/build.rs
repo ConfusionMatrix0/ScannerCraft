@@ -128,10 +128,14 @@ pub fn load_base_film_db() -> FilmProfileDb {
 pub fn load_film_db() -> FilmProfileDb {
     let mut db = load_base_film_db();
     let user_path = user_film_db_read_path();
-    if user_path.exists()
-        && let Ok(loaded) = FilmProfileDb::load_file(&user_path)
-    {
-        db.merge(loaded);
+    if user_path.exists() {
+        match FilmProfileDb::load_file(&user_path) {
+            Ok(loaded) => db.merge(loaded),
+            Err(e) => {
+                log::warn!("custom film profiles in {}: {e}", user_path.display());
+                crate::persist::set_aside(&user_path);
+            }
+        }
     }
     db
 }
@@ -193,10 +197,14 @@ pub fn load_base_slide_db() -> SlideProfileDb {
 pub fn load_slide_db() -> SlideProfileDb {
     let mut db = load_base_slide_db();
     let user_path = user_slide_db_path();
-    if user_path.exists()
-        && let Ok(loaded) = SlideProfileDb::load_file(&user_path)
-    {
-        db.merge(loaded);
+    if user_path.exists() {
+        match SlideProfileDb::load_file(&user_path) {
+            Ok(loaded) => db.merge(loaded),
+            Err(e) => {
+                log::warn!("custom slide profiles in {}: {e}", user_path.display());
+                crate::persist::set_aside(&user_path);
+            }
+        }
     }
     db
 }
