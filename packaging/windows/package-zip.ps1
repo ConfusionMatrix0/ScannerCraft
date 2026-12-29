@@ -85,8 +85,9 @@ ScannerCraft for Windows (Portable Build)
 2. Scanner driver (Epson GT-X980 / Perfection V800 / V850):
    ScannerCraft uses Epson's standard installed Windows still-image driver
    (usbscan.sys) — no driver replacement (such as Zadig / WinUSB) is needed.
-   Close Epson Scan or any other scanning software before scanning: only one
-   program can talk to the scanner at a time.
+   Close Epson Scan, Epson Event Manager and any other scanning software
+   before scanning. Event Manager may be running in the background; while it
+   runs, scans can stop or return wrong infrared data.
 
 3. License:
    ScannerCraft is dual-licensed under MIT OR Apache-2.0 (see LICENSE-MIT and

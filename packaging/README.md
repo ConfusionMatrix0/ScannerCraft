@@ -4,16 +4,20 @@
 
 1. Set the version in the root `Cargo.toml` (packages, About box, exe details and `Info.plist`
    take it from there), and the version and date of `<release>` in
-   `packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.metainfo.xml`.
+   `packaging/flatpak/io.github.confusionmatrix0.ScannerCraft.metainfo.xml` and in
+   `RELEASE-NOTES.md`. The date is the day of publishing.
 2. `python tools/third_party_licenses.py` writes `THIRD-PARTY-LICENSES.txt`. Run it after any
    change to `Cargo.lock` and commit the result; `--check` tells whether it is up to date.
 3. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
    `cargo test --workspace`; for a longer run on damaged files set `CORRUPT_ROUNDS=600`.
-4. Start the CI workflow and the three release workflows by hand and download their artifacts.
+4. Start the CI workflow and the three release workflows by hand on the commit to be released
+   and download their artifacts. All packages of a release come from the same commit.
 5. Unpack each package in a new folder and start it there, outside this repository, so it
    cannot find files of the source tree. Check Help ▸ About, open a TIFF and a camera RAW file.
 6. The camera RAW decoder contains `rawler` (LGPL-2.1), so whoever gets a package must be able
    to get its source: publish packages only while this repository is public, or add the source.
+7. Tag that commit `v<version>`, create the GitHub release with the text from
+   `RELEASE-NOTES.md`, and attach the four packages.
 
 Every package holds the four programs (`ScannerCraft`, `scannercraft-cli`,
 `ScannerCraft-Diagnostics`, `scannercraft-raw-decoder`), the film databases, `decoders/` and the

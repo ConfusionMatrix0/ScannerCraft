@@ -4,7 +4,12 @@
 `claude/linux-flatpak-build-test-fa357a` (PR #1). Version still 0.1.0, nothing published.
 Release steps: [packaging guide](packaging/README.md#release-checklist).
 
-**Waiting for the user:** the version number; making the repository public (needed to publish
+**0.1.0 is prepared, not published:** `RELEASE-NOTES.md` is written and the Flatpak metadata
+has the date 2026-12-29; change both if it is published on another day. No tag exists. The
+packages to publish must all be built from one commit, after the last change. The Flatpak
+bundle was not built and is not in the notes.
+
+**Waiting for the user:** confirming version 0.1.0; making the repository public (needed to publish
 packages, because of the LGPL camera RAW decoder); code signing; starting CI and the Windows
 release workflow again; a scanner session for the
 [pending hardware checks](research/README.md#pending-hardware-checks) and the points below.

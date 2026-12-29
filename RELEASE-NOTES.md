@@ -1,0 +1,79 @@
+# Release notes
+
+## ScannerCraft 0.1.0 (2026-12-29)
+
+The first release of ScannerCraft, a desktop app and command-line tool for scanning film with
+the Epson GT-X980. You can scan single frames or a whole film holder, or work on a saved scan
+without the scanner.
+
+### What you can do
+
+- **Scan.** Prescan a holder, let ScannerCraft find the frames, then scan one frame or all of
+  them. Scans can include the infrared channel.
+- **Keep the raw scan.** Save the whole holder as one TIFF or DNG and open it again later.
+  ScannerCraft finds the frames in it, so you can try other settings without scanning again.
+- **Convert negatives.** Choose from 27 film profiles (25 color, 2 black-and-white) or make
+  your own. The film base is estimated for you, or you can sample it yourself.
+- **Scan slides.** Color settings are included for Kodachrome 64, Ektachrome 100D, Velvia 50
+  and 100, Provia 100F and Astia 100F.
+- **Remove dust.** IR Dust uses the infrared channel and can clean a negative without
+  inverting it. Software Dust works without infrared, for example on silver-based
+  black-and-white film.
+- **Edit.** Levels, curves, highlights and shadows, black-and-white mix, sharpening, grain
+  reduction and spot retouching, with undo and presets.
+- **Merge exposures.** Exposure Merge adds a second, longer exposure to recover detail in
+  dense film.
+- **Manage color.** ICC profiles and scanner calibration with an IT8 target.
+- **Save** as TIFF, DNG, JPEG, JPEG 2000, PNG, PSD or PDF, in two formats at once if you like.
+- **Open other files.** TIFF, Linear DNG and many camera RAW formats.
+
+### Downloads
+
+| System | File |
+|---|---|
+| Windows, installer | `ScannerCraft-0.1.0-windows-x86_64-setup.exe` |
+| Windows, no installation | `ScannerCraft-0.1.0-windows-x86_64.zip` |
+| Linux (x86-64, glibc 2.35 or newer) | `ScannerCraft-0.1.0-linux-x86_64.tar.gz` |
+| macOS 12 or newer (Apple Silicon) | `ScannerCraft-0.1.0-macos-arm64.dmg` |
+
+The programs don’t have a publisher’s certificate, so your system may warn you the first time:
+
+- **Windows:** choose **More info**, then **Run anyway**.
+- **macOS:** open the app once and dismiss the warning, then click **Open Anyway** in
+  **System Settings > Privacy & Security**.
+
+### Before you scan
+
+- **Windows:** install Epson’s normal scanner driver. Don’t replace the USB driver.
+- **Linux:** if you see “USB: permission denied”, follow section 2 of `README-Linux.txt`.
+- **Close other scanning software,** including **Epson Event Manager**, which may be running
+  in the background. While it ran, some of our scans stopped or came back without real infrared
+  data.
+
+### What has been tested
+
+- **Scanner:** the Epson GT-X980. The Perfection V800 and V850 use the same settings, but
+  we haven’t tried either. Other listed scanners are recognized but can’t scan yet.
+- **Windows:** prescan, scan, batch scan, infrared, Exposure Merge and cancel all work with
+  the scanner.
+- **Linux:** we have only scanned inside WSL 2, not on a normal Linux installation.
+- **macOS:** the app builds and passes its automatic tests. Nobody has scanned with it yet.
+
+### Known limits
+
+- Scanning prints (Reflective) and sheet film on the glass from the desktop app hasn’t been
+  tested with the scanner.
+- If one frame in a batch fails, the batch stops there. The message says how many files were
+  saved.
+- On Windows without a graphics driver, previews can be slower because the processor does the
+  work.
+- On Linux, a second user of the same computer may be told that the scanner is in use.
+
+### If something goes wrong
+
+**Help > About ScannerCraft > Show Log File** opens the log folder. If the scanner isn’t found,
+run `ScannerCraft-Diagnostics` and add its output to your report. Logs can contain the names
+and folders of your files, so read them before you share them.
+
+ScannerCraft is an independent project, not affiliated with or endorsed by Seiko Epson
+Corporation.

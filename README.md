@@ -10,15 +10,16 @@ the crops and try different dust removal settings without scanning again.
 
 ## Scanner support
 
-**The Epson GT-X980 on Windows is the only setup we’ve tested on hardware.**
+**The Epson GT-X980 on Windows is our main tested setup.** On Linux we’ve only
+scanned with it inside WSL 2, and we haven’t scanned on macOS yet.
 The Perfection V800 and V850 share its scanner profile, but we haven’t tested
 either model separately.
 
 On Windows, install Epson’s normal scanner driver. ScannerCraft uses its
 still-image interface. Leave the USB driver in place and close any other
-scanning software before you start. Linux and macOS use USB directly. On Linux, an
-installed SANE usually gives you access to the scanner already. If ScannerCraft reports
-“USB: permission denied”, install the
+scanning software, including Epson Event Manager, before you start. Linux and
+macOS use USB directly. On Linux, an installed SANE usually gives you access to
+the scanner already. If ScannerCraft reports “USB: permission denied”, install the
 [USB permissions rule](packaging/README.md#1-host-usb-permission-udev-rule-one-time-often-not-needed).
 
 The [scanner catalog](research/multi-scanner.md) also covers other Epson
@@ -39,7 +40,7 @@ cargo run --release -p gui
 
 On Windows you can launch `target\release\ScannerCraft.exe` directly after
 the first build. See [Packaging](packaging/README.md) for portable builds
-and installers.
+and installers, and the [release notes](RELEASE-NOTES.md) for features and known limits.
 
 ### Scanning a film holder
 

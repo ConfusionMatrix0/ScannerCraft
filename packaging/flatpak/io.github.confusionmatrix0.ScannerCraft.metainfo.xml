@@ -11,10 +11,10 @@
       Perfection V800/V850, communicating directly over USB without vendor drivers.
     </p>
     <p>
-      Features include 16-bit color and infrared passes, negative inversion with orange-mask
-      removal, infrared and software dust removal, multi-exposure merge, shadow recovery,
-      4-layer selective color correction with region masks, B&amp;W channel mixing, IT8.7
-      ICC calibration, IPTC/XMP metadata embedding, and a persistent Job Manager.
+      Features include 16-bit color and infrared scans, automatic frame finding, batch
+      scanning, negative conversion with film profiles, infrared and software dust removal,
+      exposure merge, curves, B&amp;W channel mixing, sharpening, grain reduction, IT8 scanner
+      calibration, and IPTC/XMP metadata.
     </p>
   </description>
   <developer id="io.github.confusionmatrix0">
@@ -24,6 +24,10 @@
   <url type="homepage">https://github.com/ConfusionMatrix0/ScannerCraft</url>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="0.1.0" date="2026-11-20" />
+    <release version="0.1.0" date="2026-12-29">
+      <description>
+        <p>The first release of ScannerCraft.</p>
+      </description>
+    </release>
   </releases>
 </component>
