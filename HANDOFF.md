@@ -27,10 +27,16 @@ packages, because of the LGPL camera RAW decoder); code signing; starting the re
   in the Windows exe.
 - [V] RustSec/GitHub advisories: none for the 424 locked packages on 2026-12-29.
 - [V] Formatting, Clippy and all tests pass on Windows (371 passed, 9 ignored); all tests
-  pass on Linux (Freedesktop SDK 25.08 in WSL `Ubuntu`, scratch folder `~/sc-linux-check`,
-  which can be deleted). 60 real scans from `testdata/` open with the changed TIFF reader.
+  pass on Linux (Freedesktop SDK 25.08 in WSL `Ubuntu`), and the packaged Linux app shows its
+  preview there on the software GPU driver. 60 real scans from `testdata/` open with the changed TIFF reader.
 - [V] The Windows zip, unpacked outside the repository with empty settings, opens a color
   scan, a black-and-white scan and a camera RAW file, and shows an error for a damaged one.
+- **Linux check without a Linux Rust install:** unpack `git archive HEAD` into a folder on the
+  WSL disk, copy `cache` and `index` from Windows' `.cargo/registry` into a `CARGO_HOME` there,
+  then run `flatpak run --devel --device=dri --filesystem=home --command=bash
+  org.freedesktop.Sdk//25.08 <script>` with `/usr/lib/sdk/rust-stable/bin` first on `PATH` and
+  `cargo test --workspace --offline --locked`. Its Clippy (1.98) is older than ours and warns
+  about three loops that 1.100 accepts.
 - **Not checked:** closing during a real scan and Stop and Quit with the scanner attached; the
   start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; macOS at all;
   the Windows installer (Inno Setup is not installed here).
