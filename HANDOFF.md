@@ -1,8 +1,8 @@
 # Session handoff (2026-12-29, release readiness)
 
-**State.** Branch `claude/project-release-readiness-7a7d3b`, not merged into `main` and not
-pushed. It contains `claude/linux-flatpak-build-test-fa357a` (PR #1). Version still 0.1.0,
-nothing published. Release steps: [packaging guide](packaging/README.md#release-checklist).
+**State.** The release-readiness work is on `main`, together with
+`claude/linux-flatpak-build-test-fa357a` (PR #1). Version still 0.1.0, nothing published.
+Release steps: [packaging guide](packaging/README.md#release-checklist).
 
 **Waiting for the user:** the version number; making the repository public (needed to publish
 packages, because of the LGPL camera RAW decoder); code signing; starting the release workflows
