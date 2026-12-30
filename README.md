@@ -1,160 +1,132 @@
-# ScannerCraft
+<p align="center">
+  <img src="packaging/ScannerCraft.png" alt="ScannerCraft app icon" width="128">
+</p>
 
-ScannerCraft is a desktop app and command-line tool for scanning film and prints.
-It’s written in Rust and developed on Windows with an Epson GT-X980.
+<h1 align="center">ScannerCraft</h1>
 
-You can scan individual frames or save a whole film holder and come back to it
-later. For example, we scanned a 35 mm holder at 2400 ppi using **48 Bit RAW + IR**.
-When we reopened the file, ScannerCraft found all 12 frames. We could then adjust
-the crops and try different dust removal settings without scanning again.
+<p align="center">
+  A film scanning app for negatives, slides and black and white.<br>
+  Free and open source, for Windows, macOS and Linux.
+</p>
 
-## Scanner support
+ScannerCraft runs the scanner, finds the frames, converts negatives, removes dust and has the tools to
+edit each picture. It currently supports the Epson GT-X980, Perfection V800 and Perfection V850. You
+can also use it to edit existing scans and camera RAW files.
 
-**The Epson GT-X980 on Windows is our main tested setup.** On Linux we’ve only
-scanned with it inside WSL 2. On macOS, we’ve done initial testing with it on an
-M4 MacBook Pro, including a scan.
-The Perfection V800 and V850 share its scanner profile, but we haven’t tested
-either model separately.
+## Scan the whole holder
 
-On Windows, install Epson’s normal scanner driver. ScannerCraft uses its
-still-image interface. Leave the USB driver in place. If a scan stops partway,
-close other scanning software, such as Epson Event Manager, and try again. Linux and
-macOS use USB directly. On Linux, an installed SANE usually gives you access to
-the scanner already. If ScannerCraft reports “USB: permission denied”, install the
-[USB permissions rule](packaging/README.md#1-host-usb-permission-udev-rule-one-time-often-not-needed).
+Start with a prescan and watch the picture fill in as the scanner moves. **Find Frames** then
+outlines every picture in the holder, from half-frame 35 mm to 6 × 17 panoramas, mounted slides and
+sheet film. Negatives and slides can share the same holder.
 
-The [scanner catalog](research/multi-scanner.md) also covers other Epson
-flatbeds, both Canon CanoScan 9000F models and six Nikon Coolscans.
-ScannerCraft can recognize the listed USB models, but it can’t scan with them
-yet. The FireWire Nikons appear in the catalog only.
+Each frame has its own crop, film type and adjustments. Zoom in on one, and **Auto Fit** finds the
+edges of the picture and straightens it. When everything looks right, **Batch Scan** saves the
+whole set.
 
-## Getting started
+You can save adjustments as presets, copy settings from one frame to all the others, reuse frame
+layouts and have files named automatically.
 
-With Git and a recent stable Rust toolchain installed, run these commands
-to build and launch the desktop app.
+![A prescan with slides, black and white film and color negatives in one holder, each frame outlined and listed in the Job Manager](docs/images/find-frames.jpg)
 
-```sh
-git clone https://github.com/ConfusionMatrix0/ScannerCraft.git
-cd ScannerCraft
-cargo run --release -p gui
-```
+## Raw scans
 
-On Windows you can launch `target\release\ScannerCraft.exe` directly after
-the first build. See [Packaging](packaging/README.md) for portable builds
-and installers, and the [release notes](RELEASE-NOTES.md) for features and known limits.
+A whole holder can be saved as one raw TIFF or DNG file, including the infrared channel. When you open
+that file later, ScannerCraft finds the frames, and you can change the crops, film profiles and dust
+removal without scanning again.
 
-### Scanning a film holder
+## Negatives
 
-1. Choose the holder and run a **Prescan**. If you connected the scanner
-   after starting the app, use **Image > Scanner > Refresh devices**.
-2. Use **Find Frames** and check the crops. You can move the edges by hand
-   and set the film type and adjustments separately for each frame.
-3. Use **Scan** for one frame or **Batch Scan** for the set. If you want
-   to keep the whole holder for later, draw one frame over the entire scan
-   area and save it as a TIFF or DNG. Include the infrared channel if you
-   plan to use **IR Dust** later.
+Choose your film from 27 built-in profiles, including Kodak Portra, Ektar, Gold and Vision3,
+Fujifilm Superia and Pro 400H, and Agfa Vista. ScannerCraft measures the color of the bare film
+around your picture and uses it to remove the orange mask. You can also pick that spot yourself.
 
-### Working from a saved scan
+If your film isn't listed, make a profile for it in the built-in editor.
 
-You can open a TIFF or Linear DNG without connecting a scanner. To open a
-file from the command line, replace `scan.tif` with its path.
+![A color negative as scanned on the left, and converted with the Kodak Portra 400 profile on the right](docs/images/negative.jpg)
 
-```sh
-cargo run --release -p gui -- scan.tif
-```
+## Slides
 
-For a single image, **Save** takes the place of **Scan**. When ScannerCraft
-recognizes a full-bed scan, it looks for frames on opening and offers
-**Batch Save**. Camera RAW files require the [optional decoder](decoders/README.md).
+Color profiles are included for six slide films: Kodak Kodachrome 64 and Ektachrome 100D, and Fujifilm
+Velvia 50, Velvia 100, Provia 100F and Astia 100F. You can set how strongly a profile applies, or
+create one for another film.
 
-## Processing and export
+![A Kodachrome slide of parked cars in front of adobe buildings, with the Kodachrome 64 profile and Picture Settings](docs/images/slide-film.jpg)
 
-- **Negatives.** Pick a film profile and let ScannerCraft estimate the film
-  base, or sample it yourself. Black-and-white negatives can be saved as
-  grayscale. Slides are processed as positives.
-- **Dust.** IR Dust uses the infrared channel to locate defects on color
-  film. It can clean a negative before inversion. Software Dust works from
-  the visible image alone, including on prints and silver-based black-and-white film.
-- **Exposure.** Exposure Merge combines two scans of the same frame, using
-  a longer second exposure to recover detail in dense areas of film.
-- **Editing.** Adjust levels, shadows, highlights and color, then check
-  sharpening, grain reduction and spot retouching at high magnification.
-  ScannerCraft supports ICC profiles and IT8 scanner calibration.
+## Black and white
 
-You can save TIFF, DNG, JPEG, JPEG 2000, PNG, PSD and PDF files. Choose a
-second output format to write, for example, a 16-bit-per-channel TIFF and
-a smaller JPEG from the same scan.
+Profiles for Kodak Tri-X and Kodak 5222 are included, with more profiles coming. Black and white scans
+can be saved as true grayscale.
 
-## Command line
+To turn a color picture into black and white, use **B&W Mix**. It has sliders for six colors,
+presets modeled on red, orange, yellow, green and blue lens filters, and a tint for toned prints.
 
-From the repository root, `models` shows the full catalog and `list` shows
-recognized USB scanners currently connected. Both leave the scanner idle.
-The `info` command opens the selected device and queries its status.
+Here is the slide from above with the Red 25A filter preset:
 
-```sh
-cargo run --release -p app -- models
-cargo run --release -p app -- list
-cargo run --release -p app -- info --device gt-x980
-cargo run --release -p app -- scan --help
-```
+![The same Kodachrome slide in black and white, with the B&W Mix color sliders](docs/images/black-and-white.jpg)
 
-To print frame positions in millimeters from a saved 16-bit RGB prescan, run
-`cargo run --release -p app -- frames prescan.tif`. The CLI also has commands
-for dust removal, negative inversion, image processing and IT8 calibration.
+## Dust and scratches
 
-## If something goes wrong
+**IR Dust** uses the scanner's infrared light to tell dust and scratches from the picture, then
+fills them in. It works on color negatives and slides, and has a special mode for Kodachrome. It
+can even clean a raw negative before it's converted, so you can keep a clean negative as your
+master file.
 
-ScannerCraft writes a log file. **Help > About ScannerCraft > Show Log File** opens its
-folder. If the app doesn’t start, you’ll find `ScannerCraft.log` here:
+**Software Dust** finds specks from the picture alone. Use it for black and white film, prints and
+scans without an infrared channel.
 
-- Windows: `%APPDATA%\ScannerCraft`
-- macOS: `~/Library/Application Support/ScannerCraft`
-- Linux: `~/.config/scannercraft`
+With both tools, you can see what will be removed before you commit to it, and paint over areas to
+clean or protect. For the last few spots, **Spot Retouch** lets you clone them away by hand.
 
-The log of the run before is kept as `ScannerCraft.prev.log`. Logs can contain the names
-and folders of files you opened, so read them before you share them.
+![A patch of sky on a Kodachrome slide: with dust, with the dust marked in red, and cleaned](docs/images/dust-removal.jpg)
 
-If the scanner isn’t found, include your scanner model, operating system and the output of
-the following command in your issue. The report omits device paths, serial numbers and
-images. It won’t overwrite an existing file. The packaged builds contain the same program
-as `ScannerCraft-Diagnostics`.
+## Tone and color
 
-```sh
-cargo run --release -p app --bin ScannerCraft-Diagnostics -- --output devices.txt
-```
+- **Picture Settings** covers exposure, contrast, highlights, shadows, whites and blacks.
+- **Histogram** sets levels for each color, by hand or automatically, and removes color casts. Click
+  something that should be neutral gray to correct the whole picture.
+- **Curves** shapes the whole picture or a single color. You can also drag up or down on the
+  picture itself to brighten or darken that tone.
 
-## Development
+![The Eiffel Tower at dusk, with the Curves panel open](docs/images/curves.jpg)
 
-The [research index](research/README.md) links to the scanner protocol,
-image processing specifications, roadmap and outstanding hardware checks.
-Start with [scanner discovery and acquisition](research/multi-scanner.md)
-if you’re working on support for another model.
+A before/after split view shows your changes, and you can undo and redo them.
 
-Read [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) before contributing.
-Keep specifications focused on observable behavior and distinguish hardware
-results from assumptions. Leave proprietary artwork, profiles and presets
-out of the repository.
+## Fine detail
 
-Run the workspace checks locally before committing. CI runs on request.
+- **Sharpening** has five presets, from Very Light to Very Strong, and full manual control.
+- **Grain Reduction** softens film grain with a single slider.
+- **Exposure Merge** scans a frame a second time with a longer exposure, then combines both scans to
+  bring out detail in the darkest parts of the film.
+- **Loupe** magnifies any spot, so you can judge dust, grain and sharpness up close. Lock it in
+  place while you adjust the settings.
 
-```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+## PCs, laptops and tablets
 
-## License
+ScannerCraft supports PCs, and tablets or laptops with a touchscreen. **Touchscreen Mode** makes the
+buttons and text larger.
 
-Copyright © 2026 the ScannerCraft contributors.
+## Focus and color calibration
 
-ScannerCraft is available under the [MIT License](LICENSE-MIT) or the
-[Apache License, Version 2.0](LICENSE-APACHE), at your option.
+**Holder Focus Tuning** guides you through a few test scans and tells you which holder height is
+sharpest at each corner.
 
-The optional `scannercraft-raw-decoder` runs as a separate process, wraps
-`rawler` and is licensed under `LGPL-2.1-only`. See
-[third-party notices](THIRD-PARTY-NOTICES.md) for the film data and credits, and
-[third-party licenses](THIRD-PARTY-LICENSES.txt) for the texts of every included package.
+**IT8 calibration** (Still in development) measures your scanner's color with an IT8 target and
+creates an ICC profile for it.
 
-ScannerCraft is an independent project. It is not affiliated with, endorsed
-by or sponsored by Seiko Epson Corporation. Product names and trademarks
-belong to their respective owners.
+## Saving your pictures
+
+Save as **TIFF**, **DNG**, **JPEG**, **JPEG 2000**, **PNG**, **PSD** or **PDF**, in up to 16 bits per
+channel. Add a second format to get two files from each scan, such as a TIFF for your archive and a
+JPEG to share. TIFF, JPEG and PNG files can also carry your title, caption, keywords, copyright and
+film stock.
+
+## Learn more
+
+- [Download ScannerCraft](https://github.com/ConfusionMatrix0/ScannerCraft/releases)
+- [Release notes](RELEASE-NOTES.md)
+- [Technical documentation](research/README.md)
+
+ScannerCraft is available under the [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) license, with
+[credits for third-party work](THIRD-PARTY-NOTICES.md). It is an independent project, not affiliated
+with or endorsed by Seiko Epson, Eastman Kodak, Fujifilm or any other company named here. Product
+names belong to their owners.

@@ -24,7 +24,7 @@ without the scanner.
   reduction and spot retouching, with undo and presets.
 - **Merge exposures.** Exposure Merge adds a second, longer exposure to recover detail in
   dense film.
-- **Manage color.** ICC profiles and scanner calibration with an IT8 target.
+- **Manage color.** ICC profiles, and scanner calibration with an IT8 target (Still in development).
 - **Save** as TIFF, DNG, JPEG, JPEG 2000, PNG, PSD or PDF, in two formats at once if you like.
 - **Open other files.** TIFF, Linear DNG and many camera RAW formats.
 
