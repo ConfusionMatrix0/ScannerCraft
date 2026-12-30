@@ -48,9 +48,8 @@ The programs don’t have a publisher’s certificate, so your system may warn y
 
 - **Windows:** install Epson’s normal scanner driver. Don’t replace the USB driver.
 - **Linux:** if you see “USB: permission denied”, follow section 2 of `README-Linux.txt`.
-- **Close other scanning software,** including **Epson Event Manager**, which may be running
-  in the background. While it ran, some of our scans stopped or came back without real infrared
-  data.
+- **If a scan stops partway,** close other scanning software, such as **Epson Event Manager**,
+  and try again.
 
 ### What has been tested
 

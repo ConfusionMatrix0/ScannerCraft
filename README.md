@@ -17,8 +17,8 @@ The Perfection V800 and V850 share its scanner profile, but we haven’t tested
 either model separately.
 
 On Windows, install Epson’s normal scanner driver. ScannerCraft uses its
-still-image interface. Leave the USB driver in place and close any other
-scanning software, including Epson Event Manager, before you start. Linux and
+still-image interface. Leave the USB driver in place. If a scan stops partway,
+close other scanning software, such as Epson Event Manager, and try again. Linux and
 macOS use USB directly. On Linux, an installed SANE usually gives you access to
 the scanner already. If ScannerCraft reports “USB: permission denied”, install the
 [USB permissions rule](packaging/README.md#1-host-usb-permission-udev-rule-one-time-often-not-needed).

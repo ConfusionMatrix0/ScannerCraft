@@ -161,7 +161,9 @@ when done and record the result in the relevant spec.
 - [ ] **Software Dust defaults on B&W film** (software dust removal spec Q4): 16 / 2 over-detect on
   Kentmere grain at 1600 ppi; 8 / 6 worked. Try other films and resolutions before
   changing the defaults.
-- [ ] **Epson Event Manager during a pass** (protocol spec Q12): with Event Manager running,
+- [ ] **Epson Event Manager during a pass** (protocol spec Q12). *2026-12-29:* a session with
+  it running, with color + infrared at 2400 ppi, had no faults (protocol spec §6.4). Only
+  worth repeating if time-outs return: with Event Manager running,
   run color + infrared passes at 2400 ppi; then stop only Event Manager (not the WIA
   service) and repeat. Also abort a color + infrared pass without the post-cancel exchange
   and check whether the next infrared pass returns visible color.

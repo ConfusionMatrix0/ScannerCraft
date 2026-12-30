@@ -496,6 +496,13 @@ with real infrared. [I] Event Manager polling the scanner mid-pass is the likely
 aborted color + infrared pass without the post-cancel exchange (§2.3, Q9) is not ruled
 out for the infrared lock-up.
 
+**Retested with Event Manager running (2026-12-29) [HW, reported by the user].** The 0.1.0
+build passed a session of prescan, color + infrared scans at 2400 ppi, a batch of two frames,
+cancel and closing during a scan. No time-out or false infrared pass appeared. The infrared
+fault is explained by the missing re-arm (§2.3), which now precedes every infrared pass. The
+time-outs and the 0xBE block were intermittent and their cause was never found, so one clean
+session does not rule them out.
+
 **What the original does [V].** It does not lock the scanner or close Event Manager while
 scanning. When it cannot connect because of the WIA service, it:
 1. asks the user for permission to disable the WIA service temporarily;

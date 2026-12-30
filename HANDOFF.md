@@ -13,7 +13,7 @@ packages to publish must all be built from one commit, after the last change. Th
 bundle was not built and is not in the notes.
 
 **Waiting for the user:** confirming version 0.1.0; making the repository public (needed to publish
-packages, because of the LGPL camera RAW decoder); code signing; a scanner session for the
+packages, because of the LGPL camera RAW decoder); code signing; the remaining
 [pending hardware checks](research/README.md#pending-hardware-checks) and the points below.
 
 ## Release readiness (2026-12-29)
@@ -35,7 +35,8 @@ packages, because of the LGPL camera RAW decoder); code signing; a scanner sessi
   passed 368 tests each. Windows stopped at the crash above, before packaging. CI stopped in
   all three jobs at a Clippy rule new in Rust 1.101. Both are fixed: on `614298a` CI passed on
   Linux (369 tests), macOS (369) and Windows (372), and the Windows release build made the zip
-  and, for the first time, the installer. Nobody has run that installer yet.
+  and, for the first time, the installer. The
+  installer of `ec520cc` was run by the user and works.
 - [V] **First builds in the new repository (2026-12-29, `332fc38`):** CI and the Windows, Linux
   and macOS release builds passed. The Windows zip and the Linux tarball were unpacked and
   opened real scans (Linux in WSL); the macOS image was only inspected. The Flatpak has not
@@ -43,7 +44,14 @@ packages, because of the LGPL camera RAW decoder); code signing; a scanner sessi
 - [V] **Infrared dust marks were saved into pictures.** Saving switched only Software Dust from
   Mark to Correct. IR Dust is now switched too (`FrameSettings::dust_marks_to_correct`,
   infrared dust removal spec §10). Found in `testdata/fullbed-scan/Image 12.dng`. Checked on
-  saved files of two real scans, not by clicking through the app.
+  saved files of two real scans, and by the user in the installed app.
+- [HW] **Scanner test of the 0.1.0 build (`ec520cc`, installed; reported by the user):** passed
+  with the GT-X980 and Event Manager running: prescan, scan with IR Dust in Correct and in Mark,
+  batch, cancel, Keep Working, Stop and Quit, and prescan after a restart. The advice to close
+  Event Manager first is now only a tip for scans that stop (protocol spec §6.4).
+- **Draft release:** a private draft `v0.1.0` on GitHub targets `ec520cc` and holds its four
+  packages. Commits after it change only documents and the text of the Windows readme, which
+  in the 0.1.0 packages still says to close Event Manager. Publishing creates the tag.
 - [V] **Decoder plug-ins** are not looked up in the working directory, above an installed copy
   or in drive-root folders on Windows (file input spec §4.1).
 - [V] **Packages:** `THIRD-PARTY-LICENSES.txt` (`tools/third_party_licenses.py`), our own
@@ -61,11 +69,9 @@ packages, because of the LGPL camera RAW decoder); code signing; a scanner sessi
   org.freedesktop.Sdk//25.08 <script>` with `/usr/lib/sdk/rust-stable/bin` first on `PATH` and
   `cargo test --workspace --offline --locked`. Its Clippy (1.98) is older than ours and warns
   about three loops that 1.100 accepts.
-- **Not checked:** closing during a real scan and Stop and Quit with the scanner attached; the
-  start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; this
+- **Not checked:** the start-up error box; saving to an exFAT or network disk on Linux or macOS [I]; this
   version on macOS (an earlier build started, opened a large TIFF and scanned with the user's
-  GT-X980 on an M4 MacBook Pro with macOS 26.6.2 in November); installing with the
-  Windows installer.
+  GT-X980 on an M4 MacBook Pro with macOS 26.6.2 in November).
 - **Known limits:** a failed frame still stops the rest of a batch. On Linux the scanner lock
   file is in the shared temporary folder, so a second user of the same machine can be refused.
 
