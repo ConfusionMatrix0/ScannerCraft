@@ -257,8 +257,11 @@ is removed, and its functions move to two places:
 - **Status bar** (new; under the preview, across its width):
   - left: the cursor position as **X, Y** (in that order; the reference software shows y then x), with
     the **Unit** selector beside it;
-  - right: the two press-and-hold buttons **Show black point** and **Show white point**
-    (§4.2a), then **Set black point** and **Set white point**. In our application the Set
+  - right: the icons for the **Black point** and the **White point**, each group under its
+    title with a press-and-hold **Show** button (§4.2a) and then a **Set** button, followed by
+    the **Film base** group (negative spec §5.4b). The grouping by point is ours, approved by
+    the user 2026-12-30; Show came first for both points before. A title is dimmed when its
+    buttons cannot be used. In our application the Set
     buttons do not place a measurement point. They are for overriding the automatic point
     when it is wrong (a scratch read as the lightest pixel, for example): a Set button
     arms the Histogram's Shadow (Highlight) pipette and turns the Loupe on; the next click

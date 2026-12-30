@@ -397,8 +397,9 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
     preview is processed at preview resolution (USM spec §5), so zoom into a
     frame for the truest view.
   - **Preview status bar** under the preview: X and Y of the cursor or the selected point,
-    with the Unit; at the right, Show black point and Show white point (press and hold),
-    then Set black point and Set white point (ui spec §4.2a).
+    with the Unit; at the right three groups of icons under small titles: **Black point**
+    (Show, Set), **White point** (Show, Set) and **Film base** (Show, Pick, Auto). Show is
+    pressed and held (ui spec §4.2a, §5a; negative spec §5.4b).
   - Job Manager rows, ↑/↓ and Next/Previous Frame are locked while a zoom prescan runs.
   - **Curves (our addition, 2026-11-28):** a top-toolbar button right of Histogram and
     Tools ▸ Filters ▸ Curves open the Curves panel; its layout and gestures are in the curves spec

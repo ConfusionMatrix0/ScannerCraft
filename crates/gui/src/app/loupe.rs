@@ -2,7 +2,7 @@
 //!
 //! The Densitometer panel is gone. Its readings (R, G, B and K before → after), the loupe
 //! and the Radius live in the Loupe, a window docked at the lower left of the preview. The
-//! cursor position, the Unit and the Show / Set black and white point buttons live in a
+//! cursor position, the Unit and the black point, white point and film base buttons live in a
 //! status bar under the preview. The Loupe has two views in one window, Measure (pixel
 //! cells, Radius) and Magnify (the Preferences ▸ Loupe zoom), and can be locked on a
 //! point. Sharpening and the dust tools reuse it: when one of their panels opens, the
@@ -23,10 +23,59 @@ type ReadingRow<'a> = (Color32, &'a str, Option<(String, String)>);
 const READINGS_W: f32 = 112.0;
 const GAP: f32 = 8.0;
 
+/// Room for the titles above the buttons of the preview status bar.
+const TITLE_H: f32 = 15.0;
+
+/// The buttons of the black or the white point in the preview status bar (ui spec §4.2a).
+struct PointButtons {
+    title: &'static str,
+    name: &'static str,
+    lightest: bool,
+    mode: super::Pipette,
+    show: Icon,
+    show_tip: &'static str,
+    set: Icon,
+    set_tip: &'static str,
+}
+
+const BLACK_POINT: PointButtons = PointButtons {
+    title: "Black point",
+    name: "black",
+    lightest: false,
+    mode: super::Pipette::Shadow,
+    show: Icon::ShowBlackPoint,
+    show_tip: "Click and hold to show black point",
+    set: Icon::SetBlackPoint,
+    set_tip: "Set the black point by hand: click the pixel to use as black",
+};
+
+const WHITE_POINT: PointButtons = PointButtons {
+    title: "White point",
+    name: "white",
+    lightest: true,
+    mode: super::Pipette::Highlight,
+    show: Icon::ShowWhitePoint,
+    show_tip: "Click and hold to show white point",
+    set: Icon::SetWhitePoint,
+    set_tip: "Set the white point by hand: click the pixel to use as white",
+};
+
+/// The title over a group of buttons that is already laid out in `buttons`.
+fn group_title(ui: &egui::Ui, buttons: Rect, title: &str, enabled: bool) {
+    ui.painter().text(
+        buttons.center_top() - Vec2::new(0.0, 2.0),
+        Align2::CENTER_BOTTOM,
+        title,
+        FontId::proportional(11.0),
+        Color32::from_gray(if enabled { 165 } else { 100 }),
+    );
+}
+
 impl App {
-    /// The status bar under the preview: X, Y and Unit at the left; the Show and Set
-    /// black / white point buttons at the right.
+    /// The status bar under the preview: X, Y and Unit at the left; at the right the buttons
+    /// for the black point, the white point and the film base, each group under its title.
     pub(super) fn preview_status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(TITLE_H);
         ui.horizontal(|ui| {
             // cursor position, X first
             let pos = match (self.densito, &self.source) {
@@ -67,7 +116,8 @@ impl App {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can = self.has_preview();
-                // film base (negative spec §5.4b): Auto, Pick, Show, right to left
+                // three groups, each with Show first; laid out right to left
+                // film base (negative spec §5.4b): Auto, Pick, Show
                 let base_ok = self.film_base_pickable();
                 let nb = self.settings().neg_base.clone();
                 let r = ui
@@ -80,6 +130,7 @@ impl App {
                         )
                     })
                     .inner;
+                let mut group = r.rect;
                 if r.clicked() {
                     self.settings_mut().neg_base = crate::state::FilmBase::default();
                     self.refresh_negative_levels();
@@ -88,12 +139,7 @@ impl App {
                 let picking = self.pipette == super::Pipette::FilmBase;
                 let r = ui
                     .add_enabled_ui(base_ok, |ui| {
-                        icon_toggle(
-                            ui,
-                            Icon::PickFilmBase,
-                            picking,
-                            super::PICK_BASE_TIP,
-                        )
+                        icon_toggle(ui, Icon::PickFilmBase, picking, super::PICK_BASE_TIP)
                     })
                     .inner;
                 if r.clicked() {
@@ -111,67 +157,47 @@ impl App {
                     })
                     .inner;
                 self.base_mark = r.is_pointer_button_down_on() || r.dragged();
-                ui.separator();
-                // laid out right to left: Set white, Set black | Show white, Show black.
+                group = group.union(r.rect);
+                group_title(ui, group, "Film base", base_ok);
+
+                // the white point, then the black point: Set, Show.
                 // Set arms the Histogram's Highlight / Shadow pipette: the next click on the
                 // preview picks the pixel to use, for when the automatic point is wrong
                 // (a scratch read as the lightest point, say).
-                for (icon, mode, tip, what) in [
-                    (
-                        Icon::SetWhitePoint,
-                        super::Pipette::Highlight,
-                        "Set the white point by hand: click the pixel to use as white",
-                        "white",
-                    ),
-                    (
-                        Icon::SetBlackPoint,
-                        super::Pipette::Shadow,
-                        "Set the black point by hand: click the pixel to use as black",
-                        "black",
-                    ),
-                ] {
-                    let armed = self.pipette == mode;
+                let mut held = None;
+                for p in [&WHITE_POINT, &BLACK_POINT] {
+                    ui.separator();
+                    let armed = self.pipette == p.mode;
                     let r = ui
-                        .add_enabled_ui(can, |ui| icon_toggle(ui, icon, armed, tip))
+                        .add_enabled_ui(can, |ui| icon_toggle(ui, p.set, armed, p.set_tip))
                         .inner;
+                    let mut group = r.rect;
                     if r.clicked() {
                         if armed {
                             self.pipette = super::Pipette::None;
                         } else {
                             self.cancel_interactive_modes();
-                            self.pipette = mode;
+                            self.pipette = p.mode;
                             self.loupe_on = true;
                             self.status = format!(
-                                "Click the pixel to use as the {what} point (Esc or right-click cancels)."
+                                "Click the pixel to use as the {} point (Esc or right-click cancels).",
+                                p.name
                             );
                         }
                     }
-                }
-                ui.separator();
-                let mut held = None;
-                for (icon, lightest, tip) in [
-                    (
-                        Icon::ShowWhitePoint,
-                        true,
-                        "Click and hold to show white point",
-                    ),
-                    (
-                        Icon::ShowBlackPoint,
-                        false,
-                        "Click and hold to show black point",
-                    ),
-                ] {
-                    let on = self.extreme_mark.is_some_and(|(l, _)| l == lightest);
+                    let on = self.extreme_mark.is_some_and(|(l, _)| l == p.lightest);
                     // a drag sense stays down for as long as the button is held; a click
                     // sense let go after egui's 0.8 s click window and the mark vanished
                     let r = ui
                         .add_enabled_ui(can, |ui| {
-                            icon_toggle_sense(ui, icon, on, tip, Sense::drag())
+                            icon_toggle_sense(ui, p.show, on, p.show_tip, Sense::drag())
                         })
                         .inner;
                     if r.is_pointer_button_down_on() || r.dragged() {
-                        held = Some(lightest);
+                        held = Some(p.lightest);
                     }
+                    group = group.union(r.rect);
+                    group_title(ui, group, p.title, can);
                 }
                 // the mark shows only while a Show button is held (ui spec §4.2a)
                 match held {

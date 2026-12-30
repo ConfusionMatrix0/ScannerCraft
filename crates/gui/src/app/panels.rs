@@ -3814,7 +3814,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(0))
             .show(ui, |ui| {
-                // status bar under the preview: X, Y, Unit; black / white point buttons
+                // status bar under the preview: X, Y, Unit; black point, white point, film base
                 egui::Panel::bottom("preview_status")
                     .resizable(false)
                     .show(ui, |ui| self.preview_status_bar(ui));

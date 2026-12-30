@@ -18,6 +18,8 @@ A small update that fixes custom film profiles and the information written into 
   If the film and the color depth don't match, ScannerCraft changes the other one and tells you.
   "Other / Other / `<Standard>`" is now called "Generic color film".
 - **Film base:** a **Pick** button in the Negative panel lets you click bare film to set it.
+- **Icons below the preview** now have titles: Black point, White point and Film base. In each
+  group the first icon shows the point and the next one sets it.
 - **Expert Settings:** Output in pixels is right when Zoom % is not 100.
 - **Scanner Status** says "No scanner" when none is connected, and shows a progress bar only while
   something is running.

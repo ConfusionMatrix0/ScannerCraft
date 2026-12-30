@@ -629,7 +629,7 @@ tuned on real scans.
 
 | Where | Control | Behaviour |
 |---|---|---|
-| Status bar under the preview, right end, beside the black and white point buttons | **Show film base** | while held, fills **every strip the base was read from** (or the picked square) in the film-base color with a dark edge, so it shows on both sides that contributed and, zoomed in, the strips inside the frame edge are in view (like Show black / white point, ui spec §4.2a) |
+| Status bar under the preview, right end, under the title "Film base" | **Show film base** | while held, fills **every strip the base was read from** (or the picked square) in the film-base color with a dark edge, so it shows on both sides that contributed and, zoomed in, the strips inside the frame edge are in view (like Show black / white point, ui spec §4.2a) |
 | same | **Pick film base** | a pipette. While it is active the Loupe shows its film-base view (below); a click on the preview reads the bare film around the point the way Auto does (below), from the prescan, for that frame only |
 | same | **Film base: Auto** | discards a picked or copied base and searches again |
 | Negative panel | readout | the base swatch (raw color), raw R, G, B in percent of full scale, and the source: "Auto (N readings, S sides)" (the number of strips the median was taken from and the sides they lie on), "Picked" or "measured from the picture" when no bare film was found. A **Pick** button does the same as Pick film base below the preview |
