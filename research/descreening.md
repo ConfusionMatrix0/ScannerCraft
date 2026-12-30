@@ -13,7 +13,7 @@ not film. It is included for completeness.
 
 | Key (persisted) | Meaning |
 |---|---|
-| `DescreeningFrequency` | screen ruling of the original, in lines per inch (lpi) |
+| `DescreeningFrequency` | screen ruling of the original print, in lines per inch (lpi) |
 | `DescreeningFrequencyAuto`, `DescreeningAutoMode` | estimate the ruling automatically (Q2) |
 | `DescreeningRaster` | preset raster class (newspaper / magazine / art print) |
 | `DescreeningThreshold` | "Retain text" threshold, 0–100. Higher keeps more text sharp but descreens less (UI tooltip) |
@@ -49,7 +49,7 @@ The filter runs on all bitmap types (8/16-bit, grey/RGB/RGBA, float). For each i
      normalise again.
 5. **Compose (hard switch):** per pixel, compare T with t = Threshold / 100.
    - One branch keeps the original pixel; the other takes D.
-   - [I] Pixels with T ≥ t (strong edges, such as text) keep the original, and the rest are
+   - [I] Pixels with T ≥ t (strong edges, such as text) keep the original pixel, and the rest are
      descreened. The polarity needs checking (Q1).
    - The arithmetic is double with truncation to the output type.
 

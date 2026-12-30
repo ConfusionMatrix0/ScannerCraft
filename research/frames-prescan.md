@@ -1,12 +1,6 @@
 # Spec: prescan, scan frames and frame geometry
 
-**Status:** behavioural specification for the implementation. It is derived from:
-- The reference software's own records on the user's machine: preferences, cached preview and session
-  log, as written by the reference software while scanning a 6×6 negative strip on the GT-X980;
-- the user-facing behaviour described in the vendor's quick-start guide.
-
-The guide is used for behaviour only. It is not copied or stored in this repository.
-
+**Status:** behavioural specification for the implementation.
 **Confidence markers:**
 - **[V]** verified.
 - **[HW]** observed on the user's scanner.
@@ -107,7 +101,7 @@ The log prints the same rectangle as `x0/y0 x1/y1; angle`. Storage order is **y 
 ### 2.3 Preview cache [V]
 
 - The last prescan of each scan mode is cached as an image plus its record (area, pixel
-  size, resolution, gamma); see the settings-formats spec §6.
+  size, resolution, gamma).
 - At start-up the preview is restored from the cache instead of rescanning.
 - Our cache format is our own.
 
@@ -364,7 +358,7 @@ are numbered in reading order on screen. An implementation can sort the centres
 transformed into display coordinates with the stored id directly; that is equivalent.
 
 **Default:** not present in the user's options file. [I] TBLR (id 0): the user's
-The reference software data numbers found frames top to bottom on screen (§3.6 example).
+the reference software data numbers found frames top to bottom on screen (§3.6 example).
 
 **Related option:** **Find Frames: Outset** (`FoundFramesOutset`, 0 on the user's
 machine) widens found frames before they are created; negative values narrow them.
@@ -389,7 +383,7 @@ machine) widens found frames before they are created; negative values narrow the
      told: "Applying user specified "Find Frames: Outset" settings has led to an
      unusable scan frame. Therefore, the outset setting has been adjusted."
 - [V] A negative outset larger than half the frame's shorter side would turn the
-  rectangle inside out; the original does not check for it. [I] Ours keeps the frame as
+  rectangle inside out; the reference software does not check for it. [I] Ours keeps the frame as
   found in that case, and rounds d to whole pixels toward zero.
 
 ### 3.7 Frame finding actions [V]
@@ -490,21 +484,21 @@ An interrupted run can be resumed ("Continuing last archive run").
 - **Q1.** *Mostly resolved (§3.3):* the default frame is the central 90 % (5 % margins), and
   the draw minimum is 2 % of the area. Still open: the minimum output-pixel size and
   whether edits are clamped. **Ours decided:** no output-pixel minimum beyond the 2 % draw
-  minimum, which also applies while drawing. *The original's rule: open for full coverage.*
+  minimum, which also applies while drawing. *The reference software's rule: open for full coverage.*
 - **Q8.** *Resolved [HW]:* a drag outside all frames, inside the prescan, draws a new frame
   (crosshair cursor). Draw Frame then drag works anywhere, even over frames.
 - **Q7.** *Resolved:* dust removal runs after inversion (pipeline-order spec).
-- **Q2.** *Partly resolved [HW]:* the scanner applies no rounding. Still open: The reference software's
+- **Q2.** *Partly resolved [HW]:* the scanner applies no rounding. Still open: the reference software's
   own inch-to-pixel rounding. Rounding of the pixel width/height (and of the offset when written), and whether
   the scanner's width-multiple-of-8 rule applies (protocol spec §3). **Ours decided:** a
   frame's scan area is its bounding box floored at the start and ceiled at the end in whole
   pixels, clamped to the scan area (`Frame::bbox_pixels`); no multiple-of-8 rounding, which
-  the GT-X980 does not need [HW] (protocol spec §2). *The original's rounding: open for full
+  the GT-X980 does not need [HW] (protocol spec §2). *The reference software's rounding: open for full
   coverage.*
 - **Q3.** The exact rule for the prescan resolution: the pane-fit target, and how the
   whole-number request is chosen (266 for a 243.1 target). **Ours decided:** the pane-fit
   target rounded up to the next resolution in our list (§2.1 step 3, `scanner::next_listed`).
-  *The original's rule: open for full coverage.*
+  *The reference software's rule: open for full coverage.*
 - **Q4.** How the original scans a fine-rotated frame: its bounding box, or a larger area
   for rotating afterwards. **Ours decided (2026-11-28):** the axis-aligned bounding box of
   the turned frame (`Frame::bbox_pixels`: the four corners turned about the frame's centre,

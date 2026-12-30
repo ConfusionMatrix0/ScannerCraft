@@ -193,12 +193,12 @@ U[i] = clamp( g·U[i] + (w0 − g·U[i0]), 0, yw )
 The breakpoint samples themselves are not rewritten. In effect, the tone at input level `v_a`
 is moved to input position `x_a`, a "set this point to that brightness" operation.
 
-**Note [V]:** the reference software's last breakpoint uses the value `yw`, and clamps to `[0, yw]`,
+**Note [V]:** The reference software's last breakpoint uses the value `yw`, and clamps to `[0, yw]`,
 while U holds values relative to `yb`. That is consistent only when `tb = 0` (Q6).
 
 **Ours (2026-11-28):** the last breakpoint and the clamp use `yw − yb`, the top of U in its
 own terms: `P_last = (hi − lo, yw − yb)`, `U[i] = clamp(…, 0, yw − yb)`. With `tb = 0` this is
-identical to the original. With `tb > 0`, the reference software's form is visibly wrong, and
+identical to the reference software. With `tb > 0`, the reference software's form is visibly wrong, and
 `tb = 0.02` is the normal case: the automatics' target black (§2.8a), together with the
 neutral pipette's anchors.
 - Example: targets 0.02 / 0.98 and a do-nothing anchor (0.5 → 0.5). With `yw`, the upper
@@ -206,7 +206,7 @@ neutral pipette's anchors.
   from 65534 to 64224 at the last level.
 - With `yw − yb`, the table is the same as without the anchor (test
   `anchors_keep_the_white_target_when_target_black_is_above_zero`). Ours is therefore not
-  bit-exact with the original whenever anchors are active and `tb > 0`.
+  bit-exact with the reference software whenever anchors are active and `tb > 0`.
 
 ### 2.6 Caching [V]
 
@@ -367,7 +367,7 @@ On the Kentmere 400 test frame (negative spec §5.2a) this changes our output as
 - sky tone 0.956 → 0.935 (the reference software 0.923);
 - sky clipping 1.8 % → 0.0 %;
 - quantiles 5/25/50/75/95 % 0.068 0.175 0.276 0.409 0.939 → 0.080 0.174 0.264 0.386 0.916
-  (The reference software 0.098 0.173 0.255 0.388 0.906).
+  (the reference software 0.098 0.173 0.255 0.388 0.906).
 
 Positives used our own defaults until 2026-11-22: targets 0 / 1, thresholds 0.01 / 0.01,
 and midtone factors 1. On the 160 ppi E100 holder prescan (pushed two stops) the change
@@ -390,7 +390,7 @@ side-by-side comparison with the reference software on the same E100 frame has n
   correction, anchors). They zero the same groups as F1–F4 in §2.2. F5 is not modelled.
 - **Automatic midtone sign [I]:** we use the light factor for d ≥ 0 and the shadow factor
   for d < 0, both positive. A bright median then gives a positive (darkening) midtone and a
-  dark median a negative (brightening) one. The sign observed in the original (§2.8 step 4)
+  dark median a negative (brightening) one. The sign observed in the reference software (§2.8 step 4)
   would darken both, so this needs checking against the reference software's output.
 - **Our defaults** : thresholds 0.01 in pixel-count mode (0.05 % of the
   pixels clipped per end), cast removal 1.0, midtone factors 1.0, a 2 % frame inset.
@@ -404,31 +404,31 @@ side-by-side comparison with the reference software on the same E100 frame has n
   the per-channel settings. **Ours decided:** ScannerCraft builds only the three RGB slots.
   The Histogram panel writes a master edit straight into all three channels' settings
   (levels and midtone) before the build, and a grey image uses channel 0's table.
-  *The original's slot 3: open for full coverage.*
+  *The reference software's slot 3: open for full coverage.*
 - **Q2.** Whether the "black/white range" settings are the tail values `rb`/`rw` of §2.4, and
   their defaults. **Ours decided:** the tails stay at `rb = 0`, `rw = 1` (no setting in the
-  UI), so values outside the levels run linearly to black and white. *The original's UI
+  UI), so values outside the levels run linearly to black and white. *The reference software's UI
   link: open for full coverage.*
 - **Q3.** Mostly resolved (§2.8): thresholds, cast coupling, midtone and acceptance are
   specified. Still open: the extra pass run when the "adjust" preference flag is set, the
   neutral-point (pipette) actions 6/7/9, and the exact mapping of the midtone value onto
   `M`. **Ours decided:** no extra "adjust" pass; the neutral pipette sets up to four anchor
   pairs (§2.5), one per click; the Histogram midtone slider v (−100..100, positive brightens)
-  maps to `M = −v / 100`. *The original's actions and mapping: open for full coverage.*
+  maps to `M = −v / 100`. *The reference software's actions and mapping: open for full coverage.*
 - **Q4.** UI meaning of the gating flags F1–F5 and the midtone-shape flag. **Ours decided:**
   four switches (tone, levels, three-zone color correction, anchors) zero the
   groups of F1–F4, set by which of our tools is active (§3a); F5 is not modelled. The midtone shape is the
-  Histogram panel's log/parabola choice (`midtone_log`). *The original's UI wiring: open for
+  Histogram panel's log/parabola choice (`midtone_log`). *The reference software's UI wiring: open for
   full coverage.*
 - **Q5.** *Resolved (§2.7):* round half up in float32, `trunc(T[v] + 0.5)`, limited to the
   maximum level.
 - **Q6.** The anchor endpoint value when the target black is above 0. **Resolved for ours
-  (2026-11-28):** the reference software's `yw` endpoint is a defect when `tb > 0`. Ours uses
-  `yw − yb` (§2.5 "Ours"), which matches the original at `tb = 0`. Whether the original
+  (2026-11-28):** The reference software's `yw` endpoint is a defect when `tb > 0`. Ours uses
+  `yw − yb` (§2.5 "Ours"), which matches the reference software at `tb = 0`. Whether the reference software
   really shows the step was not checked against its output.
 - **Q7.** The application's default gamma preference (1.8 or 2.2?) and the 11-character key
   name. **Ours decided:** 2.2 (the CLI's `--gamma` default and the app's working gamma).
-  *The original's key name: open for full coverage.*
+  *The reference software's key name: open for full coverage.*
 - **Q8.** Mostly answered: the §2.8a values apply to slides as well (saved frames, §2.8a).
   **Compared [2026-11-28]:** our chain (Positive, Auto, no detail tools) on the reference software's
   own raw of the E100 frame (`testdata\Slide Test\Archive\E100_Test_1_RAW_SF.tif`,

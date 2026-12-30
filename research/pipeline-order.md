@@ -1,11 +1,8 @@
 # Spec: processing order (the filter chain)
 
 **Status:**
-- The filter chain (§1) is read directly from the reference software's saved processing graphs, which
-  The reference software wrote to the user's machine.
-- The run-time additions (§1.1) and the canonical order (§1.2) are established.
-
-The saved graphs come first: Each scan frame stores the whole chain as a list of process
+The filter chain (§1), the run-time additions (§1.1) and the canonical order (§1.2) are
+established. Each scan frame stores the whole chain as a list of process
 items, each with named input and output images, so order and data flow are explicit.
 
 **Confidence markers:**

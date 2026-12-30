@@ -159,7 +159,7 @@ largest inscribed rectangle.
   - *Compatible* reproduces §2.2 exactly, including the separate high/low byte
     interpolation and the truncated π.
   - *Quality* (our addition) is true 16-bit Catmull-Rom about the image centre.
-- **Destination size (ours, 2026-11-28):** the reference software's sizing is not established
+- **Destination size (ours, 2026-11-28):** The reference software's sizing is not established
   [I: Q4]. Ours:
   - **Straightening a turned frame** (export, `gui::worker`): the source is the frame's
     axis-aligned bounding box (frames spec §4 step 2). It is turned by −angle about its
@@ -171,7 +171,7 @@ largest inscribed rectangle.
     source. §2.1 derives the target size from the frame rectangle and resolution, not
     from the rotated bounding box, which points the same way.
   - In both, destination pixels whose source falls outside the input take the clamped
-    border pixels, as in the original.
+    border pixels, as in the reference software.
   - RAW output (48 Bit RAW, 16 Bit RAW, + IR) has no fine rotation: the frame's
     rectangle is saved as it is.
 
@@ -182,13 +182,13 @@ largest inscribed rectangle.
   `sinc(a)·(0.54 + 0.46·cos πa)` and Hanning `sinc(a)·(0.5 + 0.5·cos πa)`, support 1;
   Gaussian `exp(−2a²)`, support 1; Blackman-sinc `sinc(a)·B(a/3)`, support 3; Blackman-Bessel
   `jinc(a)·B(a/3.2383)`, support 3.2383; with `B(x) = 0.42 + 0.5·cos πx + 0.08·cos 2πx`.
-  *The original's exact formulas: open for full coverage.*
+  *The reference software's exact formulas: open for full coverage.*
 - **Q2.** The meaning of the boolean option passed to weight generation. *Not needed by
   ScannerCraft (ours has no such option); open for full coverage.*
 - **Q3.** Resolved: the rotation renderer is 1/16-pixel fixed-point bilinear with border
   clamping (§2.2). The 8-bit and grey paths were assumed to match the RGB16 path, not
   checked individually.
-- **Q4.** How the original sizes the destination for a fine angle: the same size as the
+- **Q4.** How the reference software sizes the destination for a fine angle: the same size as the
   source, or the rotated bounding box. **Ours decided (2026-11-28, §2a "Destination
   size").** Still open: which 90° direction corresponds to the reference software's orientation +1
   (a side-by-side check in both programs, README "Pending hardware checks").

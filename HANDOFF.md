@@ -108,7 +108,7 @@ Follow with the Nikon LS-50 and Canon 9000F. For other work see the
   operating systems. Key caches and ICC choices by device before expanding support.
 - [V] Reviewed [nkscan](https://github.com/activexray/nkscan) documentation only.
   No dependency or driver changes. [I] Investigate Windows WinUSB binding conflicts
-  before integration. See [scanner plugins](research/scanner-plugins.md).
+  before integration.
 
 ## Verification and reproduction
 
@@ -496,7 +496,7 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
 - **Tone Q8 compared (2026-11-28):** on the reference software's own E100 raw, our chain keeps deep
   blacks (luminance p1/p50/p99 21/50/229 against its 51/77/236) and is 13–15 L* darker,
   6–11 a* less red. The user already preferred ours, so nothing changes (tone spec Q8).
-- **Embedded profile fix from that test:** the reference software's RAW files carry its scanner
+- **Embedded profile fix from that test:** The reference software's RAW files carry its scanner
   profile (class `scnr`, "EPSON GT-X980 - reflective"). Applied before the gamma, it ruined
   colors (red façade orange-brown). On the user's decision, scanner-class profiles now go
   after the positive gamma, as the reference software applies them; display and color-space profiles
@@ -592,7 +592,7 @@ interrupted prescan (both user-checked 2026-11-28; audit item above closed).
 
 - **Done (user-tested on 45 MP Nikon `.nef` files):**
   - Added spec `research/file-input.md` (and updated `research/README.md`).
-  - Created `crates/filein` (`unsafe_code = "deny"`): unified `LoadedImage` / `InputDecoder` trait / `DecoderRegistry` with header probing, dynamic file-dialog filter generation, built-in `TiffDecoder` (RAW + IR+IR, BigTIFF, DPI) and `LinearDngDecoder` (reads full-res `SubIFD[0]` uncompressed `LinearRaw`), and zero-rebuild `ExternalDecoder` (`decoders/*.ron` manifests, direct `Command` with `CREATE_NO_WINDOW` on Windows, `Tiff16File` / `Ppm16Stdout` handoff).
+  - Created `crates/filein` (`unsafe_code = "deny"`): unified `LoadedImage` / `InputDecoder` trait / `DecoderRegistry` with header probing, dynamic file-dialog filter generation, built-in `TiffDecoder` (with infrared, BigTIFF, DPI) and `LinearDngDecoder` (reads full-res `SubIFD[0]` uncompressed `LinearRaw`), and zero-rebuild `ExternalDecoder` (`decoders/*.ron` manifests, direct `Command` with `CREATE_NO_WINDOW` on Windows, `Tiff16File` / `Ppm16Stdout` handoff).
   - Created standalone companion binary crate `crates/raw-decoder` (`scannercraft-raw-decoder`, `rawler 0.7.2`, LGPL-2.1-only) + `decoders/rawler.ron` + `decoders/README.md` supporting 31 camera RAW extensions (`.nef`, `.cr3`, `.cr2`, `.arw`, `.raf`, `.orf`, `.rw2`, `.pef`, `.dng`, `.3fr`, `.iiq`, etc.) developed to linear 16-bit RGB TIFF at 300 ppi. Isolates LGPL-2.1 from `ScannerCraft` and allows upgrading/adding camera RAW decoders without rebuilding `ScannerCraft`.
   - Wired `filein::DecoderRegistry` into `crates/gui` (`app.rs`, `worker.rs`) and `crates/app` (`scannercraft-cli`), plus `packaging/macos/package-dmg.sh`, `.github/workflows/macos-release.yml`, and `THIRD-PARTY-NOTICES.md`.
   - Fixed two GUI/GPU issues surfaced during 45 MP `.nef` (`8256×5504`) testing:

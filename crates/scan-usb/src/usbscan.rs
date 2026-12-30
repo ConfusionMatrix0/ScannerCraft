@@ -2,8 +2,7 @@
 //! own driver package binds to the GT-X980. Using it means no driver change: this app,
 //! Epson's software and Windows' scanning tools can all use the scanner in turn.
 //!
-//! Behaviour (`research/vendor-sdks.md` §1, `research/README.md` platform
-//! notes):
+//! Behaviour (`research/README.md` platform notes):
 //! - Find the device through the image-device interface class with SetupAPI; the
 //!   interface path contains `vid_04b8&pid_0151`.
 //! - Open it with `CreateFileW`. `WriteFile` goes to the bulk-out pipe and `ReadFile`

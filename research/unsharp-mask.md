@@ -29,7 +29,7 @@ input [V].
 
 ## 1. Settings [V]
 
-The original validates these and resets invalid values to the defaults.
+The reference software validates these and resets invalid values to the defaults.
 
 | Setting | Range | Default | Role |
 |---|---|---|---|
@@ -60,7 +60,7 @@ The original validates these and resets invalid values to the defaults.
 
   - r is the effective radius of §5, clamped to [0.1, 23].
   - Above r = 5 the kernel is truncated to 21×21.
-  - The original's edge handling is not established [I]. **Ours:** clamp-to-edge. A tap
+  - The reference software's edge handling is not established [I]. **Ours:** clamp-to-edge. A tap
     outside the image reads the nearest edge pixel (`x` clamped to `[0, w − 1]`, `y` to
     `[0, h − 1]`). The 2-D kernel is applied as two 1-D passes (rows, then columns) with the
     same weights, which gives the same result because the Gaussian is separable. The row
@@ -173,7 +173,7 @@ final scan.
 
 - **Q1.** ~~The grey conversion weights.~~ Resolved: Rec. 601 with round-half-up (§2).
 - ~~**Q2.** The preset table values and which table the GT-X980 uses.~~ **Not needed
-  (2026-11-28):** ScannerCraft uses its own presets (§4a). The original's values stay
+  (2026-11-28):** ScannerCraft uses its own presets (§4a). The reference software's values stay
   unknown.
 - **Q3.** Mostly resolved: the min/max window is square, (2R + 1)², with R = the blur
   kernel size (§2) [V]. **Ours decided (2026-11-28):** clamp-to-edge for both the blur and

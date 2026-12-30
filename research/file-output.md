@@ -1,4 +1,4 @@
-# Spec: file output (TIFF, RAW + IR raw TIFF, Linear DNG)
+# Spec: file output (TIFF, RAW + IR TIFF, Linear DNG)
 
 **Status:** behavioural specification for the implementation.
 
@@ -63,8 +63,6 @@ The TIFF writer is instantiated for six bitmap types:
 - **Implementation:** offer both depths. For identical 24-bit output use the
   truncating formula above. Integer equivalent: `(v × 255) / 65535` with integer division,
   which matches the double-precision result for every 16-bit value.
-- **Editions:** The reference software's color-depth menu varies by edition. That gating is licensing
-  and out of scope. The conversion and writers themselves are ordinary code paths.
 
 **Photometric interpretation** comes from the image's color mode. This also settles the
 color-mode enum left open in the CMS spec (Q2 there):
@@ -83,7 +81,7 @@ color-mode enum left open in the CMS spec (Q2 there):
 
 - Byte order: **little-endian**.
 - **Classic TIFF by default.** A per-file "TIFF kind" field selects BigTIFF when it is 2. If
-  it is 0 (unset), the writer sets it to 1 (classic). When the original picks BigTIFF is not established (Q2). Recommended: use BigTIFF automatically whenever the file could exceed 4 GiB.
+  it is 0 (unset), the writer sets it to 1 (classic). When the reference software picks BigTIFF is not established (Q2). Recommended: use BigTIFF automatically whenever the file could exceed 4 GiB.
 - Two private tags are registered before any directory is written (§2.4).
 
 ### 2.2 Directory order
@@ -146,7 +144,7 @@ the standard DNG structure.
 - **Resampling:** the same downscale routine as previews. The filter is not established (Q4).
 - **Directory:** NewSubfileType = 1, same pixel type as the main image, all §2.3 tags.
 
-### 2.6 RAW + IR raw: the infrared plane [V]
+### 2.6 RAW + IR: the infrared plane [V]
 
 - If an IR bitmap is supplied with the scan, it is written after the main image (and the
   HiRePP, if any) as a **16-bit, single-channel** directory.
@@ -272,10 +270,10 @@ and then:
 
 - **TIFF:** little-endian, chunky, RowsPerStrip 1, resolution in inches, Orientation 1 and
   Software in the first directory. 16-bit or 8-bit (§1.1 truncation). Uncompressed like
-  the original, or LZW / Deflate as our option.
+  the reference software, or LZW / Deflate as our option.
 - **ICC:** written into the main image's directory at save time, as tag 34675 with type
   BYTE. libtiff and common readers accept BYTE in place of UNDEFINED.
-- **RAW + IR raw:** the infrared plane is a 16-bit grey directory with NewSubfileType 4 after
+- **RAW + IR:** the infrared plane is a 16-bit grey directory with NewSubfileType 4 after
   the main image. The reader looks for that bit. Processing an RAW + IR file gave a
   bit-identical result to processing the same color and infrared data from separate
   files.
@@ -358,7 +356,7 @@ Other cases:
   gamma 1.0).
 - A color RAW file of a positive made from an opened file whose own embedded profile is in
   use (file input spec §5a) embeds that profile instead, since its data is unchanged.
-- A RAW negative embeds nothing, as in the original (CMS spec §4.4 rule 3); it is not a
+- A RAW negative embeds nothing, as in the reference software (CMS spec §4.4 rule 3); it is not a
   viewable image.
 - A RAW DNG embeds no profile; DNG describes its data with its own tags.
 - The separate infrared file (`_ir.tif` or `_ir.dng`) embeds nothing.
@@ -398,7 +396,7 @@ processed color file embeds the internal RGB profile in the common case (rule 4)
 | Grey (16 Bit, 16 → 8 Bit) | grey, D65 white, pure gamma 2.2 (built by LittleCMS) | that profile (must be grey) |
 
 - The grey profile is our working grey space: the same one the CLI converts from when an
-  output profile is chosen. [I] The original's default internal grey profile was not
+  output profile is chosen. [I] the reference software's default internal grey profile was not
   traced; gamma 2.2 matches how Picture Settings treats grey data (color adjust spec §3a).
 - The desktop app and the CLI follow the same rule. The app has no output-profile choice,
   so it always uses the left column.
@@ -425,7 +423,7 @@ prescan, around the frame, at scan time. That reading must travel with the file.
     per-image `.xmp` sidecar, as an encoded parameter blob in its own namespace;
   - Negative Lab Pro keeps its conversion settings in the Lightroom catalog (third-party
     tools exist only to copy them to sidecars);
-  - the reference software writes an XMP namespace of its own (§4) with a negative flag,
+  - The reference software writes an XMP namespace of its own (§4) with a negative flag,
     film type and raw gamma. We have not seen a film base value in it.
 - So every program uses **its own namespace or file**, and none reads another's. The
   common mechanism is XMP, which every TIFF and DNG tool carries through.
@@ -707,26 +705,26 @@ in `worker::load`.
 - **Q1.** The DNG digest: check against a real reference software DNG to see whether it matches the
   DNG specification's NewRawImageDigest. **Ours decided:** ScannerCraft writes no
   NewRawImageDigest. The tag is optional, and the reference software's MD5 follows its own definition,
-  not the DNG specification's (`fileout::dng`). *The original's exact definition: open for
+  not the DNG specification's (`fileout::dng`). *The reference software's exact definition: open for
   full coverage.*
-- **Q2.** When the original selects BigTIFF: user option, size threshold, or never.
+- **Q2.** When the reference software selects BigTIFF: user option, size threshold, or never.
   **Ours decided:** automatically above 0xF000_0000 uncompressed pixel bytes (§5b). The
   original's rule only matters for matching its file layout byte for byte.
 - **Q3.** The layout of the private `RAW + IR` and `FILM` tag blobs. *Not needed by ScannerCraft
   (it writes neither and does not import the reference software's settings); open for full coverage.*
 - **Q4.** The HiRePP downscale filter. **Ours decided:** ScannerCraft does not write the
   HiRePP preview directory (§2.5); current viewers open large TIFFs directly. If it is added,
-  it uses our preview downscale kernel. *The original's filter: open for full coverage.*
+  it uses our preview downscale kernel. *The reference software's filter: open for full coverage.*
 - **Q5.** *Mostly resolved (§1, §1.1):* 8-bit RGB uses the 4-channel 8-bit type, converted by truncation. Still open: whether the writer stores 3 or 4 samples per pixel. The bit depth and channel handling for 8-bit RGB and RGBA-with-alpha: whether
   ExtraSamples is written. **Ours decided:** 8-bit RGB is written as 3 samples per pixel
-  with no ExtraSamples tag, which every TIFF reader opens. *The original's sample count:
+  with no ExtraSamples tag, which every TIFF reader opens. *The reference software's sample count:
   open for full coverage.*
 - **Q6.** The JPEG and JPEG 2000 writer settings: quality, ratio and size modes exist. PDF
   and PSD are out of scope. **Ours decided:** the ranges and defaults of the §5a settings
   table (JPEG quality 0–100, our default 95 where the reference software's is 80; JPEG 2000 lossless, or lossy by quality 5–100,
   ratio 1:1–1:1000 or target size 50–100 000 KB), encoded by `jpeg-encoder` and
   `fileout::jp2`. Byte-identical files are not a goal.
-- **Q7.** The legacy "SF6" IR layout used by the loader. *Not needed by ScannerCraft (only for opening the reference software's older RAW + IR files); open for full coverage.*
+
 - **Q8.** Whether the reference software's DNG writer also emits the IR plane. **Ours decided:** never
   inside the DNG; a DNG holds the color image only. The infrared is saved beside the main
   file as a 16-bit single-channel file **in the main file's RAW format**: `<name>_ir.dng`

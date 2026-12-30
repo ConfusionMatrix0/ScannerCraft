@@ -1,5 +1,5 @@
-//! The filter chain, in the order of `research/pipeline-order.md` (
-//! "order spec" §1, §1.2):
+//! The filter chain, in the order of `research/pipeline-order.md`
+//! ("order spec" §1, §1.2):
 //!
 //! tone input (negative inversion, or gamma for positives) → infrared dust removal →
 //! software dust removal → input color management → color-to-grey → gradation (with

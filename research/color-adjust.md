@@ -191,7 +191,7 @@ B&W mixer.
 
 - Steps 2–3 are implemented exactly: the 6-color renderer of §2.2 with every row of column
   i set to L_i, then the truncated float32 weighted sum with the §3 weight reset.
-- The UI value is "+ brightens that color", so L_i = −(UI value) [I: sign of the original
+- The UI value is "+ brightens that color", so L_i = −(UI value) [I: sign of the reference software
   UI unconfirmed]. Each unit moves a pixel's grey by 3 % of its amount of that color.
 - Our additions: the stage also runs for color output (the grey is written to all three
   channels), and optional toning is applied after the grey conversion. It runs at chain
@@ -200,7 +200,7 @@ B&W mixer.
 ## 3a. Basic tone (our addition; Rust `imgproc::basic`)
 
 **Our addition** [I: our design]. In the app's Picture Settings panel, six
-controls replace the reference software's midtone / contrast / saturation sliders. (The original's
+controls replace the reference software's midtone / contrast / saturation sliders. (the reference software's
 Shadow Recovery tool is no longer offered; the Shadows control covers it.) The stage runs
 after gamma correction and before shadow recovery and saturation (order spec §1, step 11a).
 All six at 0 leave the image unchanged, and the stage is skipped.
@@ -338,7 +338,7 @@ same scan gave chroma 8.5 and sky 38.0, −0.4, −22.1.
 
 ## 4. Open questions
 
-- **Q1.** How the per-color HSL tables (H, S, L) are applied. The renderer path is not established; they are probably converted to matrix entries by the UI. **Ours decided:** ScannerCraft has no per-color HSL tables; selective color is the CMY ink matrix of §2 only. *The original's path: open for full coverage.*
+- **Q1.** How the per-color HSL tables (H, S, L) are applied. The renderer path is not established; they are probably converted to matrix entries by the UI. **Ours decided:** ScannerCraft has no per-color HSL tables; selective color is the CMY ink matrix of §2 only. *The reference software's path: open for full coverage.*
 - **Q2.** What "ACR" (−50…50) does. Likely "adaptive color restoration"; not established. **Ours decided:** not implemented (no ACR control). *Open for full coverage.*
 - **Q3.** Whether SCC also supports Lab or grey input (only RGB8/RGB16 instances seen). **Ours decided:** RGB only. Our working images are RGB, and a grey output is made after selective color by color-to-grey (§3). *Open for full coverage.*
 - **Q4.** (§3b) The scanner's true channel responses. A measured set (for example from an IT8 slide target, or a monochromator) would replace the Gaussian model and its width w; with it, the Kodachrome and E-6 renderings could be checked against spectrophotometer readings of the same slides. *Needs hardware or a measurement: an IT8 slide target scan, or monochromator readings.*

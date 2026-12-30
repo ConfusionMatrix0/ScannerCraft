@@ -28,7 +28,7 @@ differences would come only from the LittleCMS minor version and from which prof
 
 ### 1.1 Per-filter settings [V]
 
-The original validates these and resets invalid values to the defaults:
+The reference software validates these and resets invalid values to the defaults:
 
 | Setting | Range | Default | Notes |
 |---|---|---|---|
@@ -48,7 +48,7 @@ Global CMS preferences define three stage switches and nine profile slots:
 | Preference | Values | Default | Notes |
 |---|---|---|---|
 | CMS enabled | bool | true | Master toggle |
-| `Input -> Internal` match | `0` = `<None>`, `1` = `LittleCMS` | `1` | Controls Stage 1 (the module) |
+| `Input -> Internal` match | `0` = `<None>`, `1` = `LittleCMS` | `1` | Controls Stage 1 (the input stage) |
 | `Internal -> Monitor` match | `0` = `<None>`, `1` = `LittleCMS` | `1` | Controls Stage 2 (preview display) |
 | `Internal -> Output` match | `0` = `<RGB>`, `1` = `LittleCMS`, `2` = `CIE-Lab` | `0` | Controls Stage 3 (export transform) |
 | Rendering intent | `0`–`3` | `0` (perceptual) | Global default intent |
@@ -190,7 +190,7 @@ falls back to the catalogued `"sRGB"` profile [V].
 
 ## 4. Pipeline stages, negative conversion interaction and ICC embedding [V]
 
-### 4.1 Stage 1: `Input -> Internal` (the module) [V]
+### 4.1 Stage 1: `Input -> Internal` (the input stage) [V]
 
 Runs in the main filter chain after inversion (`negative conversion`) and infrared dust removal (see
 `pipeline-order.md`). It is skipped when `Input -> Internal == <None>` (`0`) or in
@@ -203,8 +203,8 @@ raw/HDR scan modes.
    **ignored** (and disabled in the CMS UI with the tooltip *"Previously chosen input profile
    is ignored because of negative conversion"*). Instead, the filter looks up **`Adobe1998`**
    (`Adobe RGB (1998)`) from the profile handler as the input profile. Because negative conversion runs
-   *before* the module, negative conversion's built-in film curves produce positive colors calibrated
-   to Adobe RGB (1998), and the module converts from Adobe RGB (1998) to the user's
+   *before* the input stage, negative conversion's built-in film curves produce positive colors calibrated
+   to Adobe RGB (1998), and the input stage converts from Adobe RGB (1998) to the user's
    selected `Internal` working space (e.g. sRGB).
 3. **Otherwise (Positive, Kodachrome, File):** use the active scan-mode input profile slot
    (§1.2).
@@ -246,7 +246,7 @@ depth, raw/HDR flag, film type and active CMS stages:
    - Otherwise: embed **Internal Gray** profile if valid.
 3. **RGB / RGBA (`mode == 3` or `7`), HDR / raw mode:**
    - If **Negative mode**: embed **nothing** (raw un-inverted negative sensor data).
-   - Otherwise: embed the active **Input profile** if valid (so raw RAW + IR scans carry the
+   - Otherwise: embed the active **Input profile** if valid (so RAW + IR scans carry the
      scanner's input profile for later processing); else **Internal RGB** if valid.
 4. **RGB / RGBA, normal (non-raw) mode:**
    - If `Internal -> Output == LittleCMS` (with valid Internal RGB & Output profiles): embed

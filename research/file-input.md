@@ -255,7 +255,7 @@ default.
     gamma-encoded file both come out right. An sRGB file at mid-grey (0.5) stays at
     0.4964 instead of being lifted to 0.73.
 - **Scanner-class profiles (ICC device class `scnr`, user decision 2026-11-28)** go *after*
-  the positive gamma instead, because that is where the original applies its scanner input
+  the positive gamma instead, because that is where the reference software applies its scanner input
   profile (CMS spec §4.1). The film color stage first applies the same gamma table
   (1.0 → 2.2, tone spec §1.2), then converts through the profile to linear sRGB; the tone
   input gamma then encodes as usual. The result equals gamma → profile → working space.

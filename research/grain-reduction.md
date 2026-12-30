@@ -134,7 +134,7 @@ else:
   regime unless hardware tests show it looks better.
 - For stronger grain reduction, add an independent classical denoiser (for example
   non-local means or a wavelet shrinkage filter on luminance) as a separate filter. That is a
-  design choice of ours, not part of the reference software behaviour.
+  design choice of ours.
 - The current ML grain reduction is replaced by a pluggable model stage (see README roadmap: "ML stage
   interfaces").
 
@@ -143,7 +143,7 @@ else:
 - **Q1.** ~~Grey conversion weights.~~ Resolved: Rec. 601 (see USM §2).
 - **Q2.** The power slider codec: how slider position maps to stored p, and so the typical
   working range of the gain k. **Ours decided:** the Grain Reduction slider (0–100) is
-  `p = slider / 100`, so k = 16·p reaches 16 at full strength. *The original's codec: open for
+  `p = slider / 100`, so k = 16·p reaches 16 at full strength. *The reference software's codec: open for
   full coverage.*
 - **Q3.** Whether the dialog stores the "dark limit" slider directly as D or as 1 − slider.
   **Ours decided:** no dark-limit control; D stays 1.0, so every tone is filtered. *Open for

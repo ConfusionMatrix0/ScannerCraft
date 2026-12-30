@@ -7,8 +7,7 @@ The project rules live in `CLAUDE.md`, which every agent follows, not only Claud
 ## Where to start
 
 - `research/README.md`: the spec index, the crate layout, the prioritised roadmap, the
-  "Pending hardware checks" list and the features that go beyond the reference software.
-- `research/component-inventory.md`: every component and its state.
+  "Pending hardware checks" list and our additions.
 - Each spec has an "Open questions" list. Work through the roadmap in order; don't stop
   to ask which subsystem is next.
 

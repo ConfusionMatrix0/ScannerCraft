@@ -129,7 +129,7 @@ pass with a gain applied). Each pass runs the full sequence below.
     with source byte 3 and byte 0x26 = 2 in the settings block (§3) [HW: works on the
     GT-X980 with no extra exchange]. See §2.2.
     - An earlier version of this spec called the `FS S` / `ESC #` exchange an "infrared
-      enable". That was wrong; the reference software uses it only after a cancelled pass (§2.3).
+      enable". That was wrong; it is needed only after a cancelled pass (§2.3).
 14. **Unlock** the device.
 
 **Older-model variant (not the GT-X980):** a classic `ESC G` start, with a 6-byte reply and a
@@ -213,13 +213,9 @@ Both use the same resolution, area, depth, color code `0x12` and gamma tables.
 
 - **When it runs [V, rechecked 2026-11-24]:** only on the cancel path of a pass, and only
   when an infrared pass was to follow:
-  - The transform has a single caller, the end of the driver's one-pass routine; nothing
-    runs it at start-up, before a scan or before an infrared pass.
-  - There it runs only when the user cancelled during the data loop (`CAN` sent and
-    acknowledged) **and** the pass's "infrared follows" argument is set.
-  - The scan routine sets that argument only for the **color pass of a color + infrared
-    scan**. It passes it clear for the infrared pass itself, for a color-only scan and for
-    the multi-exposure passes.
+  - It is never needed at start-up, before a scan or before an infrared pass.
+  - It follows a cancel during the data loop (`CAN` sent and acknowledged) of the **color
+    pass of a color + infrared scan**.
   - So a completed scan, a cancelled color-only scan, a cancelled infrared pass and a
     pass that failed without a cancel never send it.
 
@@ -255,7 +251,7 @@ Both use the same resolution, area, depth, color code `0x12` and gamma tables.
   medians 79.0 / 79.6 / 79.5 %; color pass + re-arm + infrared pass 79.1 / 79.6 / 79.4 %,
   the two infrared passes differing by 0.18 % of full scale on average (noise); two
   re-arms in a row, then infrared: 79.1 / 79.6 / 79.6 %.
-- **Our implementation (goes beyond the original):** `Session::rearm_infrared` runs steps
+- **Our implementation (goes beyond the reference software):** `Session::rearm_infrared` runs steps
   2–4. The application runs it **before every infrared pass**, so a scanner left without
   infrared by an aborted pass in any program is fixed without losing a pass, and also
   after any cancelled pass. An infrared pass that still fails the line check (§6.4) is
@@ -362,7 +358,7 @@ These were observed through SANE `epson2` in WSL:
     can go in either way.
   - It also depends on the reference software's persistent Rot/Flip setting (UI layout spec §3a).
   - An earlier note here claimed a fixed 180° rotation between the scanner and
-    The reference software's preview. That was wrong. The comparison screenshot was taken with the
+    the reference software's preview. That was wrong. The comparison screenshot was taken with the
     user's own Rot/Flip setting applied (user report), so it shows no fixed transform.
   - **For an implementation:** keep raw scans in scanner orientation, and apply the user's
     rotation and flip as a separate, saved setting.
@@ -503,7 +499,7 @@ fault is explained by the missing re-arm (§2.3), which now precedes every infra
 time-outs and the 0xBE block were intermittent and their cause was never found, so one clean
 session does not rule them out.
 
-**What the original does [V].** It does not lock the scanner or close Event Manager while
+**What the reference software does [V].** It does not lock the scanner or close Event Manager while
 scanning. When it cannot connect because of the WIA service, it:
 1. asks the user for permission to disable the WIA service temporarily;
 2. runs the service-control tool with administrator rights to **stop** the service

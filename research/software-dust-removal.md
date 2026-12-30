@@ -39,6 +39,8 @@ from image. The app suggests switching to software dust removal when infrared du
 
 ## 2. Settings [V]/[I]
 
+The settings are defect type, detection, defect size, extension, marker radius and
+intensity, eraser radius and mark color. The UI also has **dark defects** and **bright defects** check-boxes and a
 correction-mode list.
 
 Derived render parameters [V], with the setting identities marked [I]:
@@ -65,7 +67,7 @@ The progress weights are 10 / 10 / 60 / 10 / 10 %.
 
 ### 3.1 Additional facts from the kernel dispatchers [V]
 
-- **Renderer class:** the module. Each stage is a row-band-parallel map over
+- **Structure:** each stage is a row-band-parallel map over
   (first row, last row) pairs, and each has per-bitmap-type templates for all 10 bitmap
   types.
 - **The detection stage is a "contrast difference".** Its inputs are the source image, the
@@ -185,7 +187,7 @@ Bright defects:
 | 16 / 6 | Real specks and the fibre marked; grain and bright tile-edge highlights still marked heavily |
 | 8 / 6 | Real specks and the fibre marked, little grain. A few false marks along the brightest highlight line. Correct removed the defects and kept grain and texture intact |
 
-So the defaults suit neither B&W grain at 1600 ppi nor specks of this size [I: The reference software's
+So the defaults suit neither B&W grain at 1600 ppi nor specks of this size [I: the reference software's
 own defaults are not recorded in this spec]. Open question Q4 covers the defaults.
 
 ## 4b. Dust brush (our application) [design, user 2026-11-22; I]
@@ -503,7 +505,7 @@ clamped to 16-bit unsigned (`0..=65535`).
   textures need a learned per-component classifier on top of the §4f features.
   *Shelved by the user (2026-11-22; code back on the earlier detector 2026-11-26). Resume
   only on request.*
-- **Q4.** The original's default Detection and Defect size, and whether the defect size
+- **Q4.** The reference software's default Detection and Defect size, and whether the defect size
   is meant to scale with the scan resolution. Ours (16 / 2) over-detect on B&W grain at
   1600 ppi (§4a). **Ours decided:** the app's defaults are now Detection 10, Defect size 3
   and Extension 2, and the sizes scale with the scan resolution (`softdust::Scale`). *The
@@ -512,7 +514,7 @@ clamped to 16-bit unsigned (`0..=65535`).
   which downstream stage repairs the flagged pixels (the software dust removal filter only marks them, §4);
   and whether the non-RGB16 templates differ. **Ours decided:** the filter repairs its own
   defects by patch-copy fill (§4d step 9); our settings map to the thresholds in §4.
-  *The original's wiring and other templates: open for full coverage.*
+  *The reference software's wiring and other templates: open for full coverage.*
 - **Q2.** The exact mapping from settings to the render fields. *Not needed by ScannerCraft
   (ours maps its own settings, §4); open for full coverage.*
 - **Q3.** "Adaptive defect detection" and "show etchings" behaviour. **Ours decided:**

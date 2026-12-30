@@ -5,8 +5,7 @@
 This project produces **ScannerCraft**, a film-scanning application for the Epson GT-X980,
 and the **technical specification** behind it: a behavioural description of the scan path
 and the image pipeline, detailed enough for an **implementation in Rust** that runs
-on **Windows, macOS and Linux**. The reference software serves as a reference for
-behaviour and for a familiar layout.
+on **Windows, macOS and Linux**.
 
 Every piece of work should end up as specification text in `research/` that an implementer
 could work from on its own, and as code that cites it.
@@ -26,16 +25,10 @@ could work from on its own, and as code that cites it.
   **inferred**. Keep an "Open questions" list per document.
 - Don't reproduce copyrighted assets: UI art, icons, images, sounds, vendor profiles, or vendor
   presets.
-- **UI familiarity:** the Rust UI should mirror the reference software's layout, control placement,
-  menu structure and wording as closely as possible. All icons and artwork are newly created.
-  - Short functional labels may match exactly: menu items, button names, dialog titles and
-    field labels.
-  - Longer prose (tooltips, help text, explanations, warning messages) is rewritten in our own
-    words, never copied verbatim.
-  - Don't use the reference software's trademarked product or feature names anywhere. Use descriptive
-    names, and refer to the reference software only as "the reference software".
-- Out of scope: the reference software's update service and its named-pipe protocol, and licensing,
-  activation or copy-protection mechanisms. Don't document them.
+- **UI:** the layout follows `research/ui-layout.md`. All icons, artwork, tooltips and longer
+  texts are our own. Use descriptive names for tools, never trademarks, and don't mention or
+  compare with other scanning software in code, comments, documents or commit messages.
+- Out of scope: licensing, activation and copy protection of any software.
 
 ## Target implementation (for framing the spec)
 
@@ -62,7 +55,7 @@ could work from on its own, and as code that cites it.
 - `crates/`: the Rust workspace (root `Cargo.toml`). Binary: `scannercraft-cli` (`crates/app`).
   - `scan-proto`: ESC/I commands, replies, settings block, scan sequence. Pure; drives a
     `Transport` trait and a `Delay` trait, tested against a scripted fake scanner.
-  - `gui`: the desktop app `ScannerCraft` (egui/eframe), laid out like the reference software.
+  - `gui`: the desktop app `ScannerCraft` (egui/eframe) (layout: `research/ui-layout.md`).
     - Don't use egui's drag-to-change number fields (`egui::DragValue`, e.g. the old
       Options ▸ Find Frames: Outset field); the user dislikes them. Use a typed number box,
       or a slider with a value box beside it, instead.
@@ -78,10 +71,10 @@ could work from on its own, and as code that cites it.
     (Win32 FFI), where every `unsafe` block carries a `SAFETY:` comment.
   - `imgproc`: `Image16` and the filters (`dust`: infrared dust removal, spec
     `infrared-dust-removal.md`; `slidefilm`: slide film color from dye spectra, spec
-    `color-adjust.md` §3b; descriptive module names, never the reference software's).
+    `color-adjust.md` §3b; descriptive module names).
     `pipeline`: raw-block unpacking, pass sequencing, filter order (`pipeline::chain` runs
     the stages in the order of `pipeline-order.md`). `colormgmt`: color management over the
-    `lcms2` crate. `fileout`: TIFF output (DNG/RAW + IR later).
+    `lcms2` crate. `fileout`: TIFF output (DNG, RAW with infrared).
   - Code cites the spec section it implements (e.g. "protocol spec §2 step 11"). Anything
     the spec marks [I] stays marked [I] in a code comment.
   - Before committing: `cargo fmt --all`, `cargo clippy --workspace --all-targets`,

@@ -172,4 +172,4 @@ The profile is assembled via LittleCMS with the following tags:
   threshold. **Ours decided** (`colormgmt::it8`): the inner 50 % of each patch (25 % margin
   per side); per channel, a mean with the 10 % extremes trimmed at each end; the deviation
   is the largest per-channel standard deviation of that trimmed set, on a 0–1 scale, flagged
-  above 0.09. *The original's measure: open for full coverage.*
+  above 0.09. *The reference software's measure: open for full coverage.*

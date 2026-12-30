@@ -443,7 +443,7 @@ shared tilt angle and frame rectangle, applied on demand via **Auto Fit** (tool 
   search), and how the film format is chosen. **Ours decided:** our own finder (§3a–3b): a
   comb of the format's nominal pitch fitted to the gap runs with ±3 % tolerance, frames
   split or added by that comb, and the format chosen by the user (Frame ▸ Find Frames) or the
-  holder. *The original's helpers: open for full coverage.*
+  holder. *The reference software's helpers: open for full coverage.*
 - **Q2.** The adaptive threshold t of the darkness profile. **Ours decided:** our profiles
   are thresholded at a fraction of their own range (§3a), tuned on real holders [HW]. *The
   original's t: open for full coverage.*

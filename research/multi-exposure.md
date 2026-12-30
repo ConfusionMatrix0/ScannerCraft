@@ -13,7 +13,7 @@ Multi-exposure (ME) scans the frame twice:
 - a **long** exposure, `f` times more light.
 
 It then merges them, which lowers noise in the dense (dark-in-raw) parts of the film and so
-extends usable dynamic range. In the original the merge runs as the alignment filter's ME mode,
+extends usable dynamic range. In the reference software the merge runs as the alignment filter's ME mode,
 on raw linear scanner data. Its position before infrared dust removal and negative conversion is [I]: it is inferred from
 the filter list order and the merge's use of raw 16-bit levels.
 
@@ -103,7 +103,7 @@ The merge writes into the **normal** image in place.
 **Notes:**
 - Because the long pass is divided by f in §2, both passes are on the same scale. A correct f
   is therefore essential: a wrong f shows as a tonal step at `lo`..`hi`.
-- [I] Real lamp and sensor response may not be exactly linear in exposure. The original uses
+- [I] Real lamp and sensor response may not be exactly linear in exposure. The reference software uses
   the nominal factor only, with no measured gain or offset calibration. An auto-gain setting
   exists ("MultiExposureAutoGain") but is not established (Q3).
 
@@ -206,10 +206,10 @@ measured.
 - **Q2.** Whether the ME block rater uses the same NCC² scoring as infrared dust removal.
   **Ours decided:** yes; the passes are registered with the infrared dust removal's block
   registration (`dust::register`) on the raw passes, where NCC ignores the exposure scale.
-  *The original's rater: open for full coverage.*
+  *The reference software's rater: open for full coverage.*
 - **Q3.** "MultiExposureAutoGain" and "MultiExposureShots" (more than 2 shots?): whether either
   changes the merge. **Ours decided:** two passes only (normal and long); the factor is
-  the setting or, by default, measured from the passes (§4a), per channel. *The original's
+  the setting or, by default, measured from the passes (§4a), per channel. *The reference software's
   settings: open for full coverage.*
 - **Q4.** How the scanner's long pass relates to f for 16-bit scans. The protocol applies the
   gain via 8-bit-indexed tables; confirm on hardware that a 16-bit long pass really is ×f.

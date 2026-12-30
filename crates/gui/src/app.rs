@@ -2102,8 +2102,7 @@ impl App {
                     self.zoom_cache = None;
                     self.saved_zoom_cache = None;
                     self.refresh_negative_levels();
-                    // after a scanner prescan, find the frames straight away, like the
-                    // original's setup thread (frames spec §1)
+                    // after a scanner prescan, find the frames straight away (frames spec §1)
                     if self.source.as_ref().is_some_and(|s| s.from_scanner)
                         || full_bed
                         || std::env::var_os("SCANNERCRAFT_DEMO_FIND").is_some()
