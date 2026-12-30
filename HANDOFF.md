@@ -1,10 +1,9 @@
 # Session handoff (2026-12-29, release readiness)
 
 **State.** Everything is on `main` of the repository `ScannerCraft`, created on 2026-12-29 with
-a rewritten history (new account name everywhere, so commit hashes differ from older copies).
-The private predecessor `epson-scanner-project` stays as it was; do not push to it or merge from
-it. The GitHub runs named below ran there, except where the text says otherwise. Version still
-0.1.0, nothing published.
+a cleaned history. Older private copies are frozen: do not push to them or merge from them. The
+GitHub runs named below ran on the same code before the history was cleaned; the commit hashes
+here are those of this repository. Version still 0.1.0, nothing published.
 Release steps: [packaging guide](packaging/README.md#release-checklist).
 
 **0.1.0 is prepared, not published:** `RELEASE-NOTES.md` is written and the Flatpak metadata
@@ -31,13 +30,13 @@ packages, because of the LGPL camera RAW decoder); code signing; the remaining
   the app as soon as GPU Software Dust ran. Images are now processed on the CPU there
   (`gpu::GpuContext::can_process`, soft-dust spec §4f point 9). Found by the first Windows
   build on GitHub, whose machines have no graphics card.
-- [V] **GitHub builds of 2026-12-29 (`3e4c07e`):** Linux and macOS (Apple Silicon) built and
+- [V] **GitHub builds of 2026-12-29 (`d93c84c`):** Linux and macOS (Apple Silicon) built and
   passed 368 tests each. Windows stopped at the crash above, before packaging. CI stopped in
-  all three jobs at a Clippy rule new in Rust 1.101. Both are fixed: on `614298a` CI passed on
+  all three jobs at a Clippy rule new in Rust 1.101. Both are fixed: on `5a93324` CI passed on
   Linux (369 tests), macOS (369) and Windows (372), and the Windows release build made the zip
   and, for the first time, the installer. The
-  installer of `ec520cc` was run by the user and works.
-- [V] **First builds in the new repository (2026-12-29, `332fc38`):** CI and the Windows, Linux
+  installer of `5e7b7f8` was run by the user and works.
+- [V] **First builds in the new repository (2026-12-29, `678d033`):** CI and the Windows, Linux
   and macOS release builds passed. The Windows zip and the Linux tarball were unpacked and
   opened real scans (Linux in WSL); the macOS image was only inspected. The Flatpak has not
   been built since its app ID changed.
@@ -45,13 +44,13 @@ packages, because of the LGPL camera RAW decoder); code signing; the remaining
   Mark to Correct. IR Dust is now switched too (`FrameSettings::dust_marks_to_correct`,
   infrared dust removal spec §10). Found in `testdata/fullbed-scan/Image 12.dng`. Checked on
   saved files of two real scans, and by the user in the installed app.
-- [HW] **Scanner test of the 0.1.0 build (`ec520cc`, installed; reported by the user):** passed
+- [HW] **Scanner test of the 0.1.0 build (`5e7b7f8`, installed; reported by the user):** passed
   with the GT-X980 and Event Manager running: prescan, scan with IR Dust in Correct and in Mark,
   batch, cancel, Keep Working, Stop and Quit, and prescan after a restart. The advice to close
   Event Manager first is now only a tip for scans that stop (protocol spec §6.4).
-- **Draft release:** a private draft `v0.1.0` on GitHub targets `ec520cc` and holds its four
-  packages. Commits after it change only documents and the text of the Windows readme, which
-  in the 0.1.0 packages still says to close Event Manager. Publishing creates the tag.
+- **Packages to publish:** build them again from the last commit here. The ones tested above
+  still hold some older texts and must not be published from this repository. The draft release
+  is to be made again with the new packages; publishing it creates the tag.
 - [V] **Decoder plug-ins** are not looked up in the working directory, above an installed copy
   or in drive-root folders on Windows (file input spec §4.1).
 - [V] **Packages:** `THIRD-PARTY-LICENSES.txt` (`tools/third_party_licenses.py`), our own
@@ -85,8 +84,8 @@ Follow with the Nikon LS-50 and Canon 9000F. For other work see the
 
 ## What landed on main
 
-- [V] `e64997f` adds the [scanner catalog and acquisition contract](research/multi-scanner.md).
-  Opened-file mode is already on main through `d8753c4`. No merge remains pending.
+- [V] `52e8940` adds the [scanner catalog and acquisition contract](research/multi-scanner.md).
+  Opened-file mode is already on main through `69663a5`. No merge remains pending.
 - [V] `crates/scanner-core` defines 14 profiles, aliases, families and capabilities.
   Only the GT-X980 profile enables acquisition. [HW] The GT-X980 is the only unit
   tested here. [I] V800 and V850 aliases still need independent verification.
@@ -132,16 +131,16 @@ cargo test --offline -p scanners --test acquisition gt_x980_selected_backend -- 
 
 ## Earlier audit fixes and hardware evidence
 
-- [V] `4d8a11a` fixed five issues with eight tests. Plan primary, secondary and IR
+- [V] `593b6c1` fixed five issues with eight tests. Plan primary, secondary and IR
   paths together with shared collision suffixes. Publish each file without clobbering
   via a same-directory temporary file. No batch rollback. Replace settings safely,
   skip unused RAW long exposures and propagate JPEG flush failures.
-- [V] `d276556` fixed eight issues with twelve tests. Validate depth and transfer
+- [V] `0e2e47a` fixed eight issues with twelve tests. Validate depth and transfer
   totals, restrict Windows idle recovery to FS F status, use monotonic deadlines,
   stream bounded complete-row previews, filter asynchronously, correct zoomed
   straightening and resampled filter DPI, and skip mismatched IR siblings.
   [I] Synchronous I/O already in flight may exceed the deadline.
-- [HW] `72ea2c9` added two tests after the GT-X980 returned 68 regular blocks
+- [HW] `55db90e` added two tests after the GT-X980 returned 68 regular blocks
   plus one full final block of 47,616 bytes each at 1200 ppi. All 1,642,752
   samples matched for 744 × 736 RGB. [V] Larger tails remain invalid.
   See the [Epson protocol](research/epson-scan-protocol.md).
@@ -163,7 +162,7 @@ cargo test --offline -p scanners --test acquisition gt_x980_selected_backend -- 
 ## Local Flatpak build check (2026-11-29)
 
 - **Builds and starts [local, WSL]:** `flatpak-builder` on Freedesktop 25.08 with
-  `rust-stable`, from `d8753c4`, in the WSL distro `Ubuntu` (26.04; `flatpak` 1.16.6,
+  `rust-stable`, from `69663a5`, in the WSL distro `Ubuntu` (26.04; `flatpak` 1.16.6,
   `flatpak-builder` 1.4.8, user installation). The first Flatpak build since `openjp2`,
   `wgpu` and the raw decoder were added. No errors and no Rust warnings; bundle 10 MB.
 - Checked in the installed app: the three binaries, both `.filmdb` files,
@@ -247,7 +246,7 @@ cargo test --offline -p scanners --test acquisition gt_x980_selected_backend -- 
   `gpu_curves_match_cpu` now also covers the mode (within 1 level of 8 bits). 317 tests.
 - Also fixed in the spec: the GPU uses the same 65 536-entry tables as the CPU (it said
   1024-entry `f32`).
-- **User-checked in the app (2026-11-29)**; on `main` and `origin/main` as `5a96928`.
+- **User-checked in the app (2026-11-29)**; on `main` and `origin/main` as `14f1a1a`.
 
 ## Previous: open spec questions pass finished (2026-11-29)
 
@@ -280,7 +279,7 @@ For the next session working on ScannerCraft. Read `CLAUDE.md` and `AGENTS.md`
 first; they hold the project rules. This file covers the current state and the next job.
 Delete or update it when the work below is done.
 
-## Previous milestone: Auto Fit on half-frames (`ed9f7ce`, on `main` and `origin/main`, 2026-11-28)
+## Previous milestone: Auto Fit on half-frames (`faa663a`, on `main` and `origin/main`, 2026-11-28)
 
 - **Problem:** on the 35 mm half-frame holder, Auto Fit put the left/right edges on the
   dark holder edge instead of the picture edge, or dropped a side (3 edges found). The
@@ -303,7 +302,7 @@ Delete or update it when the work below is done.
   are rounded. Possible follow-up: place edges at the picture-side end of the fade instead
   of its midpoint.
 
-## Earlier: tester feedback round (`582b8fa`, on `main`, 2026-11-28)
+## Earlier: tester feedback round (`566e1f2`, on `main`, 2026-11-28)
 
 From a list of bugs and tester feedback. Built; fmt, clippy and all 314 tests pass. **Not yet checked by
 hand in the app or on the scanner.**
@@ -362,7 +361,7 @@ hand in the app or on the scanner.**
 - **macOS USB hardware fix [HW 2026-11-28] (`crates/scan-usb/src/lib.rs`):**
   - On macOS, IOKit leaves vendor-specific USB scanners unconfigured (`configuration == 0`), causing `active_configuration()` to fail with `"device is not configured"`. `UsbTransport::open_locked` now explicitly selects the first USB configuration via `device.set_configuration(val)` when unconfigured. Verified on real Apple Silicon macOS hardware with a connected Epson scanner.
 
-## Previous milestone: code audit, Batches A–D (`25884ee`, `93be43c`, `899f141`, `332e072`, on `main` and `origin/main`)
+## Previous milestone: code audit, Batches A–D (`65312f8`, `41075ff`, `cac720a`, `c84eb5b`, on `main` and `origin/main`)
 
 Bug fixes and tidying across the workspace. None of it touched `research/`; the commits
 have titles only. Reviewed afterwards: fmt, clippy (`-D warnings`) and all **283**
@@ -415,10 +414,10 @@ workspace tests pass (7 ignored); the GPU parity tests run on a real adapter.
     the three-line check.
   - A prescan from the desktop app through `usbscan` worked (user-checked 2026-11-28).
   - ~~`nusb`~~ **Done [HW 2026-11-28, user-checked]:** under WSL `Ubuntu` with the
-    Linux build of `5771ddd`, a prescan interrupted by closing the app mid-transfer was
+    Linux build of `76b73f3`, a prescan interrupted by closing the app mid-transfer was
     recovered on the next start, and the following prescan completed. Background:
     prescan and scan already worked on WSL2 Ubuntu over `usbipd` on 2026-11-27
-    (see "Linux native x86_64 build" below), but that predates Batch B (`93be43c`), which
+    (see "Linux native x86_64 build" below), but that predates Batch B (`41075ff`), which
     changed only `UsbTransport::drain` (60 s limit, restores the previous read timeout).
     `drain` runs only in the recovery inside `scan_usb::open_scanner`, when the first
     status query fails because the scanner is still mid-transfer; a clean in-app cancel
@@ -507,10 +506,10 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
 
 ## Earlier milestones (2026-11-27 – 2026-11-28)
 
-- **External `slides.filmdb`, Slide Profile Editor, and rotated-frame OBB clipping (`d434a4a`, on `main`):**
+- **External `slides.filmdb`, Slide Profile Editor, and rotated-frame OBB clipping (`48c1692`, on `main`):**
   - Replaced compiled-in `slidefilm_dyes.rs` with external `slides.filmdb` (`SLIDEDB 1` format) including Kodachrome 64, Ektachrome 100D, and Fujichrome profiles (Velvia, Provia, Astia, Sensia), plus an in-app **Slide Profile Editor** (`crates/imgproc/src/slidefilm.rs`, `crates/gui`, `crates/app`, `research/color-adjust.md`).
   - Added rotated-frame oriented bounding box (OBB) clipping on the GPU fast path (`crates/gpu/src/lib.rs`, shaders) and bundled `slides.filmdb` in Linux, macOS, and Flatpak packaging.
-- **GT-X980 optical holder-ID hole detection, fiducial slot templates, and ME gain sweep (`845d49c`, `c32b17c`, on `main`):**
+- **GT-X980 optical holder-ID hole detection, fiducial slot templates, and ME gain sweep (`a00de99`, `90cc1b6`, on `main`):**
   - Prescanned all four empty GT-X980 holders (35 mm strip, 35 mm slide, medium format, 4×5) and measured peg-hole play; implemented optical holder-ID hole detection and fiducial slot templates in `crates/imgproc/src/frames.rs` (`research/frame-finding.md` §3d) and wired into `gui` and `scannercraft-cli`.
   - Recorded GT-X980 multi-exposure gain sweep and 2×/4× multi-sampling measurements.
 - **Spec clean-ups & Kodachrome local IR tolerance (branch `spec-cleanup-kodachrome-ir`):**
@@ -535,7 +534,7 @@ Triage of every spec's "Open questions": (A) ours already decides it, so write i
 ### Running the Linux build in WSL with the scanner (setup notes, 2026-11-28)
 
 Second Linux run, for the post-audit `nusb` check. Build: **Actions ▸ Linux Release Build**
-on `main` (`5771ddd`, run 46177961003, tests skipped), unpacked in the WSL distro
+on `main` (`76b73f3`, run 46177961003, tests skipped), unpacked in the WSL distro
 **`Ubuntu`** (26.04) at `~/ScannerCraft-5771ddd/ScannerCraft-0.1.0-linux-x86_64/`.
 `Ubuntu-22.04` stays reserved for SANE (CLAUDE.md). Problems met, in order:
 
@@ -543,7 +542,7 @@ on `main` (`5771ddd`, run 46177961003, tests skipped), unpacked in the WSL distr
    `libxkbcommon-x11-0` (`Ubuntu-22.04` has it). The library is loaded at start-up, so the
    release workflow's `ldd` check misses it. Either `sudo apt install libxkbcommon-x11-0`,
    or run on Wayland (leave `WAYLAND_DISPLAY` set; don't resize the window under WSLg).
-   README-Linux.txt section 4 now lists all such packages (`c6450c4`).
+   README-Linux.txt section 4 now lists all such packages (`b0b208b`).
 2. **`sudo ./ScannerCraft` falls back to X11**: `sudo` drops `WAYLAND_DISPLAY` /
    `XDG_RUNTIME_DIR`, so it hits problem 1. Don't use `sudo`; fix permissions (4) instead.
 3. **`usbipd attach` failed**: "The VBoxUsbMon driver is not correctly installed". An
@@ -557,7 +556,7 @@ on `main` (`5771ddd`, run 46177961003, tests skipped), unpacked in the WSL distr
 4. **"USB: permission denied (errno 13)"**: the node (`/dev/bus/usb/001/002`) stayed
    `root:root 0664`. The udev rule's `TAG+="uaccess"` only grants access to a user at a
    local seat, and WSL sessions have none (`loginctl` shows no SEAT). The rule now also
-   sets `GROUP="plugdev", MODE="0660"` (`c49d2a4`); the user is in `plugdev`. Install it
+   sets `GROUP="plugdev", MODE="0660"` (`e46a676`); the user is in `plugdev`. Install it
    with `sudo cp …/70-scannercraft-epson.rules /etc/udev/rules.d/`, reload and trigger,
    and re-attach if the node keeps its old mode.
 
@@ -602,7 +601,7 @@ interrupted prescan (both user-checked 2026-11-28; audit item above closed).
 
 ## Previous milestone: macOS Apple Silicon `.dmg` build (done; awaiting friend's test notes)
 
-- **Done (on `main`, pushed as `6d20a43`):**
+- **Done (on `main`, pushed as `92b3e53`):**
   - Added manual (`workflow_dispatch`) GitHub Actions workflow `.github/workflows/macos-release.yml`
     running on `macos-latest` (`aarch64-apple-darwin`) plus `packaging/macos/Info.plist` and
     `packaging/macos/package-dmg.sh` (bundles `ScannerCraft.app`, `profiles.filmdb`,
@@ -628,7 +627,7 @@ interrupted prescan (both user-checked 2026-11-28; audit item above closed).
 
 ## Where things stand
 
-- Everything is on `main` (synced with `origin/main` at `332e072`, Audit Batch D, plus
+- Everything is on `main` (synced with `origin/main` at `c84eb5b`, Audit Batch D, plus
   this handoff update). Push only when the user says. **CI is manual-only**: builds run locally, and pushing does not
   start a GitHub build. Start CI by hand (Actions ▸ CI ▸ Run workflow, or macOS Release Build)
   only when the user asks. Work in a branch from `main` and fast-forward `main` only when the
@@ -701,7 +700,7 @@ interrupted prescan (both user-checked 2026-11-28; audit item above closed).
   - Removed from the list by the user (2026-11-22): the Event Manager / WIA decision and
     the scanner session test plan. Both sections below are kept for reference only.
 - The **Flatpak** workflow is manual-only too (not even for `v*` tags); run it once before a
-  Linux release (it last passed before `openjp2` was added; a local build from `d8753c4`
+  Linux release (it last passed before `openjp2` was added; a local build from `69663a5`
   passed on 2026-11-29, see "Local Flatpak build check").
 
 ## This session (2026-11-22, evening): slides and Kodachrome
@@ -722,7 +721,7 @@ All merged to `main`. The user hand-tested the first two in the app.
   scatter is reduced by 82–86 %; dust spec Q2 resolved for our implementation).
 - The scanner channel width of the dye model (70 nm) is [I], chosen on one Kodachrome slide
   (color adjust Q4). Ektachrome 100D has not been compared on a real E-6 slide.
-- ~~More stocks from the same dataset (Velvia 50, Provia 100F, …)~~: done in `d434a4a`
+- ~~More stocks from the same dataset (Velvia 50, Provia 100F, …)~~: done in `48c1692`
   (`slides.filmdb` + Slide Profile Editor).
 - ~~The CLI's `--film kodachrome`~~: removed 2026-11-26; use `--film slide --slide-film kodachrome64`.
 
@@ -924,7 +923,7 @@ fallback comparison, and decides whether the Software Dust defaults change.
   (`sc.exe stop stisvc`, elevated) and restarts itself, and it never starts the service
   again (protocol spec §6.4). Options: the same "stop WIA with permission" step, a warning
   when Event Manager runs, and a check that the infrared pass really is infrared. Not
-  decided yet; the test data and scripts are in this session's scratchpad.
+  decided yet; the test data and scripts are not in the repository.
 - **B&W negatives: grain blown out in bright areas** (2026-11-21, K400 test). Two causes
   were found by comparing with the reference software on the same frame: (1) the generic negative
   profiles use a log curve over a fixed 1.9 D range (`t_min` 0.012 / 0.015), so on a thin
@@ -1056,7 +1055,7 @@ the painted mask and the brush outline while editing. IR Dust's shape mask row i
 **Shelved by the user** after testing: Detection and Defect size make it erratic
 (non-monotonic, 19 % of the frame and 105 s at Detection 15) and the overview preview
 finds almost nothing (spec §4e has the measurements, causes and a redesign plan). Do not
-resume unless the user asks. Commit `87ddf35` holds this version; it was not pushed when
+resume unless the user asks. Commit `65b7388` holds this version; it was not pushed when
 shelved.
 
 

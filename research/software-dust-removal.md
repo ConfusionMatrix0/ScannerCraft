@@ -344,7 +344,7 @@ rounded and clamped to 0–65535. Later pieces see earlier repairs.
 
 The user found that moving Detection or Defect size makes the §4d filter behave
 erratically. Measured on Test Image 1 (Kentmere 400, 1600 ppi, RAW, `scannercraft-cli
-process --keep-raw --soft-dust`), the build of commit `87ddf35`:
+process --keep-raw --soft-dust`), the build of commit `65b7388`:
 
 | Detection (size 3) | Defect pixels | Time |
 |---|---|---|
@@ -405,12 +405,12 @@ range and the preview path were not tested.
 - **Later, if rules stay brittle:** a learned per-component decision on these features,
   or a small segmentation network trained on synthetic dust over clean frames.
 
-**State of the code:** commit `87ddf35` contains the §4d filter and its wiring (raw-scan
+**State of the code:** commit `65b7388` contains the §4d filter and its wiring (raw-scan
 detection, Auto polarity, `dpi` scaling). The patch-copy fill (step 9) worked well and is
 worth keeping in any redesign.
 
 **Reverted, 2026-11-26 (user's decision):** `imgproc::softdust` was temporarily
-reverted to §3–4 (`da4818d`) while the redesign below (§4f) was built.
+reverted to §3–4 (`d72d474`) while the redesign below (§4f) was built.
 
 ## 4f. Redesigned detector and fill (Rust `imgproc::softdust`), 2026-11-26 [I] / [HW]
 
