@@ -52,10 +52,11 @@ pub struct Prefs {
     pub loupe_on: bool,
     /// The Loupe shows the Magnify view (true) or the Measure view (false).
     pub loupe_magnify: bool,
-    /// When a frame has Software Dust Removal in Mark mode, switch it to Correct on scan.
+    /// When a frame has IR Dust or Software Dust in Mark mode, switch it to Correct before
+    /// it is scanned or saved (infrared dust removal spec §10).
     /// Read from the earlier key name too, so existing preferences keep their value.
     #[serde(alias = "auto_soft_dust_correct_on_scan")]
-    pub auto_soft_dust_correct_on_scan: bool,
+    pub dust_marks_to_correct_on_save: bool,
     /// Which corners of each frame show the frame number badge.
     pub frame_number_corners: FrameNumberCorners,
     /// Auto-generated frame filename pattern (Options ▸ Frame Naming).
@@ -90,7 +91,7 @@ impl Default for Prefs {
             loupe_zoom: DEFAULT_LOUPE_ZOOM,
             loupe_on: false,
             loupe_magnify: false,
-            auto_soft_dust_correct_on_scan: true,
+            dust_marks_to_correct_on_save: true,
             frame_number_corners: FrameNumberCorners::default(),
             raw_white_balance: crate::state::RawWhiteBalance::default(),
             use_embedded_profile: true,
@@ -556,9 +557,10 @@ mod tests {
     }
 
     #[test]
-    fn prefs_from_earlier_builds_keep_the_soft_dust_setting() {
+    fn prefs_from_earlier_builds_keep_the_dust_marks_setting() {
+        assert!(Prefs::default().dust_marks_to_correct_on_save);
         let p: Prefs = ron::from_str("(auto_soft_dust_correct_on_scan: false)").unwrap();
-        assert!(!p.auto_soft_dust_correct_on_scan);
+        assert!(!p.dust_marks_to_correct_on_save);
     }
 
     #[test]

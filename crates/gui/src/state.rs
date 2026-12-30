@@ -1114,6 +1114,20 @@ impl Default for FrameSettings {
 }
 
 impl FrameSettings {
+    /// Switch dust removal from Mark to Correct, so that a saved picture is repaired and not
+    /// painted with marks. Returns true when something changed.
+    pub fn dust_marks_to_correct(&mut self) -> bool {
+        let ir = self.active(Tool::IrDust) && self.dust_mode == DustMode::Mark;
+        let soft = self.active(Tool::SoftDust) && self.soft_dust_mode == SoftDustMode::Mark;
+        if ir {
+            self.dust_mode = DustMode::Correct;
+        }
+        if soft {
+            self.soft_dust_mode = SoftDustMode::Correct;
+        }
+        ir || soft
+    }
+
     /// True when `t` is in this frame's stack and switched on.
     pub fn active(&self, t: Tool) -> bool {
         self.tools.contains(&t) && self.enabled(t)
@@ -2170,6 +2184,37 @@ impl Orientation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_dust_tools_switch_from_mark_to_correct() {
+        let marked = |tools: Vec<Tool>| FrameSettings {
+            tools,
+            dust_mode: DustMode::Mark,
+            soft_dust_mode: SoftDustMode::Mark,
+            ..Default::default()
+        };
+        let mut s = marked(vec![Tool::IrDust, Tool::SoftDust]);
+        assert!(s.dust_marks_to_correct());
+        assert_eq!(s.dust_mode, DustMode::Correct);
+        assert_eq!(s.soft_dust_mode, SoftDustMode::Correct);
+        assert!(!s.dust_marks_to_correct(), "nothing left to change");
+
+        // a tool that is not in use, or is switched off, keeps its mode
+        let mut s = marked(vec![Tool::IrDust]);
+        assert!(s.dust_marks_to_correct());
+        assert_eq!(s.dust_mode, DustMode::Correct);
+        assert_eq!(s.soft_dust_mode, SoftDustMode::Mark);
+        let mut s = marked(vec![Tool::IrDust]);
+        s.dust_on = false;
+        assert!(!s.dust_marks_to_correct());
+        assert_eq!(s.dust_mode, DustMode::Mark);
+
+        // Lighten only repairs the picture, so it stays
+        let mut s = marked(vec![Tool::IrDust]);
+        s.dust_mode = DustMode::LightenOnly;
+        assert!(!s.dust_marks_to_correct());
+        assert_eq!(s.dust_mode, DustMode::LightenOnly);
+    }
 
     #[test]
     fn orientation_inverse_undoes_every_turn() {

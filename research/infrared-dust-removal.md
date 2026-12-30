@@ -553,6 +553,13 @@ dips over `-N..=N`, accepting an interior peak `≥ 1.15 × median`. On the E100
 it recovers **(+3, +1)** cleanly; only if both NCC and dust-speck correlation fail (e.g. a
 spotless slide) does the pipeline fall back to `(0, 0)`.
 
+**Marks are not saved (our choice) [V].** Mark paints the detected defects red to help with
+tuning. Just before a frame is scanned or saved, the app switches Mark to Correct, for IR Dust
+and Software Dust alike, in the saved frame and in the panel. Correct and Lighten only are left
+as they are. The user can turn this off in Options, and the marks are then saved. (Until
+2026-12-29 only Software Dust was switched, and infrared marks ended up in saved files.) RAW files
+are saved unprocessed and never contain marks.
+
 **No-offset fallback (our choice) [I].** The reference software does not run the filter until an
 offset exists (§1 step 1). Ours does not fail the scan either. When both §1 and the dust-speck
 fallback find no offset, the pipeline runs dust removal with offset (0, 0), records the

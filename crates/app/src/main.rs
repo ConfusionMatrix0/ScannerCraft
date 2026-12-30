@@ -15,7 +15,11 @@ use scanner_core::Source;
 use scanners::{Request, ScannerBackend, select};
 
 #[derive(Parser)]
-#[command(version, about = "ScannerCraft film scanning and image processing")]
+#[command(
+    name = "scannercraft-cli",
+    version,
+    about = "ScannerCraft film scanning and image processing"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,

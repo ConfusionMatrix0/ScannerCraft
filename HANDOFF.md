@@ -3,7 +3,8 @@
 **State.** Everything is on `main` of the repository `ScannerCraft`, created on 2026-12-29 with
 a rewritten history (new account name everywhere, so commit hashes differ from older copies).
 The private predecessor `epson-scanner-project` stays as it was; do not push to it or merge from
-it. The GitHub runs named below ran there. Version still 0.1.0, nothing published.
+it. The GitHub runs named below ran there, except where the text says otherwise. Version still
+0.1.0, nothing published.
 Release steps: [packaging guide](packaging/README.md#release-checklist).
 
 **0.1.0 is prepared, not published:** `RELEASE-NOTES.md` is written and the Flatpak metadata
@@ -35,6 +36,14 @@ packages, because of the LGPL camera RAW decoder); code signing; a scanner sessi
   all three jobs at a Clippy rule new in Rust 1.101. Both are fixed: on `614298a` CI passed on
   Linux (369 tests), macOS (369) and Windows (372), and the Windows release build made the zip
   and, for the first time, the installer. Nobody has run that installer yet.
+- [V] **First builds in the new repository (2026-12-29, `332fc38`):** CI and the Windows, Linux
+  and macOS release builds passed. The Windows zip and the Linux tarball were unpacked and
+  opened real scans (Linux in WSL); the macOS image was only inspected. The Flatpak has not
+  been built since its app ID changed.
+- [V] **Infrared dust marks were saved into pictures.** Saving switched only Software Dust from
+  Mark to Correct. IR Dust is now switched too (`FrameSettings::dust_marks_to_correct`,
+  infrared dust removal spec §10). Found in `testdata/fullbed-scan/Image 12.dng`. Checked on
+  saved files of two real scans, not by clicking through the app.
 - [V] **Decoder plug-ins** are not looked up in the working directory, above an installed copy
   or in drive-root folders on Windows (file input spec §4.1).
 - [V] **Packages:** `THIRD-PARTY-LICENSES.txt` (`tools/third_party_licenses.py`), our own

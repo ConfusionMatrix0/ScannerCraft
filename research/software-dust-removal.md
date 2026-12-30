@@ -476,7 +476,8 @@ clamped to 16-bit unsigned (`0..=65535`).
    mode, core defect pixels are painted bright red/magenta (`[65535, 0, 16384]` RGB;
    `65535` grey) and the `Extension` dilation halo (`round(extension·s)` px around the
    core) is painted warm amber (`[65535, 42000, 0]` RGB; `52000` grey) so the `Extension`
-   slider gives live visual feedback.
+   slider gives live visual feedback. Mark is switched to Correct before a frame is scanned
+   or saved (infrared dust removal spec §10).
 8. **Preview resolution rule.** On downscaled previews (`scale < 0.85`), the GUI skips
    Software Dust and shows a panel notice ("Zoom in to 1:1 to preview Software Dust (runs
    on the final scan)."). 1:1 zoom previews and final scans run the full filter.

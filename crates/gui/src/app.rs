@@ -638,7 +638,7 @@ pub struct App {
     /// Sharpening loupe magnification (Preferences).
     loupe_zoom: f32,
     /// Automatically flip Software Dust Removal from Mark → Correct on scan.
-    auto_soft_dust_correct_on_scan: bool,
+    dust_marks_to_correct_on_save: bool,
     /// Which corners of each frame display the frame number badge.
     frame_number_corners: crate::state::FrameNumberCorners,
     /// Auto-generated frame filename pattern (Options ▸ Frame Naming).
@@ -927,7 +927,7 @@ impl App {
             loupe_tools_prev: false,
             loupe_dismissed: false,
             loupe_before_tools: None,
-            auto_soft_dust_correct_on_scan: true,
+            dust_marks_to_correct_on_save: true,
             frame_number_corners: crate::state::FrameNumberCorners::default(),
             frame_naming: crate::state::FrameNaming::default(),
             options_tab: 0,
@@ -981,7 +981,7 @@ impl App {
             *crate::persist::LOUPE_ZOOM_RANGE.start(),
             *crate::persist::LOUPE_ZOOM_RANGE.end(),
         );
-        app.auto_soft_dust_correct_on_scan = prefs.auto_soft_dust_correct_on_scan;
+        app.dust_marks_to_correct_on_save = prefs.dust_marks_to_correct_on_save;
         app.frame_number_corners = prefs.frame_number_corners;
         app.frame_naming = prefs.frame_naming;
         app.raw_white_balance = prefs.raw_white_balance;
@@ -2224,21 +2224,14 @@ impl App {
         } else {
             vec![(self.active, self.frames[self.active].clone())]
         };
-        if self.auto_soft_dust_correct_on_scan {
-            let mut flipped = false;
+        if self.dust_marks_to_correct_on_save {
             for (idx, f) in &mut frames {
-                if f.settings.active(Tool::SoftDust)
-                    && f.settings.soft_dust_mode == crate::state::SoftDustMode::Mark
-                {
-                    f.settings.soft_dust_mode = crate::state::SoftDustMode::Correct;
+                if f.settings.dust_marks_to_correct() {
                     if let Some(live_f) = self.frames.get_mut(*idx) {
-                        live_f.settings.soft_dust_mode = crate::state::SoftDustMode::Correct;
+                        live_f.settings.dust_marks_to_correct();
                     }
-                    flipped = true;
+                    self.dirty = true;
                 }
-            }
-            if flipped {
-                self.dirty = true;
             }
         }
         let mut output = self.output.clone();
@@ -4690,11 +4683,11 @@ impl App {
                 }
             });
         ui.end_row();
-        ui.label("Software Dust");
+        ui.label("Dust removal");
         changed |= ui
             .checkbox(
-                &mut self.auto_soft_dust_correct_on_scan,
-                "Switch from Mark to Correct when scanning",
+                &mut self.dust_marks_to_correct_on_save,
+                "Switch from Mark to Correct when scanning or saving",
             )
             .changed();
         ui.end_row();
@@ -4838,7 +4831,7 @@ impl App {
                 .loupe_before_tools
                 .map_or(self.loupe_magnify, |(_, m)| m),
             loupe_zoom: self.loupe_zoom,
-            auto_soft_dust_correct_on_scan: self.auto_soft_dust_correct_on_scan,
+            dust_marks_to_correct_on_save: self.dust_marks_to_correct_on_save,
             frame_number_corners: self.frame_number_corners,
             frame_naming: self.frame_naming.clone(),
             raw_white_balance: self.raw_white_balance,

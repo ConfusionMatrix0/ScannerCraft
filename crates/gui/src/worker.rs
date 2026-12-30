@@ -2446,6 +2446,56 @@ mod tests {
         .1
     }
 
+    /// Infrared dust marks reach the file in Mark mode, and no longer do after the switch
+    /// the app makes before it saves. Raw files are saved unprocessed, so they never have any.
+    #[test]
+    fn dust_marks_are_not_saved_after_the_switch_to_correct() {
+        for (depth, file_type) in [
+            (Depth::Bits48, FileType::Tiff),
+            (Depth::Bits48, FileType::Dng),
+            (Depth::To24, FileType::Tiff),
+            (Depth::Raw48, FileType::Tiff),
+        ] {
+            for switch in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut e = export_fixture(dir.path(), depth, file_type, true, 0.0);
+                // three opaque specks inside both frames
+                let mut ir = vec![40000u16; 240 * 160];
+                for (cx, cy) in [(50usize, 40usize), (80, 60), (100, 70)] {
+                    for y in cy - 5..cy + 5 {
+                        ir[y * 240 + cx - 5..y * 240 + cx + 5].fill(300);
+                    }
+                }
+                e.ir = Some(Arc::new(Image16::from_vec(240, 160, 1, ir).unwrap()));
+                for (_, f) in &mut e.frames {
+                    f.settings.dust_mode = crate::state::DustMode::Mark;
+                    if switch {
+                        assert!(f.settings.dust_marks_to_correct());
+                    }
+                }
+                for p in export_paths(e) {
+                    let im = fileout::load_tiff16(&p).unwrap();
+                    if im.channels() != 3 {
+                        continue; // the infrared plane saved beside a raw file
+                    }
+                    let red = im
+                        .data()
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .filter(|[r, g, b]| *r > 55000 && *g < 8000 && *b < 8000)
+                        .count();
+                    let name = p.display();
+                    if switch || depth.is_raw() {
+                        assert_eq!(red, 0, "{name}: marks were saved");
+                    } else {
+                        assert!(red > 20, "{name}: the test sees no marks ({red})");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_error_names_each_cause_once() {
         let e = anyhow::Error::new(filein::Error::Io(std::io::Error::other("disk is gone")))

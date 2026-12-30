@@ -18,7 +18,8 @@ without the scanner.
   and 100, Provia 100F and Astia 100F.
 - **Remove dust.** IR Dust uses the infrared channel and can clean a negative without
   inverting it. Software Dust works without infrared, for example on silver-based
-  black-and-white film.
+  black-and-white film. Both can mark the dust in the preview; when you save, the dust is
+  removed instead.
 - **Edit.** Levels, curves, highlights and shadows, black-and-white mix, sharpening, grain
   reduction and spot retouching, with undo and presets.
 - **Merge exposures.** Exposure Merge adds a second, longer exposure to recover detail in
