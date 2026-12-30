@@ -1358,9 +1358,12 @@ impl App {
                             if menu_item(ui, q_label).clicked() {
                                 self.frames[idx].queued = !queued;
                                 self.status = if self.frames[idx].queued {
-                                    format!("Added Frame {} to Job Queue.", idx + 1)
+                                    format!("Frame {} is ticked in the Job Manager.", idx + 1)
                                 } else {
-                                    format!("Removed Frame {} from Job Queue.", idx + 1)
+                                    format!(
+                                        "Frame {} is no longer ticked in the Job Manager.",
+                                        idx + 1
+                                    )
                                 };
                                 close = true;
                             }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 mod app;
 mod build;
+mod films;
 mod history;
 mod icons;
 mod logging;

@@ -318,8 +318,8 @@ spec §5.4). Leaving film border or holder inside the frame changes the result.
 
 ### 3.6a Frame sorting (numbering order) [V]
 
-**Setting:** Options ▸ Automatic ▸ **Frame Sorting**: a row of eight exclusive icon
-buttons; Options ▸ Special has a two-button version (TBLR, LRTB). The value is one integer
+**Setting:** Preferences ▸ Automatic ▸ **Frame Sorting**: a row of eight exclusive icon
+buttons; Preferences ▸ Special has a two-button version (TBLR, LRTB). The value is one integer
 in the global options, written by the button's id. The button order (left to right) and
 the ids are:
 

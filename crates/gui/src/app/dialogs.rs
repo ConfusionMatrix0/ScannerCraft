@@ -23,6 +23,12 @@ impl App {
             .resizable(false)
             .default_width(420.0)
             .show(ctx, |ui| {
+                ui.colored_label(
+                    panels::NOTE_TEXT,
+                    "Still in development: this saves an ICC profile, but ScannerCraft does not \
+                     use it for your scans yet.",
+                );
+                ui.add_space(4.0);
                 ui.weak(
                     "Align the active frame with your scanned IT8.7 target (grid overlay is shown on the preview).",
                 );

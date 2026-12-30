@@ -341,7 +341,7 @@ impl FilmBase {
     pub fn source_label(&self) -> String {
         match self.source {
             BaseSource::Auto { sides: 0 } | BaseSource::AutoPending if self.value.is_none() => {
-                "Not found: using the frame".into()
+                "measured from the picture".into()
             }
             BaseSource::Auto { sides } => format!(
                 "Auto ({} reading{}, {sides} side{})",
@@ -365,7 +365,7 @@ impl FilmBase {
         }
     }
 
-    /// Amber state: Auto found nothing, so the in-frame estimate is used.
+    /// Auto found no bare film, so the in-frame estimate is used.
     pub fn not_found(&self) -> bool {
         self.is_auto() && self.value.is_none()
     }

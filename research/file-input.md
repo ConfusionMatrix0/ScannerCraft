@@ -223,7 +223,7 @@ decoder.
   4. Color calibration matrix (`Cam -> XYZ -> Linear sRGB`), **without** sRGB gamma encoding.
   5. Quantize linear `[0.0, 1.0]` floats to `u16` (`(v.clamp(0.0, 1.0) * 65535.0).round() as u16`)
      and write a 16-bit uncompressed RGB TIFF (preserving `Make` and `Model` tags).
-- **White balance choice (desktop app, 2026-11-28, Q2).** Options ▸ File Input ▸ **Camera RAW
+- **White balance choice (desktop app, 2026-11-28, Q2).** Preferences ▸ File Input ▸ **Camera RAW
   white balance**: *As Shot* (default) or *None (Unity)*. Stored in `prefs.ron` as
   `raw_white_balance` (missing key: As Shot). The value goes with each open request to the
   decoder registry and reaches a plugin manifest's `{wb}` argument as `as-shot` / `unity`.
@@ -298,7 +298,7 @@ above.
   writes) open in-process without `scannercraft-raw-decoder`. **Implemented 2026-11-28**
   (§3.2a).
 - **Q2 → decided: yes.** The camera RAW white-balance mode (`as-shot` or `unity`) is a setting
-  in the GUI's Options dialog, passed to the companion decoder. **Implemented 2026-11-28**
+  in the GUI's Preferences window, passed to the companion decoder. **Implemented 2026-11-28**
   (§5 "White balance choice").
 - **Q3 → decided: yes.** An ICC profile embedded in an opened file is kept with the loaded
   image and offered as the input profile for color management, like the reference software's "use

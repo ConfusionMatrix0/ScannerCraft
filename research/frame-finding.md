@@ -204,7 +204,7 @@ to open light:
    3 × the dark floor and below open light), so 35 mm sprocket holes and the film rebate
    are left out. If that run is under half the strip width, the strip width is used.
 
-   5a. **Aspect-ratio check** (our addition; tolerance in Options ▸ "Aspect ratio
+   5a. **Aspect-ratio check** (our addition; tolerance in Preferences ▸ "Aspect ratio
    tolerance", default 5 % [I]). Frames on one strip share their size across it, which
    the film format sets: 24 mm for 35 mm and 35 mm half-frame (frame length < 40 mm),
    56 mm for 120 film, or the custom size's "across" value. The reference size across is:
@@ -388,7 +388,7 @@ measure and cancel the peg-hole play), plus holder-specific ID holes:
 **Purpose:** once a zoomed-in prescan (or zoomed-in crop of an opened file) is available,
 locate the four straight picture boundaries (top, bottom, left, right) and solve for the
 shared tilt angle and frame rectangle, applied on demand via **Auto Fit** (tool strip) or
-**Frame ▸ Fit & Straighten Frame**.
+**Frame ▸ Auto Fit**.
 
 **Algorithm (`imgproc::frames::fit_zoomed_frame`):**
 1. Box-average the zoomed crop to at most **480 px** on its long side; compute per-pixel
@@ -428,7 +428,7 @@ shared tilt angle and frame rectangle, applied on demand via **Auto Fit** (tool 
    - Sum the step-normalized edge sharpness across all detected sides; angles within
      $\pm 0.05^\circ$ of zero snap to $0^\circ$.
 5. Re-evaluate the four sides at the optimum angle $\theta^*$ using the updated central 70 %
-   bands, apply the configurable per-side **Auto Fit inset** (Options ▸ Automatic ▸
+   bands, apply the configurable per-side **Auto Fit inset** (Preferences ▸ Automatic ▸
    *Auto Fit: Inset*, default **0.5 %** per side, −20 to +20 %; a negative value is an
    outset), clamp any rotated corner to stay inside
    the zoomed crop, and map the resulting oriented rectangle back to full-source normalized

@@ -333,7 +333,7 @@ ScannerCraft does the same.
 Our addition (the reference software has no such mode). It was called Tablet Mode before.
 
 - **Turning it on and off:** the **Touch** button at the very bottom of the left tool
-  strip (the Loupe button sits above it), or Options ▸ Touchscreen Mode. The setting is
+  strip (the Loupe button sits above it), or Preferences ▸ Touchscreen Mode. The setting is
   saved with the preferences and survives a restart; preferences written under the old
   name keep their value.
 - **What it does:** the whole interface is drawn at a zoom factor of **1.3** [our choice]:
@@ -349,7 +349,7 @@ Our addition (the reference software has no such mode). It was called Tablet Mod
   toggles (status bar Show / Set / film base, Histogram pipettes, Portrait / Landscape)
   28 × 26 points (22 × 20); the Job Manager's up / down arrows at least 26 × 22 points. Compact text buttons (the Job
   Manager's All, None and Batch Scan, the Clear / Undo Last buttons of the retouch and
-  dust tools, Edit / Save Custom Profile) are drawn at normal button height.
+  dust tools, the profile editor buttons) are drawn at normal button height.
 - **The preview stays sharp:** prescans and zoom previews are requested at the
   resolution of the screen's physical pixels, which already includes the zoom factor
   (ui spec §2.2), so enlarging the interface does not soften the image. The preview area

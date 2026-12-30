@@ -11,8 +11,27 @@ A small update that fixes custom film profiles and the information written into 
   another scanner keep their own name and are no longer marked as Epson scans. Negatives without
   a chosen film no longer get the film name `Other Other <Standard>`.
 - **Color depth menu:** the 16-bit options say "(B&W)".
+- **Choosing a film:** the Negative panel now lists color and black-and-white films together.
+  If the film and the color depth don't match, ScannerCraft changes the other one and tells you.
+  "Other / Other / `<Standard>`" is now called "Generic color film".
+- **Film base:** a **Pick** button in the Negative panel lets you click bare film to set it.
+- **Expert Settings:** Output in pixels is right when Zoom % is not 100.
+- **Scanner Status** says "No scanner" when none is connected, and shows a progress bar only while
+  something is running.
+- **Clearer names:**
+
+  | New | Before |
+  |---|---|
+  | Auto Levels (top bar) | Auto |
+  | Remove color cast | CCR |
+  | Film Exposure (Negative panel) | Exposure |
+  | Negative Profile Editor, Slide Profile Editor | Edit / Save Custom Profile |
+  | Resolution | Preset and Res. |
+  | Auto Fit (Frame menu) | Fit & Straighten Frame |
+  | Preferences (window) | Options |
+
 - **Help ▸ Shortcuts** explains each shortcut in plain words.
-- Clearer wording in several messages and tips.
+- More tips, and clearer wording in several messages.
 
 ### Updating
 

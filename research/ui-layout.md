@@ -404,7 +404,7 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
     Tools ▸ Filters ▸ Curves open the Curves panel; its layout and gestures are in the curves spec
     (`curves-tool.md` §2).
   - **Job Manager header:** a **Frame Naming** button (a tag icon) right of Batch Scan
-    opens the Frame Naming fields of Options in a popup (our addition, 2026-11-28).
+    opens the Frame Naming fields of Preferences in a popup (our addition, 2026-11-28).
   - **Histogram look (2026-11-28):** the Input Histogram's plot and the Curves graph share
     one soft fill: each of 256 bins the mean of its five neighbours, over the largest,
     square-rooted (times the Input Histogram's height scale), as one filled area at 27 %
@@ -444,12 +444,21 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
   cancelling stops at the next data block.
 - **Scanner Status:** thumbnail, "<ppi> PPI → <file>", k/n counter, moving busy bar,
   progress bar with percent, status text (Calibrating, Scanning Image (p%), Processing,
-  Finished, Cancelled), a cancel button that becomes "show the file" when done.
-- **Scan Dimensions Res.:** a slider over 150 … 6400 ppi (22 steps) with the value and the
-  file size beside it, in binary MB at the output depth (3 bytes per pixel for 48 → 24).
+  Finished, Cancelled), a cancel button that becomes "show the file" when done. Before anything
+  has run there is no progress bar, only "Ready", "No scanner" or "Scanner not supported yet".
+  The app looks at the system's device list every 4 s for this, not while a scan runs, and sends
+  nothing to a scanner. For an opened file the panel is called "Status" and says none of these.
+- **No scanner:** a scan without one ends with "No supported scanner found. Check the cable and
+  power. Then use Image ▸ Scanner ▸ Refresh devices." Scanners we only recognize are listed as
+  "Recognized, scanning not supported yet".
+- **Scan Dimensions ▸ Resolution:** one setting on two lines. First the list of common
+  resolutions, a typed box and the unit; below it a slider over 150 … 6400 ppi (22 steps) with
+  the file size beside it, in binary MB at the output depth (3 bytes per pixel for 48 → 24).
+- **Scan Dimensions ▸ Expert Settings:** Output is Input × Zoom %, both measured at the chosen
+  resolution, also in pixels. Input, Zoom % and Output have tips.
 - **Panels as in §3a "Panel contents observed":** the Densitometer's contents are in the
-  Loupe and the preview status bar instead (ui spec §5a); Negative (Vendor, Type, ISO/ASA,
-  neutral entries only until film profiles exist; CCR and Auto; Exposure, Tolerance);
+  Loupe and the preview status bar instead (ui spec §5a); Negative (Vendor, Type, ISO/ASA;
+  Remove color cast and Auto; Film Exposure, Tolerance; Film base with a Pick button);
   Picture settings with N buttons; Input Histogram (grey/R/G/B buttons, filled plot,
   Shadow / Highlight, Color Cast Removal, Auto); Unsharp Masking (Full / 1:1 / HQ,
   Presets of our own, Power, Radius, Threshold); IR dust removal (Full / 1:1 / HQ, Mode,
@@ -463,6 +472,23 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
 - **Descriptive names** replace trademarks: Negative (negative conversion), IR Dust and Scratch
   Removal (infrared dust removal), Software Dust Removal (software dust removal), Shadow Recovery (shadow recovery), Grain Reduction
   (Grain reduction), Exposure Merge (Multi-Exposure), USM kept as the generic term.
+- **One name for one thing (approved by the user, 2026-12-30).** Where the observed layout in §3a
+  uses other words, these are ours:
+  | Ours | Instead of |
+  |---|---|
+  | Auto Levels, Auto Levels and Color Cast, Reset Auto Levels | Auto, Auto CCR, Reset Auto (top bar, Edit ▸ Auto Adjust, shortcuts); "Auto" in the Negative panel keeps its name |
+  | Remove color cast | CCR |
+  | Film Exposure | Exposure in the Negative panel |
+  | Negative Profile Editor, Slide Profile Editor | Custom … Profile, Edit / Save Custom Profile |
+  | Auto Fit | Fit & Straighten Frame |
+  | Preferences | Options |
+  | Job Manager | Job Queue |
+  | Resolution | Preset and Res. |
+  | Midtones (S and H have tips) | the unnamed field under the Input Histogram |
+- **Tips that explain:** New Frame and Draw Frame have tips. The Presets and Frame Sets submenus
+  begin with a line that says what they hold (one frame's settings; all frames with their
+  positions), because a submenu opens before a tip can show. Delete All says that Undo brings the frames back. The IT8
+  window says that the profile is not used for scans yet.
 - **Icons:** our own vector drawings (`gui::icons`).
 - **Find Frames:** Frame ▸ Find Frames ▸ All frames (Ctrl+F), the film-format entries
   (35 mm, 6×4.5 to 6×17), sheet film 4×5 and 8×10 inch, and a custom size; runs
@@ -472,7 +498,7 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
   side midpoints, frames spec §3.5); dragging one turns the frame about its centre and
   shows the angle. Corners resize two edges and sides one, also on a turned frame. The
   scan reads the turned frame's bounding box and straightens it to the frame's own size.
-- **Options (Edit ▸ Preferences, Ctrl+,), reorganised 2026-11-28:** a fixed-width window
+- **Preferences (Edit ▸ Preferences, Ctrl+,), reorganised 2026-11-28:** a fixed-width window
   (520 px) with a tab row (Automatic · Frame Naming · Interface · File Input · File
   Output), one line saying what the page is for, and a two-column grid (labels at least
   150 px wide). **Automatic:** **Frame Sorting** as eight picture buttons (six small frames,

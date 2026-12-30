@@ -76,6 +76,31 @@ pub trait ScannerBackend {
     ) -> Result<Image16>;
 }
 
+/// No scanner that can scan is connected, or not the named one.
+#[derive(Debug)]
+pub struct NoScanner(Option<&'static str>);
+
+impl std::fmt::Display for NoScanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "No {} found. Check the cable and power.",
+            self.0.unwrap_or("supported scanner")
+        )
+    }
+}
+
+impl std::error::Error for NoScanner {}
+
+#[cfg(test)]
+#[test]
+fn a_missing_scanner_is_explained() {
+    assert_eq!(
+        NoScanner(None).to_string(),
+        "No supported scanner found. Check the cable and power."
+    );
+}
+
 /// Resolve a CLI model or the single scan-ready device. Unimplemented
 /// profiles fail before enumeration and never fall through to a different brand.
 pub fn select(name: Option<&str>) -> Result<Device> {
@@ -95,12 +120,7 @@ pub fn select(name: Option<&str>) -> Result<Device> {
     let mut candidates = discover()?.into_iter().filter(|d| {
         d.model().capabilities.is_some() && wanted.is_none_or(|m| m.key == d.model().key)
     });
-    let first = candidates.next().ok_or_else(|| {
-        anyhow::anyhow!(
-            "No {} connected. Check the device list.",
-            wanted.map_or("scan-ready scanner", |m| m.name)
-        )
-    })?;
+    let first = candidates.next().ok_or(NoScanner(wanted.map(|m| m.name)))?;
     ensure!(
         candidates.next().is_none(),
         "Multiple scanners available. Select an individual unit in Image > Scanner."

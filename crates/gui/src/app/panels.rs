@@ -6,6 +6,7 @@
 //! whether it is in that frame's stack at all (frames/prescan spec §2.5).
 
 use super::*;
+use crate::{films, scanner};
 
 /// Output resolutions offered by the Res. slider (ppi).
 const OUTPUT_PPI: &[u32] = &[
@@ -294,9 +295,9 @@ pub(super) fn slider_row_def(
 ) -> egui::Response {
     let sp = ui.spacing().item_spacing.x;
     let lbl_w = if ui.spacing().interact_size.y > 24.0 {
-        86.0
+        90.0
     } else {
-        76.0
+        80.0
     };
     let box_w = if ui.spacing().interact_size.y > 24.0 {
         52.0
@@ -1085,7 +1086,7 @@ impl App {
                 self.image_dimension_rows(ui);
             } else {
                 // Preset resolution + typed PPI/PPCM box (TC-07, screenshot 08)
-                ui.label("Preset");
+                ui.label("Resolution");
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("res_preset")
                         .selected_text(format!("{} ppi", self.output.ppi))
@@ -1121,8 +1122,8 @@ impl App {
                         });
                 });
                 ui.end_row();
-                // Res.: a slider over the listed resolutions, value and file size beside it
-                ui.label("Res.");
+                // the same value as a slider over the listed resolutions, file size beside it
+                ui.label("");
                 ui.horizontal(|ui| {
                     let mut idx = OUTPUT_PPI
                         .iter()
@@ -1136,7 +1137,6 @@ impl App {
                     {
                         self.output.ppi = OUTPUT_PPI[idx];
                     }
-                    ui.label(format!("{}ppi", self.output.ppi));
                     if let Some((w, h, uncomp, est, is_est)) = self.output_size() {
                         let txt = if is_est {
                             format!("~{}", human_mib(est))
@@ -1204,16 +1204,12 @@ impl App {
                     _ => val / ppi.max(1) as f32,
                 };
                 let dec = if dim_unit == 3 { 0 } else { 2 };
-                let eff_ppi = ((self.output.ppi as f32) * (self.output.zoom_pct / 100.0))
-                    .round()
-                    .clamp(50.0, 6400.0) as u32;
-
                 let mut in_w = to_unit(in_w_in, self.output.ppi);
                 let mut in_h = to_unit(in_h_in, self.output.ppi);
                 let mut zoom_w = self.output.zoom_pct;
                 let mut zoom_h = self.output.zoom_pct;
-                let mut out_w = to_unit(in_w_in * (self.output.zoom_pct / 100.0), eff_ppi);
-                let mut out_h = to_unit(in_h_in * (self.output.zoom_pct / 100.0), eff_ppi);
+                let mut out_w = to_unit(in_w_in * (self.output.zoom_pct / 100.0), self.output.ppi);
+                let mut out_h = to_unit(in_h_in * (self.output.zoom_pct / 100.0), self.output.ppi);
                 let mut in_changed = false;
                 let mut zoom_changed = None;
                 let mut out_changed = None;
@@ -1223,9 +1219,16 @@ impl App {
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         ui.label("");
-                        ui.weak("Input");
-                        ui.weak("Zoom %");
-                        ui.weak("Output");
+                        ui.weak("Input")
+                            .on_hover_text("The size of the frame on the film or original");
+                        ui.weak("Zoom %").on_hover_text(
+                            "Enlarges the scan: 200 % gives twice as many pixels in each \
+                             direction, 100 % is the chosen resolution",
+                        );
+                        ui.weak("Output").on_hover_text(
+                            "The size of the saved picture at the chosen resolution. Changing it \
+                             changes Zoom %",
+                        );
                         ui.label("");
                         ui.end_row();
 
@@ -1650,7 +1653,7 @@ impl App {
         });
         ui.add_space(4.0);
         if ui
-            .add(small_btn(touch(ui), "Edit / Save Custom Profile…"))
+            .add(small_btn(touch(ui), "Slide Profile Editor…"))
             .on_hover_text(
                 "View, tune, or create a custom slide film dye profile, saved to slides.filmdb in the ScannerCraft settings folder",
             )
@@ -1662,70 +1665,14 @@ impl App {
 
     fn negative_panel(&mut self, ui: &mut egui::Ui) {
         let mut remeasure = false;
+        let mut note = None;
         let db = self.film_db.clone();
+        // an ordinary opened file cannot be saved as color RAW
+        let raw_color_ok = self.source_kind() != SourceKind::File;
         self.edit_settings(|s| {
-            let src = build::SCANNER_SOURCE;
-            // Filter film profiles by B&W vs Color based on the selected bit depth:
-            // 16-bit / 8-bit greyscale depths show B&W profiles only; 64/48/24-bit show color only.
-            let want_mono = s.depth.is_gray();
-            let matches_cat = |v: &str, b: &str, t: &str| {
-                db.get(src, v, b, t)
-                    .is_some_and(|p| p.is_monochrome == want_mono)
-            };
-            let filter_vendors = || -> Vec<&str> {
-                let all = db.vendors(src);
-                let filtered: Vec<&str> = all
-                    .iter()
-                    .copied()
-                    .filter(|&v| {
-                        db.brands(src, v).into_iter().any(|b| {
-                            db.film_types(src, v, b)
-                                .into_iter()
-                                .any(|t| matches_cat(v, b, t))
-                        })
-                    })
-                    .collect();
-                if filtered.is_empty() { all } else { filtered }
-            };
-            let filter_brands = |v: &str| -> Vec<&str> {
-                let all = db.brands(src, v);
-                let filtered: Vec<&str> = all
-                    .iter()
-                    .copied()
-                    .filter(|&b| {
-                        db.film_types(src, v, b)
-                            .into_iter()
-                            .any(|t| matches_cat(v, b, t))
-                    })
-                    .collect();
-                if filtered.is_empty() { all } else { filtered }
-            };
-            let filter_isos = |v: &str, b: &str| -> Vec<&str> {
-                let all = db.film_types(src, v, b);
-                let filtered: Vec<&str> = all
-                    .iter()
-                    .copied()
-                    .filter(|&t| matches_cat(v, b, t))
-                    .collect();
-                if filtered.is_empty() { all } else { filtered }
-            };
-
-            let vendors = filter_vendors();
-            if !vendors.is_empty() && !vendors.contains(&s.neg_vendor.as_str()) {
-                s.neg_vendor = vendors[0].to_string();
-                remeasure = true;
-            }
-            let brands = filter_brands(&s.neg_vendor);
-            if !brands.is_empty() && !brands.contains(&s.neg_type.as_str()) {
-                s.neg_type = brands[0].to_string();
-                remeasure = true;
-            }
-            let isos = filter_isos(&s.neg_vendor, &s.neg_type);
-            if !isos.is_empty() && !isos.contains(&s.neg_iso.as_str()) {
-                s.neg_iso = isos[0].to_string();
-                remeasure = true;
-            }
-
+            note = films::follow_depth(s, &db);
+            remeasure |= note.is_some();
+            let vendors = db.vendors(build::SCANNER_SOURCE);
             egui::Grid::new("neg").num_columns(2).show(ui, |ui| {
                 ui.label("Vendor");
                 egui::ComboBox::from_id_salt("neg_vendor")
@@ -1733,74 +1680,97 @@ impl App {
                     .width(180.0)
                     .show_ui(ui, |ui| {
                         for &v in &vendors {
-                            if ui
-                                .selectable_value(&mut s.neg_vendor, v.to_string(), v)
-                                .changed()
+                            if ui.selectable_label(s.neg_vendor == v, v).clicked()
+                                && s.neg_vendor != v
                             {
-                                let next_brands = filter_brands(&s.neg_vendor);
-                                if let Some(&b) = next_brands.first() {
-                                    s.neg_type = b.to_string();
+                                // a film of the same kind if this vendor has one
+                                let mono = s.depth.is_gray();
+                                for mono in [mono, !mono] {
+                                    if let Some(e) = films::types(&db, v, mono).first() {
+                                        note = films::choose(s, v, e, mono, raw_color_ok);
+                                        remeasure = true;
+                                        break;
+                                    }
                                 }
-                                let next_isos = filter_isos(&s.neg_vendor, &s.neg_type);
-                                if let Some(&t) = next_isos.first() {
-                                    s.neg_iso = t.to_string();
-                                }
-                                remeasure = true;
                             }
                         }
                     });
                 ui.end_row();
 
                 ui.label("Type");
-                let brands = filter_brands(&s.neg_vendor);
+                let vendor = s.neg_vendor.clone();
+                let groups = [false, true].map(|mono| (mono, films::types(&db, &vendor, mono)));
+                let current = groups.iter().flat_map(|(_, g)| g).find(|e| e.holds(s));
+                let (label, isos, generic) = match current {
+                    Some(e) => (e.label().to_string(), e.isos.clone(), e.generic.is_some()),
+                    None => (s.neg_type.clone(), Vec::new(), false),
+                };
                 egui::ComboBox::from_id_salt("neg_type")
-                    .selected_text(s.neg_type.as_str())
+                    .selected_text(label)
                     .width(180.0)
+                    // both groups in view, also for a vendor with many films
+                    .height(420.0)
                     .show_ui(ui, |ui| {
-                        for &b in &brands {
-                            if ui
-                                .selectable_value(&mut s.neg_type, b.to_string(), b)
-                                .changed()
-                            {
-                                let next_isos = filter_isos(&s.neg_vendor, &s.neg_type);
-                                if let Some(&t) = next_isos.first() {
-                                    s.neg_iso = t.to_string();
+                        for (mono, group) in &groups {
+                            if group.is_empty() {
+                                continue;
+                            }
+                            ui.weak(if *mono { "B&W films" } else { "Color films" });
+                            for e in group {
+                                let on = e.holds(s);
+                                if ui.selectable_label(on, e.label()).clicked() && !on {
+                                    note = films::choose(s, &vendor, e, *mono, raw_color_ok);
+                                    remeasure = true;
                                 }
-                                remeasure = true;
                             }
                         }
                     });
                 ui.end_row();
 
                 ui.label("ISO/ASA");
-                let isos = filter_isos(&s.neg_vendor, &s.neg_type);
-                egui::ComboBox::from_id_salt("neg_iso")
-                    .selected_text(s.neg_iso.as_str())
-                    .width(180.0)
-                    .show_ui(ui, |ui| {
-                        for &t in &isos {
-                            if ui
-                                .selectable_value(&mut s.neg_iso, t.to_string(), t)
-                                .changed()
-                            {
-                                remeasure = true;
+                ui.add_enabled_ui(!generic, |ui| {
+                    egui::ComboBox::from_id_salt("neg_iso")
+                        .selected_text(if generic { "–" } else { s.neg_iso.as_str() })
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for t in &isos {
+                                remeasure |=
+                                    ui.selectable_value(&mut s.neg_iso, t.clone(), t).changed();
                             }
-                        }
-                    });
+                        });
+                });
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                remeasure |= ui.checkbox(&mut s.neg_ccr, "CCR").changed();
-                remeasure |= ui.checkbox(&mut s.neg_auto, "Auto").changed();
+                remeasure |= ui
+                    .checkbox(&mut s.neg_ccr, "Remove color cast")
+                    .on_hover_text(
+                        "Evens out a color cast while the negative is converted. Turn it off \
+                         when the scene itself has one strong color, such as a sunset. \
+                         Has no effect on B&W films.",
+                    )
+                    .changed();
+                remeasure |= ui
+                    .checkbox(&mut s.neg_auto, "Auto")
+                    .on_hover_text(
+                        "Measures the lightest and darkest parts of this negative and converts \
+                         it to match. Off: every negative is converted with the same fixed range.",
+                    )
+                    .changed();
             });
             let exp_r = slider_row_def(
                 ui,
-                "Exposure",
+                "Film Exposure",
                 &mut s.neg_exposure,
                 -3.0..=3.0,
                 0.0,
                 2,
                 None,
+            )
+            .on_hover_text(
+                "Makes the picture lighter or darker while the negative is converted. Use it \
+                 first, for negatives that were under- or overexposed. Exposure in Picture \
+                 Settings changes the finished picture.",
             );
             remeasure |= exp_r.drag_stopped() || exp_r.double_clicked();
             let tol_r = slider_row_def(
@@ -1811,22 +1781,40 @@ impl App {
                 16.0,
                 0,
                 None,
+            )
+            .on_hover_text(
+                "How much of the lightest and darkest spots Auto ignores, so that dust and \
+                 scratches don't count. Higher values give more contrast.",
             );
             remeasure |= tol_r.drag_stopped() || tol_r.double_clicked();
         });
         if remeasure {
             self.refresh_negative_levels();
         }
-        if self.settings().neg_levels.is_none() {
-            ui.weak("No film-base levels yet.");
+        if let Some(note) = note {
+            self.status = note;
         }
-        // film base readout (negative spec §5.4b); its controls are in the status bar
+        self.film_base_row(ui);
+        ui.add_space(4.0);
+        if ui
+            .add(small_btn(touch(ui), "Negative Profile Editor…"))
+            .on_hover_text("Make your own film profile, or change one. Saved to profiles.filmdb in the ScannerCraft settings folder")
+            .clicked()
+        {
+            self.open_neg_profile_editor();
+        }
+    }
+
+    /// Film base readout (negative spec §5.4b) with its Pick button; Auto and Show are
+    /// below the preview.
+    fn film_base_row(&mut self, ui: &mut egui::Ui) {
         let nb = self.settings().neg_base.clone();
+        let auto = self.settings().neg_auto;
         ui.horizontal(|ui| {
-            ui.label("Film base");
-            let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 12.0), Sense::hover());
+            ui.label("Film base:");
             match nb.value {
                 Some(b) => {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 12.0), Sense::hover());
                     let g = |x: f64| (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
                     ui.painter().rect_filled(
                         r,
@@ -1843,30 +1831,37 @@ impl App {
                         .monospace(),
                     );
                 }
+                None if self.source.is_none() => {
+                    ui.weak("needs a picture");
+                }
+                None if !auto => {
+                    ui.weak("not used, Auto is off");
+                }
                 None => {
-                    ui.painter().rect_stroke(
-                        r,
-                        CornerRadius::ZERO,
-                        Stroke::new(1.0, Color32::from_gray(90)),
-                        StrokeKind::Inside,
+                    ui.weak(nb.source_label()).on_hover_text(
+                        "The film base is the bare film around the picture. None was found, so \
+                         the lightest part of the picture is used. To choose it yourself, click \
+                         Pick and then a spot of bare film.",
                     );
                 }
             }
+            let picking = self.pipette == super::Pipette::FilmBase;
+            let r = ui
+                .add_enabled_ui(self.film_base_pickable(), |ui| {
+                    ui.add(small_btn(touch(ui), "Pick").selected(picking))
+                })
+                .inner
+                .on_hover_text(super::PICK_BASE_TIP);
+            if r.clicked() {
+                self.toggle_film_base_pick();
+            }
         });
-        let label = nb.source_label();
-        if nb.not_found() {
-            ui.colored_label(Color32::from_rgb(240, 170, 60), label)
-                .on_hover_text("No bare film was found around the frame. Use Pick film base in the status bar to choose it.");
-        } else {
-            ui.weak(label);
-        }
-        ui.add_space(4.0);
-        if ui
-            .add(small_btn(touch(ui), "Edit / Save Custom Profile…"))
-            .on_hover_text("Create a custom film stock curve, saved to profiles.filmdb in the ScannerCraft settings folder")
-            .clicked()
-        {
-            self.open_neg_profile_editor();
+        if nb.value.is_some() {
+            ui.weak(if auto {
+                nb.source_label()
+            } else {
+                "not used, Auto is off".into()
+            });
         }
     }
 
@@ -2241,7 +2236,7 @@ impl App {
                         "Zoom in to preview Grain Reduction (applies on the final scan).",
                     );
                 }
-                ui.weak("About 19 pulls grain onto the blur; higher overshoots.");
+                ui.weak("19 smooths the grain the most. Higher values bring it back.");
             }
             Tool::MultiExposure => {
                 // like IR Dust's "Scan IR Preview": scan a long pass for the live preview
@@ -2723,8 +2718,13 @@ impl App {
                 let mut sh = s.shadow[chans[0]];
                 let mut hm = s.hist_midtone[chans[0]];
                 let mut hi = s.highlight[chans[0]];
-                ui.label("S");
+                ui.label("S").on_hover_text(
+                    "Shadows: everything darker than this value becomes black (0 to 254)",
+                );
                 let a = typed_f32(ui, ("hist_sh", sel), &mut sh, 0.0..=254.0, 0, 38.0);
+                ui.label("Midtones").on_hover_text(
+                    "Makes the middle tones lighter (+) or darker (−), without moving black and white",
+                );
                 mode_toggle_button(
                     ui,
                     ModeToggle {
@@ -2732,11 +2732,13 @@ impl App {
                         when_false: "N",
                         when_true: "L",
                         default_val: false,
-                        tip: "Midtone curve: (N) normal or (L) logarithmic",
+                        tip: "Shape of the midtone change: N is normal, L is logarithmic. Click to switch",
                     },
                 );
                 let m_chg = typed_f32(ui, ("hist_mid", sel), &mut hm, -100.0..=100.0, 0, 42.0);
-                ui.label("H");
+                ui.label("H").on_hover_text(
+                    "Highlights: everything brighter than this value becomes white (1 to 255)",
+                );
                 let b = typed_f32(ui, ("hist_hi", sel), &mut hi, 1.0..=255.0, 0, 38.0);
                 if a || b {
                     for &c in &chans {
@@ -2769,7 +2771,7 @@ impl App {
                 });
             });
             ui.horizontal(|ui| {
-                auto_clicked = ui.button("Auto").clicked();
+                auto_clicked = ui.button("Auto Levels").clicked();
                 ui.checkbox(&mut s.auto, "Automatic levels");
             });
         });
@@ -2868,8 +2870,19 @@ impl App {
     /// busy indicator, progress bar, status text, and cancel (or show the file when done).
     fn scanner_status(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.strong("Scanner Status");
+        let file = self.source_kind().is_file();
+        ui.strong(if file { "Status" } else { "Scanner Status" });
         let st = self.scan_status.clone().unwrap_or_default();
+        self.scanner_presence.pause(self.busy);
+        // nothing has run yet: no progress to show
+        let idle = !self.busy && st.text.is_empty();
+        let idle_text = match self.scanner_presence.get() {
+            _ if file => "",
+            scanner::Found::Unknown => "",
+            scanner::Found::Nothing => "No scanner",
+            scanner::Found::Unsupported => "Scanner not supported yet",
+            scanner::Found::Ready => "Ready",
+        };
         ui.horizontal_top(|ui| {
             let (thumb, _) = ui.allocate_exact_size(Vec2::new(64.0, 64.0), Sense::hover());
             ui.painter()
@@ -2890,6 +2903,10 @@ impl App {
                 });
                 if let Some((k, n)) = st.counter {
                     ui.label(format!("Frame {k} of {n}"));
+                }
+                if idle {
+                    ui.label(idle_text);
+                    return;
                 }
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 28.0).max(40.0);
@@ -2917,11 +2934,7 @@ impl App {
             });
         });
         let status_trimmed = self.status.trim();
-        let progress_text = if st.text.is_empty() {
-            "Ready"
-        } else {
-            st.text.as_str()
-        };
+        let progress_text = if idle { idle_text } else { st.text.as_str() };
         if status_trimmed.starts_with("Error") {
             // a failed scan must not read like ordinary progress text
             ui.colored_label(ERROR_TEXT, status_trimmed);
@@ -3064,12 +3077,12 @@ impl App {
             let _ = writeln!(r, "\nNegative");
             let _ = writeln!(
                 r,
-                "  Vendor: {}  Type: {}  ISO: {}",
-                s.neg_vendor, s.neg_type, s.neg_iso
+                "  Film: {}",
+                films::film_name(&s.neg_vendor, &s.neg_type, &s.neg_iso)
             );
             let _ = writeln!(
                 r,
-                "  Exposure: {:.2}  Tolerance: {:.0}  CCR: {}",
+                "  Film Exposure: {:.2}  Tolerance: {:.0}  Remove color cast: {}",
                 s.neg_exposure,
                 s.neg_tolerance,
                 on(s.neg_ccr)
@@ -3719,6 +3732,8 @@ fn region_mask_ui(
 
 /// Failure messages under Scanner Status, readable on the dark panels [our choice].
 const ERROR_TEXT: Color32 = Color32::from_rgb(255, 138, 128);
+/// Text the user should not miss, but no error.
+pub(super) const NOTE_TEXT: Color32 = Color32::from_rgb(240, 170, 60);
 
 /// The UI zoom factor in Touchscreen Mode (ui spec §5e) [our choice].
 const TOUCH_ZOOM: f32 = 1.3;

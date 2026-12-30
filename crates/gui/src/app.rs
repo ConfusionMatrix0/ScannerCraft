@@ -321,6 +321,10 @@ const SHORTCUTS: &[(KeyboardShortcut, Action, &str)] = &[
     (sc(CTRL, Key::Comma), Action::Options, "Ctrl+,"),
 ];
 
+/// The tip of both Pick film base buttons.
+const PICK_BASE_TIP: &str =
+    "Pick the film base: click bare film (between frames or at the film's edge)";
+
 /// What a shortcut does, in the words of the menus, for Help ▸ Shortcuts.
 fn shortcut_name(a: Action) -> &'static str {
     match a {
@@ -337,9 +341,9 @@ fn shortcut_name(a: Action) -> &'static str {
         Action::RotCw => "Rotate clockwise",
         Action::FlipH => "Flip horizontally",
         Action::FlipV => "Flip vertically",
-        Action::Auto => "Auto",
-        Action::AutoCcr => "Auto CCR",
-        Action::ResetAuto => "Reset Auto",
+        Action::Auto => "Auto Levels",
+        Action::AutoCcr => "Auto Levels and Color Cast",
+        Action::ResetAuto => "Reset Auto Levels",
         Action::OpenTool(t) => t.title(),
         Action::ToggleActiveTool => "Turn the current tool on or off",
         Action::ZoomIn => "Zoom In",
@@ -452,6 +456,7 @@ pub struct App {
     selected_scanner: Option<scanners::Device>,
     scanner_list: Option<Vec<scanners::Device>>,
     scanner_error: Option<String>,
+    scanner_presence: crate::scanner::Presence,
     /// Undo / Redo of the frames, their settings and Rot/Flip (Edit menu).
     history: crate::history::History,
     /// Identity of the image the history belongs to (a new image starts a new history).
@@ -823,6 +828,7 @@ impl App {
             selected_scanner: None,
             scanner_list: None,
             scanner_error: None,
+            scanner_presence: crate::scanner::Presence::watch(cc.egui_ctx.clone()),
             history: Default::default(),
             history_source: None,
             reveal_tool: None,
@@ -1326,6 +1332,27 @@ impl App {
     /// written into the file for inversion later (output spec §5f).
     pub(super) fn film_base_applies(&self) -> bool {
         self.source.is_some() && self.settings().image_type == ImageType::Negative
+    }
+
+    /// True when the preview shows a processed picture.
+    pub(super) fn has_preview(&self) -> bool {
+        self.processed.is_some() || (self.gpu_active && self.gpu_display_tex.is_some())
+    }
+
+    /// True when Pick film base can be used: below the preview and in the Negative panel.
+    pub(super) fn film_base_pickable(&self) -> bool {
+        self.has_preview() && self.film_base_applies()
+    }
+
+    pub(super) fn toggle_film_base_pick(&mut self) {
+        if self.pipette == Pipette::FilmBase {
+            self.pipette = Pipette::None;
+            return;
+        }
+        self.cancel_interactive_modes();
+        self.pipette = Pipette::FilmBase;
+        self.loupe_on = true;
+        self.status = "Click bare film to pick the film base (Esc or right-click cancels).".into();
     }
 
     /// The open light `O_c` of the prescan, cached (negative spec §5.4b step 4).
@@ -2258,7 +2285,10 @@ impl App {
                 .filter(|(_, f)| f.queued)
                 .collect();
             if queued.is_empty() {
-                self.status = format!("No frames are in the Job Queue for {}.", self.batch_label());
+                self.status = format!(
+                    "No frames are ticked in the Job Manager for {}.",
+                    self.batch_label()
+                );
                 return;
             }
             queued
@@ -2658,6 +2688,10 @@ impl App {
                 self.saved_zoom_cache = None;
                 self.zoom_out();
                 self.dirty = true;
+                self.status = format!(
+                    "All frames deleted. {} brings them back.",
+                    shortcut_text(Action::Undo)
+                );
             }
             Action::CopySettingsAll => {
                 // every setting, Positive / Negative included; each frame keeps its own
@@ -3281,8 +3315,15 @@ impl App {
     }
 
     fn menu_item(&mut self, ui: &mut egui::Ui, label: &str, a: Action) {
-        let b = egui::Button::new(label).shortcut_text(shortcut_text(a));
-        if ui.add(b).clicked() {
+        self.menu_item_tip(ui, label, a, "");
+    }
+
+    fn menu_item_tip(&mut self, ui: &mut egui::Ui, label: &str, a: Action, tip: &str) {
+        let mut r = ui.add(egui::Button::new(label).shortcut_text(shortcut_text(a)));
+        if !tip.is_empty() {
+            r = r.on_hover_text(tip);
+        }
+        if r.clicked() {
             ui.close();
             self.do_action(a, ui.ctx());
         }
@@ -3337,7 +3378,7 @@ impl App {
         }
         let list = self.scanner_list.as_deref().unwrap_or_default();
         if list.is_empty() {
-            ui.label("No registered USB scanners detected");
+            ui.label("No scanner found. Check the cable and power.");
         }
         for (i, d) in list.iter().enumerate() {
             let selected = self
@@ -3447,9 +3488,9 @@ impl App {
                 ui.add_enabled_ui(can_redo, |ui| self.menu_item(ui, "Redo", Action::Redo));
                 ui.separator();
                 ui.menu_button("Auto Adjust", |ui| {
-                    self.menu_item(ui, "Auto", Action::Auto);
-                    self.menu_item(ui, "Auto CCR", Action::AutoCcr);
-                    self.menu_item(ui, "Reset Auto", Action::ResetAuto);
+                    for a in [Action::Auto, Action::AutoCcr, Action::ResetAuto] {
+                        self.menu_item(ui, shortcut_name(a), a);
+                    }
                 });
                 ui.separator();
                 let hist_ok = self.tool_available(Tool::Histogram);
@@ -3462,11 +3503,11 @@ impl App {
                     self.show_metadata = true;
                     ui.close();
                 }
-                if ui.button("Custom Negative Profile…").clicked() {
+                if ui.button("Negative Profile Editor…").clicked() {
                     self.open_neg_profile_editor();
                     ui.close();
                 }
-                if ui.button("Custom Slide Profile…").clicked() {
+                if ui.button("Slide Profile Editor…").clicked() {
                     self.open_slide_profile_editor();
                     ui.close();
                 }
@@ -3537,8 +3578,18 @@ impl App {
 
     /// The Frame menu (menu bar and the Frame button share it).
     pub(super) fn frame_menu(&mut self, ui: &mut egui::Ui) {
-        self.menu_item(ui, "New Frame", Action::NewFrame);
-        self.menu_item(ui, "Draw Frame", Action::DrawFrame);
+        self.menu_item_tip(
+            ui,
+            "New Frame",
+            Action::NewFrame,
+            "Puts a new frame in the middle of the scan area",
+        );
+        self.menu_item_tip(
+            ui,
+            "Draw Frame",
+            Action::DrawFrame,
+            "Lets you draw a new frame with the mouse",
+        );
         ui.separator();
         ui.add_enabled_ui(self.zoom_rect.is_none(), |ui| {
             self.menu_item(ui, "Duplicate", Action::Duplicate);
@@ -3568,7 +3619,7 @@ impl App {
             });
         });
         ui.add_enabled_ui(self.auto_fit_available(), |ui| {
-            self.menu_item(ui, "Fit & Straighten Frame", Action::AutoFitFrame);
+            self.menu_item(ui, "Auto Fit", Action::AutoFitFrame);
         });
         self.menu_item(ui, "Select next frame", Action::NextFrame);
         self.menu_item(ui, "Select previous frame", Action::PrevFrame);
@@ -3580,7 +3631,9 @@ impl App {
         self.menu_item(ui, "Maximize active frame", Action::MaximiseActive);
         self.menu_item(ui, "Flip orientation", Action::FlipOrientation);
         ui.separator();
+        // a line inside: a tip on the entry itself would not show, the submenu opens first
         ui.menu_button("Presets", |ui| {
+            ui.weak("The settings of one frame, to use on others");
             if ui.button("Save Preset…").clicked() {
                 self.preset_name_buf.clear();
                 self.show_save_preset = true;
@@ -3621,6 +3674,7 @@ impl App {
             }
         });
         ui.menu_button("Frame Sets", |ui| {
+            ui.weak("All frames, with their positions and settings");
             if ui.button("Save Frame Set…").clicked() {
                 self.frameset_name_buf.clear();
                 self.show_save_frameset = true;
@@ -3822,7 +3876,7 @@ impl App {
             ui.add_space(8.0);
             let items: [(Icon, &str, Action); 6] = [
                 (Icon::Prescan, "Prescan", Action::Prescan),
-                (Icon::Auto, "Auto", Action::Auto),
+                (Icon::Auto, "Auto Levels", Action::Auto),
                 (
                     Icon::Histogram,
                     "Histogram",
@@ -4494,7 +4548,7 @@ impl App {
     /// Options window: Find Frames preferences (frame sorting, outset, custom size).
     pub(super) fn options_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_options;
-        egui::Window::new("Options")
+        egui::Window::new("Preferences")
             .open(&mut open)
             .resizable(false)
             .collapsible(false)

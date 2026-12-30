@@ -195,6 +195,19 @@ text file. Lines starting with `#` are comments.
     linear output (display value ^ 2.2), five curves for the exposure family;
   - `END`.
 
+**Choosing a film [our design, approved by the user 2026-12-30].**
+- The Negative panel lists every film. The Type list has two groups, "Color films" and
+  "B&W films". The built-in films `Other / Other / …` are shown as "Generic color film"
+  (`<Standard>`), "Generic B&W film" (`<Monochrome>`) and "Linear (no film curve)" (`<Linear>`),
+  with no speed to choose.
+- Film and color depth belong together. A B&W film sets a gray depth: 48 Bit → 16 Bit,
+  48 → 24 Bit → 16 → 8 Bit, RAW → 16 Bit RAW. A color film sets the color depth the same way
+  back; an ordinary opened file gets 48 Bit instead of RAW.
+- When the depth is changed instead, the film follows: the same vendor and type if they have a
+  film of that kind, otherwise the generic film.
+- Either change is announced in the status line.
+- While B&W Mix is on, a color film stays with a gray depth: the filter mixes the film's colors.
+
 **Custom profiles [our design].** The profile editor makes a new profile from an existing one:
 - Without changes, the curves are copied point by point. With changes (gamma, contrast and
   offset per channel, applied to y), each point keeps its x, and the first and last points stay
@@ -619,7 +632,7 @@ tuned on real scans.
 | Status bar under the preview, right end, beside the black and white point buttons | **Show film base** | while held, fills **every strip the base was read from** (or the picked square) in the film-base color with a dark edge, so it shows on both sides that contributed and, zoomed in, the strips inside the frame edge are in view (like Show black / white point, ui spec §4.2a) |
 | same | **Pick film base** | a pipette. While it is active the Loupe shows its film-base view (below); a click on the preview reads the bare film around the point the way Auto does (below), from the prescan, for that frame only |
 | same | **Film base: Auto** | discards a picked or copied base and searches again |
-| Negative panel | readout | the base swatch (raw color), raw R, G, B in percent of full scale, and the source: "Auto (N readings, S sides)" (the number of strips the median was taken from and the sides they lie on), "Picked" or "Not found: using the frame". Amber when Not found |
+| Negative panel | readout | the base swatch (raw color), raw R, G, B in percent of full scale, and the source: "Auto (N readings, S sides)" (the number of strips the median was taken from and the sides they lie on), "Picked" or "measured from the picture" when no bare film was found. A **Pick** button does the same as Pick film base below the preview |
 | Preview | active frame outline | **dashed** instead of solid while Auto found no base for the active frame, so a failed search shows without opening the Negative panel |
 
 - **Availability.** The status-bar buttons are greyed out unless the active frame is a

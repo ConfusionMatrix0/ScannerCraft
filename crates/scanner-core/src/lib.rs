@@ -67,7 +67,7 @@ impl Model {
     pub fn status(&self) -> &'static str {
         match (self.capabilities, self.connection) {
             (Some(_), _) => "Scanning enabled",
-            (None, Connection::Usb(..)) => "Detection only",
+            (None, Connection::Usb(..)) => "Recognized, scanning not supported yet",
             (None, Connection::FireWire) => "Catalog only",
         }
     }

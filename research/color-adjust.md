@@ -306,7 +306,7 @@ than 4096 pixels. Then:
 | Type | Film types under the selected vendor (`Velvia`, `Provia`, `Astia`, `Kodachrome`, `Ektachrome`, …) | — |
 | ISO/ASA | ISO/ASA entries under `(Vendor, Type)` (`50`, `100`, `100F`, `64`, `100D`, …) | — |
 | Strength | 0..100 % | 100 % |
-| Edit / Save Custom Profile… | Opens the Slide Profile Editor (`slides.filmdb` in config dir) to inspect, tune (per-dye shift/width/density, FWHM, IR mode), paste/import curves, save, delete, or revert custom profiles | — |
+| Slide Profile Editor… | Opens the Slide Profile Editor (`slides.filmdb` in config dir) to inspect, tune (per-dye shift/width/density, FWHM, IR mode), paste/import curves, save, delete, or revert custom profiles | — |
 
 - Our Image Type menu has only Positive and Negative; slide stocks are chosen here by
   Vendor / Type / ISO. Profiles marked `IR_MODE kodachrome` (Kodachrome 64) automatically

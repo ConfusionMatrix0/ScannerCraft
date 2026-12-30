@@ -19,6 +19,14 @@ exists. The packages to publish must all be built from one commit, after the las
 - [V] **Make, Model and film tags** (file output spec): the scanner used, or what an opened file
   names. Tested on saved files. [I] Not yet seen in a file from a real scan.
 
+- [V] **Names, film list and messages** (UI layout spec "One name for one thing", negative spec
+  §4.2 "Choosing a film"): color and black-and-white films in one list, film and color depth
+  follow each other and say so (`gui::films`), a Pick button for the film base, status panel
+  without a progress bar while idle (`gui::scanner::Presence`). Checked in the running app;
+  the status "Ready" with a GT-X980 connected, "No scanner" only simulated.
+- Four pictures in `docs/images` still show the 0.1.0 names (Auto, Preset, Edit / Save Custom
+  Profile). Make them again when the names are final.
+
 **Waiting for the user:** code signing; the remaining
 [pending hardware checks](research/README.md#pending-hardware-checks) and the points below.
 

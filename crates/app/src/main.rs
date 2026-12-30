@@ -331,7 +331,7 @@ fn main() -> Result<()> {
         Cmd::List => {
             let devices = scan_usb::discovery::discover()?;
             if devices.is_empty() {
-                println!("No registered USB scanner detected.");
+                println!("No scanner found. Check the cable and power.");
             }
             for d in devices {
                 let m = d.model();

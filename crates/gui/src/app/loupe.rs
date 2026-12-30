@@ -66,10 +66,9 @@ impl App {
                 .on_hover_text("Unit of the position");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can =
-                    self.processed.is_some() || (self.gpu_active && self.gpu_display_tex.is_some());
+                let can = self.has_preview();
                 // film base (negative spec §5.4b): Auto, Pick, Show, right to left
-                let base_ok = can && self.film_base_applies();
+                let base_ok = self.film_base_pickable();
                 let nb = self.settings().neg_base.clone();
                 let r = ui
                     .add_enabled_ui(base_ok, |ui| {
@@ -93,21 +92,12 @@ impl App {
                             ui,
                             Icon::PickFilmBase,
                             picking,
-                            "Pick the film base: click bare film (between frames or at the film's edge)",
+                            super::PICK_BASE_TIP,
                         )
                     })
                     .inner;
                 if r.clicked() {
-                    if picking {
-                        self.pipette = super::Pipette::None;
-                    } else {
-                        self.cancel_interactive_modes();
-                        self.pipette = super::Pipette::FilmBase;
-                        self.loupe_on = true;
-                        self.status =
-                            "Click bare film to pick the film base (Esc or right-click cancels)."
-                                .into();
-                    }
+                    self.toggle_film_base_pick();
                 }
                 let r = ui
                     .add_enabled_ui(base_ok && !nb.used.is_empty(), |ui| {
