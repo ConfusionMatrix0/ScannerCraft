@@ -1,6 +1,6 @@
 # Release notes
 
-## ScannerCraft 0.1.0 (2026-12-29)
+## ScannerCraft 0.1.0 (2026-12-30)
 
 The first release of ScannerCraft, a desktop app and command-line tool for scanning film with
 the Epson GT-X980. You can scan single frames or a whole film holder, or work on a saved scan
