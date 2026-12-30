@@ -24,6 +24,9 @@ exists. The packages to publish must all be built from one commit, after the las
   follow each other and say so (`gui::films`), a Pick button for the film base, status panel
   without a progress bar while idle (`gui::scanner::Presence`). Checked in the running app;
   the status "Ready" with a GT-X980 connected, "No scanner" only simulated.
+- [V] **Start screen and Zoom In button** (UI layout spec §4a): `gui::app::start`. Seen in the
+  app with and without a scanner and in a narrow window. [I] The buttons were not clicked: one
+  opens a file dialog, the other starts the scanner.
 - Four pictures in `docs/images` still show the 0.1.0 names (Auto, Preset, Edit / Save Custom
   Profile). Make them again when the names are final.
 

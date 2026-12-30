@@ -434,9 +434,19 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
   shows each frame's area processed with that frame's settings and the rest with the
   inversion alone; unchanged frames are reused, not reprocessed. On a zoomed-out scanner
   overview, the five detail tools (IR Dust, Software Dust, Sharpening, Grain Reduction,
-  Exposure Merge) are skipped so the overview shows tone and color only, and each of those
-  panels displays a notice telling the user to zoom in to preview the tool (loaded files
-  and final scans are unaffected).
+  Exposure Merge) are skipped so the overview shows tone and color only (loaded files
+  and final scans are unaffected). The panels of Software Dust, Sharpening and Grain Reduction
+  then show a **Zoom In** button, which does the same as the one in the tool strip, followed by
+  "to see the effect. Scans always include it." IR Dust and Exposure Merge show a notice
+  instead, because they have a scan button of their own that zooms in too.
+- **Start screen (our addition, approved by the user 2026-12-30).** Without a picture the preview
+  shows two large buttons, **Open Picture** and **Prescan**, each with an icon, a short
+  explanation and its shortcut.
+  - They stand side by side, at most 290 points wide, and one above the other where a button
+    would be narrower than 210 points.
+  - Prescan is gray and gives the reason when no scanner is found, or only one that cannot scan
+    yet. Before the first look for scanners has finished it can be used.
+  - While a file is loading or the scanner warms up, the preview shows the progress text only.
 - **Prescan:** resolution = what fills the preview pane × the display scale, snapped up to
   the scanner list (frames/prescan spec §2.1); no infrared pass (the reference software's prescan
   has none). The image fills in as data arrives (a quick inversion for negatives), with a

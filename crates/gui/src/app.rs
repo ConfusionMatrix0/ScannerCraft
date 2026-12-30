@@ -27,6 +27,7 @@ mod dialogs;
 mod focus_tune;
 mod loupe;
 mod panels;
+mod start;
 
 /// Densitometer reading: raw RGB, processed RGB, source position (0..1).
 type Densito = ([u16; 3], [u16; 3], (f32, f32));
@@ -902,7 +903,7 @@ impl App {
             saved_zoom_cache: None,
             drag: Drag::None,
             draw_frame_mode: false,
-            status: "Open a raw scan (Ctrl+O) or Prescan (Ctrl+Shift+S).".into(),
+            status: String::new(),
             progress: None,
             busy: false,
             close_guard: CloseGuard::default(),

@@ -1997,10 +1997,7 @@ impl App {
                     );
                 });
                 if self.is_scanner_overview() {
-                    overview_zoom_note(
-                        ui,
-                        "Zoom in to preview Sharpening (applies on the final scan).",
-                    );
+                    self.zoom_in_row(ui);
                 }
                 // Sharpening reuses the Loupe: switched on, enlarged and magnified while
                 // this panel is expanded (ui spec §5a)
@@ -2138,10 +2135,7 @@ impl App {
                 });
                 self.dust_brush_ui(ui, Tool::SoftDust);
                 if self.is_scanner_overview() {
-                    overview_zoom_note(
-                        ui,
-                        "Zoom in to preview Software Dust (applies on the final scan).",
-                    );
+                    self.zoom_in_row(ui);
                 }
                 ui.weak(
                     "Software dust removal for B&W silver film, positive slide film, and prints.",
@@ -2231,10 +2225,7 @@ impl App {
                     slider_row_def(ui, "Power", &mut s.grain_power, 0.0..=100.0, 19.0, 0, None);
                 });
                 if self.is_scanner_overview() {
-                    overview_zoom_note(
-                        ui,
-                        "Zoom in to preview Grain Reduction (applies on the final scan).",
-                    );
+                    self.zoom_in_row(ui);
                 }
                 ui.weak("19 smooths the grain the most. Higher values bring it back.");
             }
@@ -2778,6 +2769,20 @@ impl App {
         if auto_clicked {
             self.do_action(Action::Auto, &ui.ctx().clone());
         }
+    }
+
+    /// The row in the panels of tools that a zoomed-out scanner overview leaves out
+    /// (frames/prescan spec §2.5, ui-layout spec §4a).
+    fn zoom_in_row(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let r = ui
+                .add_enabled(!self.busy, egui::Button::new("Zoom In"))
+                .on_hover_text("Shows the active frame larger. The scanner may prescan it again.");
+            if r.clicked() {
+                self.do_action(Action::ZoomIn, &ui.ctx().clone());
+            }
+            ui.label("to see the effect. Scans always include it.");
+        });
     }
 
     /// A dust tool's brush (ui spec §5f): mode (Clean here / Ignore here) and Edit Mask on
@@ -3916,8 +3921,8 @@ fn match_format_preset(
     best.map(|(idx, _)| idx)
 }
 
-/// Amber notice shown in detail tool panels on a zoomed-out scanner overview
-/// (frames/prescan spec §2.5, ui-layout spec §4a).
+/// Amber notice in the panels of IR Dust and Exposure Merge on a zoomed-out scanner overview
+/// (frames/prescan spec §2.5, ui-layout spec §4a). Their own scan button zooms in too.
 fn overview_zoom_note(ui: &mut egui::Ui, msg: &str) {
     ui.colored_label(Color32::from_rgb(230, 190, 90), msg);
 }

@@ -106,13 +106,7 @@ impl App {
         let (resp, painter) = ui.allocate_painter(avail.size(), Sense::click_and_drag());
         painter.rect_filled(avail, CornerRadius::ZERO, Color32::from_gray(52));
         let Some((tex_id, tex_size)) = self.preview_tex_id_size() else {
-            painter.text(
-                avail.center(),
-                Align2::CENTER_CENTER,
-                "Open a raw scan (Ctrl+O) or make a prescan (Ctrl+Shift+S)",
-                FontId::proportional(16.0),
-                Color32::from_gray(170),
-            );
+            self.start_screen(ui, avail);
             return;
         };
 

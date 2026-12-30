@@ -11,6 +11,9 @@ A small update that fixes custom film profiles and the information written into 
   another scanner keep their own name and are no longer marked as Epson scans. Negatives without
   a chosen film no longer get the film name `Other Other <Standard>`.
 - **Color depth menu:** the 16-bit options say "(B&W)".
+- **Start screen:** two large buttons, **Open Picture** and **Prescan**, explain how to begin.
+- **Zoom In button:** Sharpening, Grain Reduction and Software Dust can only be seen when you
+  zoom in. Their panels now have a button for it.
 - **Choosing a film:** the Negative panel now lists color and black-and-white films together.
   If the film and the color depth don't match, ScannerCraft changes the other one and tells you.
   "Other / Other / `<Standard>`" is now called "Generic color film".
