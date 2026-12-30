@@ -321,6 +321,45 @@ const SHORTCUTS: &[(KeyboardShortcut, Action, &str)] = &[
     (sc(CTRL, Key::Comma), Action::Options, "Ctrl+,"),
 ];
 
+/// What a shortcut does, in the words of the menus, for Help ▸ Shortcuts.
+fn shortcut_name(a: Action) -> &'static str {
+    match a {
+        Action::Prescan => "Prescan",
+        Action::Scan => "Scan, or Save for an opened file",
+        Action::BatchScan => "Batch Scan, or Batch Save for an opened file",
+        Action::Open => "Open",
+        Action::Quit => "Quit",
+        Action::Undo => "Undo",
+        Action::Redo => "Redo",
+        Action::SetType(ImageType::Positive) => "Image Type: Positive",
+        Action::SetType(ImageType::Negative) => "Image Type: Negative",
+        Action::RotCcw => "Rotate counterclockwise",
+        Action::RotCw => "Rotate clockwise",
+        Action::FlipH => "Flip horizontally",
+        Action::FlipV => "Flip vertically",
+        Action::Auto => "Auto",
+        Action::AutoCcr => "Auto CCR",
+        Action::ResetAuto => "Reset Auto",
+        Action::OpenTool(t) => t.title(),
+        Action::ToggleActiveTool => "Turn the current tool on or off",
+        Action::ZoomIn => "Zoom In",
+        Action::ZoomOut => "Zoom Out",
+        Action::Duplicate => "Duplicate frame",
+        Action::NextFrame => "Select next frame",
+        Action::PrevFrame => "Select previous frame",
+        Action::DeleteActive => "Delete active frame",
+        Action::DeleteAll => "Delete all frames",
+        Action::ResetFrame => "Reset Frame",
+        Action::MaximiseActive => "Maximize active frame",
+        Action::FlipOrientation => "Flip orientation",
+        Action::Info => "Info",
+        Action::FindFrames(_) => "Find Frames",
+        Action::Options => "Preferences",
+        // no shortcut
+        _ => "",
+    }
+}
+
 fn shortcut_text(a: Action) -> String {
     let raw = SHORTCUTS
         .iter()
@@ -457,6 +496,8 @@ pub struct App {
     show_neg_editor: bool,
     neg_ed_selected_key: Option<imgproc::negative::db::ProfileKey>,
     neg_ed_base_curves: Vec<imgproc::negative::Curve>,
+    /// Density range of the film the edit started from; it lets the copy be fitted to a frame.
+    neg_ed_base_spans: Option<[f64; 3]>,
     neg_ed_curve_idx: usize,
     neg_ed_vendor: String,
     neg_ed_brand: String,
@@ -811,6 +852,7 @@ impl App {
             show_neg_editor: false,
             neg_ed_selected_key: None,
             neg_ed_base_curves: Vec::new(),
+            neg_ed_base_spans: None,
             neg_ed_curve_idx: 0,
             neg_ed_vendor: "Custom".into(),
             neg_ed_brand: "My Film".into(),
@@ -2243,6 +2285,7 @@ impl App {
             long: src.long.clone(),
             dpi: src.dpi,
             from_scanner: src.from_scanner,
+            origin: src.origin.clone(),
             holder: self.holder,
             output,
             orientation: self.orientation,
@@ -3534,7 +3577,7 @@ impl App {
         self.menu_item(ui, "Delete All", Action::DeleteAll);
         self.menu_item(ui, "Copy settings to all frames", Action::CopySettingsAll);
         self.menu_item(ui, "Reset Frame", Action::ResetFrame);
-        self.menu_item(ui, "Maximise active frame", Action::MaximiseActive);
+        self.menu_item(ui, "Maximize active frame", Action::MaximiseActive);
         self.menu_item(ui, "Flip orientation", Action::FlipOrientation);
         ui.separator();
         ui.menu_button("Presets", |ui| {
@@ -3675,7 +3718,10 @@ impl App {
             let disabled =
                 unavailable_ir || (loaded_file && matches!(d, Depth::Raw48 | Depth::Raw48Ir));
             let resp = ui
-                .add_enabled(!disabled, egui::Button::new(d.label()).selected(cur == d))
+                .add_enabled(
+                    !disabled,
+                    egui::Button::new(d.menu_label()).selected(cur == d),
+                )
                 .on_disabled_hover_text(if unavailable_ir {
                     "Infrared is unavailable for this scan source"
                 } else {
@@ -5627,6 +5673,13 @@ pub(super) fn flip_frame_physical(rect: [f32; 4], src_bed_in: (f32, f32)) -> [f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shortcut_is_explained_in_plain_words() {
+        for (_, a, _) in SHORTCUTS {
+            assert!(!shortcut_name(*a).is_empty(), "{a:?} has no name");
+        }
+    }
 
     #[test]
     fn closing_asks_only_during_a_scan_or_save() {

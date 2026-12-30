@@ -80,6 +80,15 @@ impl Depth {
             Depth::Raw48Ir => "48 Bit RAW + IR",
         }
     }
+    /// The label in the Color Depth menus, which say that the 16 Bit options are black and
+    /// white. The short [`Self::label`] stays on the depth button and in the status bar.
+    pub fn menu_label(self) -> String {
+        if self.is_gray() {
+            format!("{} (B&W)", self.label())
+        } else {
+            self.label().into()
+        }
+    }
     pub fn is_raw(self) -> bool {
         matches!(self, Depth::Raw48 | Depth::GrayRaw16 | Depth::Raw48Ir)
     }
@@ -611,8 +620,45 @@ impl CloneStroke {
     }
 }
 
+/// What made the pixels of a picture: the Make and Model tags of its file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Origin {
+    pub make: String,
+    pub model: String,
+}
+
+impl Origin {
+    /// Make and model as one name, as a DNG needs it. `None` when the model is unknown.
+    pub fn full_name(&self) -> Option<String> {
+        let (make, model) = (self.make.trim(), self.model.trim());
+        if model.is_empty() {
+            return None;
+        }
+        // "NIKON CORPORATION" + "NIKON D850": the model already names the maker
+        let maker = make.split_whitespace().next().unwrap_or("").to_lowercase();
+        Some(if model.to_lowercase().starts_with(&maker) {
+            model.into()
+        } else {
+            format!("{make} {model}")
+        })
+    }
+}
+
+/// The scanner name 0.1.0 put into every file unless it was changed. Preferences and
+/// metadata presets of that version still hold it; blank now means the scanner used.
+const OLD_SCANNER_MODEL: &str = "Perfection V800/V850 / GT-X980";
+
+fn scanner_model_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let name = String::deserialize(d)?;
+    Ok(if name == OLD_SCANNER_MODEL {
+        String::new()
+    } else {
+        name
+    })
+}
+
 /// Persisted IPTC/EXIF/XMP metadata fields attached to exported files.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MetadataFields {
     pub title: String,
@@ -620,26 +666,19 @@ pub struct MetadataFields {
     pub creator: String,
     pub copyright: String,
     pub keywords: String,
+    /// Blank: the film chosen in the Negative panel.
     pub film_stock: String,
+    /// Blank: the scanner used, or what the opened file says.
+    #[serde(deserialize_with = "scanner_model_field")]
     pub scanner_model: String,
 }
 
-impl Default for MetadataFields {
-    fn default() -> Self {
-        Self {
-            title: String::new(),
-            caption: String::new(),
-            creator: String::new(),
-            copyright: String::new(),
-            keywords: String::new(),
-            film_stock: String::new(),
-            scanner_model: "Perfection V800/V850 / GT-X980".into(),
-        }
-    }
-}
-
 impl MetadataFields {
-    pub fn to_fileout(&self) -> fileout::meta::Metadata {
+    /// The tags of a saved picture made by `origin`; `scanned` when that is a scanner of ours,
+    /// not something an opened file names. A model typed by the user replaces the name, and
+    /// also drops the maker of an opened file, which it may not belong to.
+    pub fn to_fileout(&self, origin: &Origin, scanned: bool) -> fileout::meta::Metadata {
+        let own = self.scanner_model.trim();
         fileout::meta::Metadata {
             title: self.title.clone(),
             caption: self.caption.clone(),
@@ -647,7 +686,16 @@ impl MetadataFields {
             copyright: self.copyright.clone(),
             keywords: self.keywords.clone(),
             film_stock: self.film_stock.clone(),
-            scanner_model: self.scanner_model.clone(),
+            scanner_make: if own.is_empty() || scanned {
+                origin.make.clone()
+            } else {
+                String::new()
+            },
+            scanner_model: if own.is_empty() {
+                origin.model.clone()
+            } else {
+                own.into()
+            },
         }
     }
 }
@@ -1114,6 +1162,17 @@ impl Default for FrameSettings {
 }
 
 impl FrameSettings {
+    /// The film chosen in the Negative panel, for a saved file's film tag; empty for the
+    /// generic films ("Other / Other / <Standard>"), which name no film.
+    pub fn negative_film_name(&self) -> String {
+        [&self.neg_vendor, &self.neg_type, &self.neg_iso]
+            .map(|s| s.trim())
+            .into_iter()
+            .filter(|s| !s.is_empty() && *s != "Other" && !s.starts_with('<'))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// Switch dust removal from Mark to Correct, so that a saved picture is repaired and not
     /// painted with marks. Returns true when something changed.
     pub fn dust_marks_to_correct(&mut self) -> bool {
@@ -1671,6 +1730,8 @@ pub struct Source {
     /// Set when the opened file is a full-bed scan (output spec §5g, ui spec §5g). A marked
     /// file has already been turned back into the scanner's orientation.
     pub full_bed: Option<fileout::scan_area::FullBed>,
+    /// The scanner or camera an opened file names; empty for a prescan.
+    pub origin: Origin,
 }
 
 /// An opened file's embedded RGB input profile (file input spec §5a).
@@ -1812,6 +1873,7 @@ impl Source {
             embedded: None,
             film_base: None,
             full_bed: None,
+            origin: Origin::default(),
         }
     }
 
@@ -2184,6 +2246,83 @@ impl Orientation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_scanner_field_takes_the_name_of_what_made_the_picture() {
+        let scanner = Origin {
+            make: "Epson".into(),
+            model: "GT-X980".into(),
+        };
+        let mut m = MetadataFields::default();
+        let tags = |m: &MetadataFields, o: &Origin, scanned| {
+            let t = m.to_fileout(o, scanned);
+            (t.scanner_make, t.scanner_model)
+        };
+        assert_eq!(tags(&m, &scanner, true), ("Epson".into(), "GT-X980".into()));
+        // an opened picture that names nothing gets no scanner
+        assert_eq!(
+            tags(&m, &Origin::default(), false),
+            (String::new(), String::new())
+        );
+        m.scanner_model = "My scanner".into();
+        assert_eq!(
+            tags(&m, &scanner, true),
+            ("Epson".into(), "My scanner".into())
+        );
+        assert_eq!(
+            tags(&m, &scanner, false),
+            (String::new(), "My scanner".into())
+        );
+    }
+
+    #[test]
+    fn the_scanner_name_stored_by_0_1_0_counts_as_blank() {
+        let old = r#"(title:"Kept",scanner_model:"Perfection V800/V850 / GT-X980")"#;
+        let m: MetadataFields = ron::from_str(old).unwrap();
+        assert_eq!((m.title.as_str(), m.scanner_model.as_str()), ("Kept", ""));
+        let own: MetadataFields = ron::from_str(r#"(scanner_model:"LS-50")"#).unwrap();
+        assert_eq!(own.scanner_model, "LS-50");
+    }
+
+    #[test]
+    fn generic_films_are_not_named() {
+        let mut s = FrameSettings::default();
+        assert_eq!(s.negative_film_name(), "");
+        s.neg_iso = "<Monochrome>".into();
+        assert_eq!(s.negative_film_name(), "");
+        s.neg_vendor = "Kodak".into();
+        s.neg_type = "Portra".into();
+        s.neg_iso = "400".into();
+        assert_eq!(s.negative_film_name(), "Kodak Portra 400");
+    }
+
+    #[test]
+    fn full_name_says_the_maker_once() {
+        let name = |make: &str, model: &str| {
+            Origin {
+                make: make.into(),
+                model: model.into(),
+            }
+            .full_name()
+        };
+        assert_eq!(
+            name("NIKON CORPORATION", "NIKON D850").as_deref(),
+            Some("NIKON D850")
+        );
+        assert_eq!(name("Epson", "GT-X980").as_deref(), Some("Epson GT-X980"));
+        assert_eq!(name("", "X100").as_deref(), Some("X100"));
+        assert_eq!(name("Epson", " "), None);
+    }
+
+    #[test]
+    fn the_gray_depths_say_so_in_the_menu() {
+        assert_eq!(Depth::Gray8.menu_label(), "16 → 8 Bit (B&W)");
+        assert_eq!(Depth::Gray16.menu_label(), "16 Bit (B&W)");
+        assert_eq!(Depth::GrayRaw16.menu_label(), "16 Bit RAW (B&W)");
+        for d in Depth::ALL {
+            assert_eq!(d.menu_label().ends_with("(B&W)"), d.is_gray());
+        }
+    }
 
     #[test]
     fn both_dust_tools_switch_from_mark_to_correct() {

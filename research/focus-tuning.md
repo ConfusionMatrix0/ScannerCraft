@@ -149,7 +149,7 @@ users who keep all four corners equal.
 
 ### 5.4 Results view
 
-- A table: one row per spot (Top left, Top right, Bottom left, Bottom right, Centre), one
+- A table: one row per spot (Top left, Top right, Bottom left, Bottom right, Center), one
   column per position, each cell the relative score in percent; the best cell of each row is
   highlighted. Under each cell a small grey thumbnail of the spot's middle (128×128 scan
   pixels, 1:1) so the user can judge sharpness by eye.

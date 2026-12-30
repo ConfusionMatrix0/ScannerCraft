@@ -52,14 +52,15 @@ pub struct ProcessArgs {
     /// negative that can be inverted later.
     #[arg(long)]
     keep_raw: bool,
-    /// Negatives: histogram clip for the film-base levels, 0–100 (16 = 0.016 % per end;
-    /// negative spec §5.4).
+    /// Negatives: histogram clip for the film-base levels, 0–100 (16 = 0.016 %
+    /// per end).
+    // negative spec §5.4
     #[arg(long, default_value_t = 16.0)]
     tolerance: f64,
     /// Negatives: ignore this fraction of the frame edges when measuring levels.
     #[arg(long, default_value_t = 0.1)]
     margin: f64,
-    /// Negatives: balance the colors automatically (grey-world).
+    /// Negatives: balance the colors automatically (gray-world).
     #[arg(long)]
     neutralize: bool,
     /// Output gamma of the tone input stage.
@@ -104,8 +105,8 @@ pub struct ProcessArgs {
     soft_dust_extension: u8,
 
     // --- gradation
-    /// Automatic levels with the scanner's saved automatics (tone spec §2.8a); the midtone
-    /// is not moved.
+    /// Automatic levels with the scanner's saved automatics; the midtone is not moved.
+    // tone spec §2.8a
     #[arg(long)]
     auto: bool,
     /// Automatics: color-cast removal 0–1 (1 = remove casts fully).
@@ -190,10 +191,10 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     let grey = match raw.channels() {
         3 => false,
         1 => true,
-        _ => bail!("processing needs an RGB or grey scan"),
+        _ => bail!("processing needs an RGB or gray scan"),
     };
     if grey && a.dust {
-        bail!("infrared dust removal needs an RGB scan (use --soft-dust for grey film)");
+        bail!("infrared dust removal needs an RGB scan (use --soft-dust for gray film)");
     }
     // infrared: an explicit file, else the one inside the input (RAW with infrared), else "<name>-ir"
     let ir = match (&a.ir, embedded_ir) {
@@ -296,7 +297,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     for p in [&a.input_profile, &a.output_profile].into_iter().flatten() {
         if grey && !ProfileSource::from_file(p)?.is_gray()? {
             bail!(
-                "{} is not a grey profile, but the scan is grey",
+                "{} is not a gray profile, but the scan is gray",
                 p.display()
             );
         }
@@ -309,7 +310,7 @@ pub fn process(a: ProcessArgs) -> Result<()> {
     } else if matches!(tone_input, ToneInput::Negative { .. }) {
         if a.input_profile.is_some() {
             info!(
-                "negative mode ignores --input-profile and converts from Adobe RGB (1998) to sRGB (CMS spec §4.1)"
+                "negative mode ignores --input-profile and converts from Adobe RGB (1998) to sRGB"
             );
             Some(CmsSettings {
                 input: ProfileSource::AdobeRgb1998,

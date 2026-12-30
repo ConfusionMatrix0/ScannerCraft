@@ -11,7 +11,9 @@ pub struct Metadata {
     pub keywords: String,
     /// Film stock / emulsion note (stored in `photoshop:Source`).
     pub film_stock: String,
-    /// Scanner model (default `"Epson GT-X980 / Perfection V800/V850"`).
+    /// Maker of the scanner or camera; written only together with `scanner_model`.
+    pub scanner_make: String,
+    /// Scanner or camera model.
     pub scanner_model: String,
 }
 
@@ -40,7 +42,12 @@ impl Metadata {
               <xmp:CreatorTool>ScannerCraft</xmp:CreatorTool>\n",
         );
         if !self.scanner_model.trim().is_empty() {
-            s.push_str("  <tiff:Make>EPSON</tiff:Make>\n");
+            if !self.scanner_make.trim().is_empty() {
+                s.push_str(&format!(
+                    "  <tiff:Make>{}</tiff:Make>\n",
+                    xml_escape(self.scanner_make.trim())
+                ));
+            }
             s.push_str(&format!(
                 "  <tiff:Model>{}</tiff:Model>\n",
                 xml_escape(self.scanner_model.trim())
@@ -191,6 +198,7 @@ mod tests {
             copyright: "2026 Jane Doe".into(),
             keywords: "film, medium format; desert".into(),
             film_stock: "Kodak Portra 400".into(),
+            scanner_make: "Epson".into(),
             scanner_model: "GT-X980".into(),
         };
         let xmp = m.xmp_packet();
@@ -198,6 +206,18 @@ mod tests {
         assert!(xmp.contains("<rdf:li>Jane Doe</rdf:li>"));
         assert!(xmp.contains("<rdf:li>medium format</rdf:li>"));
         assert!(xmp.contains("<photoshop:Source>Kodak Portra 400</photoshop:Source>"));
+        assert!(xmp.contains("<tiff:Make>Epson</tiff:Make>"));
+        // a model of unknown make names no maker, and no model leaves both out
+        let mut other = m.clone();
+        other.scanner_make.clear();
+        assert!(!other.xmp_packet().contains("tiff:Make"));
+        assert!(
+            other
+                .xmp_packet()
+                .contains("<tiff:Model>GT-X980</tiff:Model>")
+        );
+        other.scanner_model.clear();
+        assert!(!other.xmp_packet().contains("tiff:M"));
     }
 
     #[test]

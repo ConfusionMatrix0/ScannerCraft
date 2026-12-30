@@ -72,6 +72,16 @@ impl Model {
         }
     }
 
+    /// The maker and the model with its other names, for a saved file's Make and Model tags:
+    /// "Epson" and "GT-X980 / Perfection V800 / Perfection V850".
+    pub fn make_and_model(&self) -> (&'static str, String) {
+        let (make, model) = self.name.split_once(' ').unwrap_or(("", self.name));
+        let names: Vec<&str> = std::iter::once(model)
+            .chain(self.aliases.iter().copied())
+            .collect();
+        (make, names.join(" / "))
+    }
+
     pub fn label(&self) -> String {
         std::iter::once(self.name)
             .chain(self.aliases.iter().copied())
@@ -250,6 +260,22 @@ pub fn by_name(name: &str) -> Option<&'static Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_name_the_maker_and_every_model_name() {
+        assert_eq!(
+            GT_X980.make_and_model(),
+            (
+                "Epson",
+                "GT-X980 / Perfection V800 / Perfection V850".into()
+            )
+        );
+        for m in MODELS {
+            let (make, model) = m.make_and_model();
+            assert!(["Epson", "Canon", "Nikon"].contains(&make), "{}", m.name);
+            assert!(!model.is_empty());
+        }
+    }
     #[test]
     fn identities_are_unique_and_scanning_is_opt_in() {
         assert_eq!(MODELS.len(), 14);

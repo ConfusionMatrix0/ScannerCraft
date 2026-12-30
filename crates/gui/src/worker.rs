@@ -23,8 +23,8 @@ use rayon::prelude::*;
 use crate::build::{self, Target};
 use crate::scanner;
 use crate::state::{
-    Depth, FileType, Frame, FrameSettings, Holder, ImageType, Orientation, Output, Source, Tool,
-    ZoomSource,
+    Depth, FileType, Frame, FrameSettings, Holder, ImageType, Orientation, Origin, Output, Source,
+    Tool, ZoomSource,
 };
 
 /// One frame's part of a preview: its area in preview pixels and its chain.
@@ -115,6 +115,8 @@ pub struct Export {
     pub long: Option<Arc<Image16>>,
     pub dpi: u32,
     pub from_scanner: bool,
+    /// The scanner or camera the opened file names (`Source::origin`).
+    pub origin: Origin,
     pub holder: Holder,
     pub output: Output,
     pub orientation: Orientation,
@@ -1283,9 +1285,9 @@ fn load(
                     dst[2] = v;
                 });
             Image16::from_vec(full.width(), full.height(), 3, rgb)
-                .ok_or_else(|| anyhow::anyhow!("expanding greyscale {}", path.display()))?
+                .ok_or_else(|| anyhow::anyhow!("expanding grayscale {}", path.display()))?
         }
-        _ => anyhow::bail!("{} is not an RGB or greyscale scan", path.display()),
+        _ => anyhow::bail!("{} is not an RGB or grayscale scan", path.display()),
     };
     let same = |i: &Image16| (i.width(), i.height()) == (full.width(), full.height());
     let ir = embedded_ir
@@ -1319,6 +1321,10 @@ fn load(
         }
         _ => (full, ir, long),
     };
+    let origin = Origin {
+        make: loaded.info.camera_make.unwrap_or_default(),
+        model: loaded.info.camera_model.unwrap_or_default(),
+    };
     let dpi = match &full_bed {
         Some(fileout::scan_area::FullBed::Marked(m)) => m.resolution,
         _ => dpi.unwrap_or(2400),
@@ -1329,6 +1335,7 @@ fn load(
     } else {
         Source::new(full, ir, long, dpi, Some(path.to_path_buf()), false)
     };
+    src.origin = origin;
     src.embedded = embedded;
     src.film_base = film_base;
     src.full_bed = full_bed;
@@ -1865,10 +1872,23 @@ fn export_frames(
     } else {
         None
     };
-    let model = scanner
-        .as_ref()
-        .map(|s| s.model().name)
-        .unwrap_or("ScannerCraft file import");
+    // the Make and Model tags, and a DNG's one model name
+    let origin = match &scanner {
+        Some(s) => {
+            let (make, model) = s.model().make_and_model();
+            Origin {
+                make: make.into(),
+                model,
+            }
+        }
+        None => e.origin.clone(),
+    };
+    let model = match &scanner {
+        Some(s) => s.model().name.to_string(),
+        None => origin
+            .full_name()
+            .unwrap_or_else(|| "ScannerCraft file import".into()),
+    };
     let n = e.frames.len();
     // frames whose infrared plane could not be aligned (dust removal used no offset)
     let mut unaligned: Vec<usize> = Vec::new();
@@ -2050,9 +2070,9 @@ fn export_frames(
         } else {
             &img
         };
-        let mut frame_meta = e.output.metadata.to_fileout();
+        let mut frame_meta = e.output.metadata.to_fileout(&origin, e.from_scanner);
         if frame_meta.film_stock.trim().is_empty() && s.image_type == ImageType::Negative {
-            frame_meta.film_stock = format!("{} {} {}", s.neg_vendor, s.neg_type, s.neg_iso);
+            frame_meta.film_stock = s.negative_film_name();
         }
         let meta_ref = (!frame_meta.is_empty()).then_some(&frame_meta);
         // a RAW negative carries its film base for inversion later (output spec §5f)
@@ -2073,7 +2093,7 @@ fn export_frames(
         });
 
         let out = SaveArgs {
-            model,
+            model: &model,
             img: out_img,
             depth: out_depth,
             ppi: effective_ppi,
@@ -2112,7 +2132,7 @@ fn export_frames(
             if s.file_type == FileType::Dng {
                 let o = fileout::dng::DngOptions {
                     dpi: effective_ppi,
-                    model,
+                    model: &model,
                     software: concat!("ScannerCraft ", env!("CARGO_PKG_VERSION")),
                     icc: None,
                     is_srgb: false,
@@ -2415,6 +2435,7 @@ mod tests {
             long: None,
             dpi: 1200,
             from_scanner: false,
+            origin: Origin::default(),
             holder: Holder::Film,
             output: Output {
                 name: "t".into(),
@@ -2699,6 +2720,39 @@ mod tests {
         v
     }
 
+    /// The Make, Model and film tags in the first file `e` saves.
+    fn saved_tags(e: Export) -> (Option<String>, Option<String>, bool) {
+        let files = export_paths(e);
+        let l = filein::DecoderRegistry::new_builtin()
+            .load_default(&files[0])
+            .unwrap();
+        let film = l.xmp.is_some_and(|x| x.contains("photoshop:Source"));
+        (l.info.camera_make, l.info.camera_model, film)
+    }
+
+    #[test]
+    fn opened_pictures_are_not_tagged_with_a_scanner_they_did_not_come_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = || export_fixture(dir.path(), Depth::Bits48, FileType::Tiff, false, 0.0);
+        // no scanner named in the file, no film chosen: no tags about either
+        assert_eq!(saved_tags(plain()), (None, None, false));
+        // the file names its camera, and a film is chosen
+        let mut e = plain();
+        e.origin = Origin {
+            make: "NIKON CORPORATION".into(),
+            model: "NIKON D850".into(),
+        };
+        e.frames[0].1.settings.neg_vendor = "Kodak".into();
+        assert_eq!(
+            saved_tags(e),
+            (
+                Some("NIKON CORPORATION".into()),
+                Some("NIKON D850".into()),
+                true
+            )
+        );
+    }
+
     #[test]
     fn batch_export_tiff_24_and_48() {
         let files = run(Depth::Bits48, FileType::Tiff, false);
@@ -2969,6 +3023,7 @@ mod tests {
             long: None,
             dpi: 600,
             from_scanner: false,
+            origin: Origin::default(),
             holder: Holder::Film,
             output: Output {
                 name: "neg_jpg".into(),
@@ -3023,6 +3078,7 @@ mod tests {
             long: None,
             dpi: 600,
             from_scanner: false,
+            origin: Origin::default(),
             holder: Holder::Film,
             output: Output {
                 name: "batch".into(),
@@ -3077,6 +3133,7 @@ mod tests {
             long: None,
             dpi: 600,
             from_scanner: false,
+            origin: Origin::default(),
             holder: Holder::Film,
             output: Output {
                 name: "x".into(),
@@ -3208,6 +3265,7 @@ mod tests {
                     long: None,
                     dpi: meta.dpi,
                     from_scanner: false,
+                    origin: Origin::default(),
                     holder: Holder::Film,
                     output: Output {
                         name: "neg".into(),

@@ -7,6 +7,7 @@
 //! Input: the raw linear scan (16-bit). Output: a gamma-encoded positive (16-bit).
 
 pub mod base;
+pub mod custom;
 pub mod db;
 pub mod spline;
 
@@ -26,6 +27,11 @@ pub const DEFAULT_TOLERANCE: f64 = 0.16 * TOLERANCE_MAX;
 /// Fixed density range of the generic monochrome profile when no levels are known:
 /// densest transmission 1.2 % of the film base (about 1.9 D) [I].
 pub const MONOCHROME_RANGE: f64 = 0.012;
+/// Fixed density range of the generic color profile when no levels are known: densest
+/// transmission 1.5 % of the film base (about 1.8 D) [I].
+pub const STANDARD_RANGE: f64 = 0.015;
+/// Contrast exponent of the generic monochrome curve over its fixed range [I].
+const MONOCHROME_CONTRAST: f64 = 1.05;
 /// Contrast exponent of the generic monochrome curve once it is fitted to a frame's own
 /// range (negative spec §5.2a). Tuned on a Kentmere 400 frame for tonal
 /// distribution and sky grain [I].
@@ -208,6 +214,9 @@ impl Profile {
         if maps.iter().any(|m| m.len() < 2) {
             return None;
         }
+        // the generic profiles fit any density, so a copy of one goes on in a straight line
+        // past its last point; a stock ends at its own densest level
+        let from_generic = self.generic_range().is_some();
         let u_at = |c: usize, d: f64| -> f64 {
             let m = &maps[c];
             if d <= m[0].0 {
@@ -219,11 +228,20 @@ impl Profile {
                     return w[0].1 + t * (w[1].1 - w[0].1);
                 }
             }
-            m[m.len() - 1].1
+            let (a, b) = (m[m.len() - 2], m[m.len() - 1]);
+            if from_generic {
+                b.1 + (d - b.0) / (b.0 - a.0) * (b.1 - a.1)
+            } else {
+                b.1
+            }
         };
         let range = range.map(|r| r.clamp(0.002, 0.9));
         let frame_d = range.map(|r| -r.log10());
         let a = STANDARD_FITTED_CONTRAST;
+        // a copy of the generic monochrome profile keeps that one's tone, a power curve:
+        // its own curve already holds the exponent `MONOCHROME_CONTRAST`
+        let power = (from_generic && self.is_monochrome)
+            .then_some(MONOCHROME_FITTED_CONTRAST / MONOCHROME_CONTRAST);
         let mut p = Self::log_family(
             self.source.clone(),
             self.vendor.clone(),
@@ -239,6 +257,9 @@ impl Profile {
                     uf
                 };
                 let v = v.powf(exp_g);
+                if let Some(e) = power {
+                    return v.powf(e);
+                }
                 let (p, q) = (v.powf(a), (1.0 - v).powf(a));
                 if p + q > 0.0 { p / (p + q) } else { 0.0 }
             },
@@ -309,7 +330,7 @@ impl Profile {
             "Other",
             "Other",
             "<Standard>",
-            0.015,
+            STANDARD_RANGE,
             1.0,
             [1.0, 1.0, 1.0],
             false,
@@ -324,7 +345,7 @@ impl Profile {
             "Other",
             "<Monochrome>",
             MONOCHROME_RANGE,
-            1.05,
+            MONOCHROME_CONTRAST,
             [1.0, 1.0, 1.0],
             true,
         )
@@ -349,14 +370,37 @@ impl Profile {
         )
     }
 
-    /// True for the generic color profile, which may be fitted to a frame's ranges.
+    /// True for the generic color profile, which may be fitted to a frame's ranges. A custom
+    /// profile saved under its name has `spans` and is not generic.
     pub fn is_generic_standard(&self) -> bool {
-        !self.is_monochrome && self.vendor == "Other" && self.film_type == "<Standard>"
+        !self.is_monochrome
+            && self.vendor == "Other"
+            && self.film_type == "<Standard>"
+            && self.spans.is_none()
     }
 
     /// True for the generic monochrome profile, which may be fitted to a frame's range.
     pub fn is_generic_monochrome(&self) -> bool {
-        self.is_monochrome && self.vendor == "Other" && self.film_type == "<Monochrome>"
+        self.is_monochrome
+            && self.vendor == "Other"
+            && self.film_type == "<Monochrome>"
+            && self.spans.is_none()
+    }
+
+    /// The density range of the generic profile this custom one was made from, told by its
+    /// `spans` ([`Profile::custom_base`]); `None` for profiles made from a stock.
+    fn generic_range(&self) -> Option<f64> {
+        let spans = self.spans?;
+        let range = if self.is_monochrome {
+            MONOCHROME_RANGE
+        } else {
+            STANDARD_RANGE
+        };
+        let span = -range.log10();
+        spans
+            .iter()
+            .all(|v| (v - span).abs() < 1e-6)
+            .then_some(range)
     }
 }
 

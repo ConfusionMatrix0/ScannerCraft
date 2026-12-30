@@ -108,13 +108,14 @@ struct InvertArgs {
     /// Output file.
     #[arg(short, long, default_value = "positive.tif")]
     out: PathBuf,
-    /// Histogram clip for automatic levels, 0–100 (16 = 0.016 % per end; negative spec §5.4).
+    /// Histogram clip for automatic levels, 0–100 (16 = 0.016 % per end).
+    // negative spec §5.4
     #[arg(long, default_value_t = 16.0)]
     tolerance: f64,
     /// Ignore this fraction of the frame around the edges when measuring levels.
     #[arg(long, default_value_t = 0.1)]
     margin: f64,
-    /// Balance the colors automatically (grey-world).
+    /// Balance the colors automatically (gray-world).
     #[arg(long)]
     neutralize: bool,
     /// Output gamma.
@@ -223,7 +224,7 @@ struct CleanArgs {
     /// Infrared offset "dx,dy" in pixels instead of automatic alignment.
     #[arg(long, value_parser = parse_offset, allow_hyphen_values = true)]
     offset: Option<(i32, i32)>,
-    /// Also save the defect map as an 8-bit TIFF (white = filled, grey = corrected).
+    /// Also save the defect map as an 8-bit TIFF (white = filled, gray = corrected).
     #[arg(long)]
     labels: Option<PathBuf>,
 }
@@ -279,7 +280,7 @@ struct ScanArgs {
     #[arg(long)]
     raw: Option<PathBuf>,
     /// After the color pass, make an infrared pass of the same area (film area 1 only)
-    /// and save it as a 16-bit greyscale TIFF next to the output, with "-ir" added.
+    /// and save it as a 16-bit grayscale TIFF next to the output, with "-ir" added.
     #[arg(long)]
     infrared: bool,
     /// With --infrared: save color and infrared in one multi-page TIFF instead of a
@@ -537,7 +538,7 @@ fn invert(a: InvertArgs) -> Result<()> {
         .with_context(|| format!("reading {}", a.input.display()))?
         .image;
     if img.channels() != 3 && img.channels() != 1 {
-        bail!("inversion needs an RGB or grey scan");
+        bail!("inversion needs an RGB or gray scan");
     }
     let profile = Profile::linear();
     let mut set = Settings {
@@ -565,7 +566,7 @@ fn invert(a: InvertArgs) -> Result<()> {
     );
     if a.neutralize {
         set.neutralize = negative::auto_neutralize(&img, &set, &profile);
-        info!("neutralise gains {}", f(set.neutralize));
+        info!("neutralize gains {}", f(set.neutralize));
     }
     // a grey (B&W) scan gets the single-channel table and no neutralise (negative spec §5.2, §5.4)
     let out = negative::apply(&img, &negative::tables_for(img.channels(), &set, &profile));

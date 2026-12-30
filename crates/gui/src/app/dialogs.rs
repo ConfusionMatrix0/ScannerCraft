@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Sense, Stroke, StrokeKind, Vec2};
 
+use imgproc::negative::custom::{Adjustments, sample};
+
 use super::{App, panels, typed_f32};
 use crate::build;
 
@@ -235,12 +237,14 @@ impl App {
                         ui.add(
                             egui::TextEdit::singleline(&mut m.film_stock)
                                 .desired_width(290.0)
-                                .hint_text("auto-filled from Negative profile if blank"),
+                                .hint_text("blank: the film chosen in the Negative panel"),
                         );
                         ui.end_row();
                         ui.label("Scanner model");
                         ui.add(
-                            egui::TextEdit::singleline(&mut m.scanner_model).desired_width(290.0),
+                            egui::TextEdit::singleline(&mut m.scanner_model)
+                                .desired_width(290.0)
+                                .hint_text("blank: the scanner used, or as in the opened file"),
                         );
                         ui.end_row();
                     });
@@ -322,6 +326,7 @@ impl App {
     fn load_profile_into_editor(&mut self, p: &imgproc::negative::Profile) {
         self.neg_ed_selected_key = Some(p.key());
         self.neg_ed_base_curves = p.curves.clone();
+        self.neg_ed_base_spans = p.custom_base().spans;
         self.neg_ed_curve_idx = p.curves.len() / 2;
         self.neg_ed_vendor = p.vendor.clone();
         self.neg_ed_brand = p.brand.clone();
@@ -347,31 +352,11 @@ impl App {
             return;
         }
         let mut open = true;
-        let sample_base = |pts: &[(f64, f64)], x: f64| -> f64 {
-            if pts.len() < 2 {
-                return x;
-            }
-            if x <= pts[0].0 {
-                return pts[0].1;
-            }
-            if x >= pts[pts.len() - 1].0 {
-                return pts[pts.len() - 1].1;
-            }
-            let idx = pts.partition_point(|p| p.0 < x);
-            let (x0, y0) = pts[idx.saturating_sub(1)];
-            let (x1, y1) = pts[idx.min(pts.len() - 1)];
-            let t = ((x - x0) / (x1 - x0).max(1e-9)).clamp(0.0, 1.0);
-            (y0 + t * (y1 - y0)).clamp(0.0, 1.0)
+        let adjustments = Adjustments {
+            gamma: self.neg_ed_gamma,
+            contrast: self.neg_ed_contrast,
+            offset: self.neg_ed_offset,
         };
-        let eval_mod =
-            |c: usize, base_y: f64, gamma: [f32; 3], contrast: [f32; 3], offset: [f32; 3]| -> f64 {
-                let g = f64::from(gamma[c]).clamp(0.3, 3.0);
-                let k = f64::from(contrast[c]).clamp(-1.0, 1.0);
-                let o = f64::from(offset[c]).clamp(-0.5, 0.5);
-                let mut y = base_y.clamp(0.0, 1.0).powf(1.0 / g);
-                y += (y - 0.5) * y * (1.0 - y) * 2.0 * k;
-                (y + o).clamp(0.0, 1.0)
-            };
 
         let base_db = build::load_base_film_db();
         let user_path = build::user_film_db_path();
@@ -446,6 +431,7 @@ impl App {
                         .clicked()
                     {
                         self.neg_ed_base_curves = imgproc::negative::Profile::linear().curves;
+                        self.neg_ed_base_spans = None;
                         self.neg_ed_curve_idx = 0;
                         self.neg_ed_gamma = [1.0; 3];
                         self.neg_ed_contrast = [0.0; 3];
@@ -531,10 +517,7 @@ impl App {
                         );
                         ui.end_row();
                         ui.label("Monochrome");
-                        ui.checkbox(
-                            &mut self.neg_ed_mono,
-                            "B&W film (skip color cast neutralisation)",
-                        );
+                        ui.checkbox(&mut self.neg_ed_mono, "B&W film (skip color cast removal)");
                         ui.end_row();
                     });
 
@@ -580,16 +563,8 @@ impl App {
                     let pts: Vec<Pos2> = (0..=32)
                         .map(|i| {
                             let x = i as f64 / 32.0;
-                            let by = base_curve
-                                .map(|bc| sample_base(&bc.channels[c], x))
-                                .unwrap_or(x);
-                            let y = eval_mod(
-                                c,
-                                by,
-                                self.neg_ed_gamma,
-                                self.neg_ed_contrast,
-                                self.neg_ed_offset,
-                            );
+                            let by = base_curve.map(|bc| sample(&bc.channels[c], x)).unwrap_or(x);
+                            let y = adjustments.apply(c, by);
                             Pos2::new(
                                 rect.left() + x as f32 * rect.width(),
                                 rect.bottom() - y as f32 * rect.height(),
@@ -675,43 +650,19 @@ impl App {
                             } else {
                                 self.neg_ed_base_curves.clone()
                             };
-                        let curves: Vec<imgproc::negative::Curve> = base_list
-                            .iter()
-                            .map(|bc| {
-                                let chs: [Vec<(f64, f64)>; 3] = std::array::from_fn(|c| {
-                                    (0..=16)
-                                        .map(|i| {
-                                            let x = i as f64 / 16.0;
-                                            let y = if i == 0 {
-                                                0.0
-                                            } else if i == 16 {
-                                                1.0
-                                            } else {
-                                                let by = sample_base(&bc.channels[c], x);
-                                                eval_mod(
-                                                    c,
-                                                    by,
-                                                    self.neg_ed_gamma,
-                                                    self.neg_ed_contrast,
-                                                    self.neg_ed_offset,
-                                                )
-                                            };
-                                            (x, y)
-                                        })
-                                        .collect()
-                                });
-                                imgproc::negative::Curve { channels: chs }
-                            })
-                            .collect();
-                        let profile = imgproc::negative::Profile {
+                        let base = imgproc::negative::Profile {
                             source: "EpsonV700".into(),
                             vendor: vendor.clone(),
                             brand: brand.clone(),
                             film_type: iso.clone(),
                             name: format!("{vendor} {brand} {iso}"),
-                            curves,
+                            curves: base_list,
                             is_monochrome: self.neg_ed_mono,
-                            spans: None,
+                            spans: self.neg_ed_base_spans,
+                        };
+                        let profile = imgproc::negative::Profile {
+                            curves: base.adjusted_curves(&adjustments),
+                            ..base
                         };
                         let mut udb = user_db.clone();
                         udb.upsert(profile.clone());

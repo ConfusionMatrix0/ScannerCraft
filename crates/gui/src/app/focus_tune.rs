@@ -72,7 +72,7 @@ impl Default for FocusTune {
             save_scans: false,
             spots: None,
             drag: None,
-            labels: ["", "", "", "", "Centre"],
+            labels: ["", "", "", "", "Center"],
             scores: Vec::new(),
             levels: [None; SPOT_COUNT],
             thumbs: HashMap::new(),
@@ -155,7 +155,7 @@ fn labels_for(
     let cs: Vec<(f32, f32)> = spots[..4].iter().map(centre).collect();
     let mx = cs.iter().map(|c| c.0).sum::<f32>() / 4.0;
     let my = cs.iter().map(|c| c.1).sum::<f32>() / 4.0;
-    let mut out = ["", "", "", "", "Centre"];
+    let mut out = ["", "", "", "", "Center"];
     for (i, c) in cs.iter().enumerate() {
         out[i] = match (c.0 > mx, c.1 > my) {
             (false, false) => "Top left",
@@ -944,7 +944,7 @@ mod tests {
         assert!(report.contains("Bottom left: position 3"), "{report}");
         assert!(report.contains("Bottom right: position 4"), "{report}");
         assert!(
-            report.contains("Centre (information only): position 3"),
+            report.contains("Center (information only): position 3"),
             "{report}"
         );
         assert!(

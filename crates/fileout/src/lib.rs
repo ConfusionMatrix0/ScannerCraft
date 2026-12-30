@@ -136,7 +136,9 @@ where
                 dir.write_tag(Tag::Copyright, m.copyright.trim())?;
             }
             if !m.scanner_model.trim().is_empty() {
-                dir.write_tag(Tag::Make, "EPSON")?;
+                if !m.scanner_make.trim().is_empty() {
+                    dir.write_tag(Tag::Make, m.scanner_make.trim())?;
+                }
                 dir.write_tag(Tag::Model, m.scanner_model.trim())?;
             }
         }

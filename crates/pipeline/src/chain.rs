@@ -394,7 +394,7 @@ impl Chain {
             ToneInput::Negative { settings, profile } => {
                 if raw.channels() != 3 && raw.channels() != 1 {
                     return Err(ChainError::Input(
-                        "negative inversion needs an RGB or grey scan",
+                        "negative inversion needs an RGB or gray scan",
                     ));
                 }
                 // a grey (B&W) scan gets the single-channel table (negative spec §5.2)
@@ -533,7 +533,7 @@ impl Chain {
         // step 8a: color-to-grey, before gradation (order spec §1, [V] canonical order),
         // so the gradation and the automatics work on the grey image
         if let Some(c2g) = &self.color_to_gray {
-            img = timed(&mut rep, "color to grey", || c2g.apply(&img));
+            img = timed(&mut rep, "color to gray", || c2g.apply(&img));
         }
 
         // step 9: gradation, with the automatics folded in first
@@ -715,7 +715,7 @@ mod tests {
             names,
             [
                 "gamma",
-                "color to grey",
+                "color to gray",
                 "gradation",
                 "saturation",
                 "sharpening"

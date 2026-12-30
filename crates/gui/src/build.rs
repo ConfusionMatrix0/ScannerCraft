@@ -854,6 +854,110 @@ mod tests {
         assert!(film_base_xmp(&s, &db, 3).is_none());
     }
 
+    /// A custom film saved from `film` as the profile editor saves it, read back from its file.
+    fn custom_copy(film: &Profile, iso: &str, a: &negative::custom::Adjustments) -> FilmProfileDb {
+        let base = Profile {
+            film_type: iso.into(),
+            ..film.custom_base()
+        };
+        let mut own = FilmProfileDb::new();
+        own.upsert(Profile {
+            curves: base.adjusted_curves(a),
+            ..base
+        });
+        let mut db = FilmProfileDb::new();
+        db.merge(FilmProfileDb::from_text(&own.to_text()).unwrap());
+        db
+    }
+
+    /// The film's conversion curve for a frame with the given levels, on a fine grid.
+    fn curves_for(db: &FilmProfileDb, film: &Profile, iso: &str, black: [f64; 3]) -> Vec<f64> {
+        let s = FrameSettings {
+            image_type: ImageType::Negative,
+            neg_vendor: film.vendor.clone(),
+            neg_type: film.brand.clone(),
+            neg_iso: iso.into(),
+            neg_levels: Some(crate::state::NegLevels {
+                white: [0.30, 0.11, 0.07],
+                black,
+                neutralize: [1.0; 3],
+            }),
+            ..Default::default()
+        };
+        let p = inversion_profile(db, &s);
+        assert_eq!(p.film_type, iso, "the film itself was found");
+        let mut out = Vec::new();
+        for c in &p.curves {
+            for ch in &c.channels {
+                out.extend(
+                    (0..=200).map(|i| {
+                        negative::custom::sample(ch, f64::from(i) / 200.0).powf(1.0 / 2.2)
+                    }),
+                );
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_saved_copy_of_a_film_converts_like_the_original() {
+        // negative spec §4.2 "Custom profiles": a thin, a dense and a very dense frame
+        let shipped = load_shipped_films();
+        let mut films: Vec<Profile> = shipped
+            .profiles_for_source(SCANNER_SOURCE)
+            .into_iter()
+            .cloned()
+            .collect();
+        assert!(films.iter().filter(|p| p.spans.is_some()).count() >= 27);
+        films.extend([Profile::standard(), Profile::monochrome()]);
+        let none = negative::custom::Adjustments::default();
+        for film in &films {
+            for black in [
+                [0.10, 0.03, 0.015],
+                [0.006, 0.002, 0.0008],
+                [0.001, 0.0004, 0.0003],
+            ] {
+                let was = curves_for(&shipped, film, &film.film_type, black);
+                let now = curves_for(&custom_copy(film, "copy", &none), film, "copy", black);
+                let worst = was
+                    .iter()
+                    .zip(&now)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                // the generic B&W curve is not a straight line between its points
+                let limit = if film.is_generic_monochrome() {
+                    0.006
+                } else {
+                    1e-3
+                };
+                assert!(worst < limit, "{}: {worst}", film.name);
+            }
+        }
+    }
+
+    #[test]
+    fn changes_saved_under_the_generic_name_are_used() {
+        let lighter = negative::custom::Adjustments {
+            gamma: [1.5; 3],
+            ..Default::default()
+        };
+        for film in [Profile::standard(), Profile::monochrome()] {
+            let black = [0.02, 0.007, 0.004];
+            let was = curves_for(&FilmProfileDb::new(), &film, &film.film_type, black);
+            let db = custom_copy(&film, &film.film_type, &lighter);
+            let now = curves_for(&db, &film, &film.film_type, black);
+            let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+            assert!(mean(&now) > mean(&was) + 0.02, "{}", film.name);
+        }
+    }
+
+    fn load_shipped_films() -> FilmProfileDb {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles.filmdb");
+        let mut db = FilmProfileDb::new();
+        db.merge(FilmProfileDb::load_file(&path).unwrap());
+        db
+    }
+
     #[test]
     fn raw_profile_is_linear_for_positives_and_absent_for_negatives() {
         // file output spec §5d

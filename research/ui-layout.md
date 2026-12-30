@@ -191,7 +191,9 @@ The frame tool-button menu. It holds frame-set actions:
 - **Color depth menu** (GT-X980): 48 → 24 Bit, 16 → 8 Bit, 16 → 1 Bit, ⟂, 48 Bit
   HDR RAW, 16 Bit HDR RAW, 64 Bit RAW + IR, 32 Bit RAW + IR, ⟂, Tutorial ▸. The "48 Bit" and
   "16 Bit" straight entries are absent in this edition, so the list depends on edition as
-  well as scanner.
+  well as scanner. **Ours:** the three gray depths end in "(B&W)" in the menus: 16 → 8 Bit
+  (B&W), 16 Bit (B&W), 16 Bit RAW (B&W). The depth button and the status bar keep the short
+  names.
 - **Frame menu** (exact order):
   | Item | Shortcut |
   |---|---|

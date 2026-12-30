@@ -295,6 +295,17 @@ and then:
   - **NewRawImageDigest is omitted** [I]: it is optional, and the reference software's definition
     differs from the DNG specification's (Q1).
 - **Metadata:** IPTC/XMP fields are embedded in TIFF (tag 700), PNG and JPEG.
+- **Make and Model** (271/272 and `tiff:Make`/`tiff:Model`) name what made the picture [our
+  design]:
+  - a scan names the scanner used, e.g. Make "Epson", Model "GT-X980 / Perfection V800 /
+    Perfection V850";
+  - an opened file keeps the Make and Model it came with, or gets neither tag;
+  - a model typed in the Metadata window replaces the name. For an opened file it also drops
+    the maker, which may not belong to it.
+  - A DNG needs a model name (UniqueCameraModel): the scanner's, else the opened file's, else
+    "ScannerCraft file import".
+- **Film** (`photoshop:Source`): the text typed in the Metadata window, else the film chosen for a
+  negative ("Kodak Portra 400"). The generic films name none.
 - **8-bit output in every format** except JPEG uses the §1.1 truncation
   `trunc(v·255/65535)`; JPEG rounds, as §5a says [I]: `round(v·255/65535)`, computed as
   `(v·255 + 32767) div 65535` in integers (no exact ties, since 65535 is odd).

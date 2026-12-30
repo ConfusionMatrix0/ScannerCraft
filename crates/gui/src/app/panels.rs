@@ -851,8 +851,8 @@ impl App {
                                         egui::Button::selectable(cur2 == ft, ft.label()),
                                     )
                                     .on_disabled_hover_text(format!(
-                                        "{} cannot hold HDR RAW data. Set the depth to a \
-                                         non-RAW one (e.g. 48 Bit) to save a second file as {}.",
+                                        "{} cannot hold RAW data. Choose a color depth without \
+                                         RAW (such as 48 Bit) to save a second file as {}.",
                                         ft.label(),
                                         ft.label()
                                     ))
@@ -2682,7 +2682,7 @@ impl App {
                 (
                     super::Pipette::Neutral,
                     Icon::PipetteNeutral,
-                    "Neutral pipette: click neutral grey on preview to remove cast (up to 4 points; Shift+click keeps active)",
+                    "Neutral pipette: click neutral gray on preview to remove cast (up to 4 points; Shift+click keeps active)",
                 ),
                 (
                     super::Pipette::Highlight,
@@ -2979,7 +2979,7 @@ impl App {
                     } else if build::cms_in(self.settings(), &self.film_db).is_some() {
                         String::from("Adobe RGB (1998) — negative")
                     } else {
-                        String::from("None (grey output)")
+                        String::from("None (gray output)")
                     };
                     ui.add(
                         egui::TextEdit::singleline(&mut p)
@@ -2987,7 +2987,7 @@ impl App {
                             .interactive(false),
                     )
                     .on_disabled_hover_text(
-                        "Ignored in Negative mode: negative inversion uses Adobe RGB (1998) input (CMS spec §4.1)",
+                        "Negatives always use this input profile, so it can't be changed here",
                     );
                 });
             }
@@ -3340,9 +3340,9 @@ impl App {
             .open(&mut self.show_shortcuts)
             .show(ctx, |ui| {
                 egui::Grid::new("sc").striped(true).show(ui, |ui| {
-                    for (_, a, t) in SHORTCUTS {
-                        ui.monospace(*t);
-                        ui.label(format!("{a:?}"));
+                    for (_, a, _) in SHORTCUTS {
+                        ui.monospace(shortcut_text(*a));
+                        ui.label(shortcut_name(*a));
                         ui.end_row();
                     }
                 });
