@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 
 use crate::meta::Metadata;
 
-/// Namespace URI (output spec §5f). Readers match on the URI, never on the prefix.
+/// Namespace URI (output spec §5f). Readers match on [`NS_URI_END`], never on the prefix.
 pub const NS_URI: &str = "http://confusionmatrix0.github.io/scannercraft/ns/film/1.0/";
+/// The part of the URI that identifies it. The account in front of it may differ: it
+/// changed before the first release, and files saved earlier must stay readable.
+pub const NS_URI_END: &str = ".github.io/scannercraft/ns/film/1.0/";
 /// Preferred prefix for [`NS_URI`].
 pub const NS_PREFIX: &str = "scfilm";
 /// Layout version written by this build.
@@ -135,7 +138,7 @@ impl FilmBaseXmp {
     /// Read the block from an XMP packet and check it against the file's channel count
     /// (output spec §5f, Reading on load). A block that fails any check is rejected whole.
     pub fn from_xmp(xmp: &str, channels: usize) -> Result<Self, ParseError> {
-        let Some(p) = prefix_for(xmp, NS_URI) else {
+        let Some(p) = prefix_for(xmp, NS_URI_END) else {
             return Err(ParseError::Absent);
         };
         let get = |name: &str| property(xmp, &p, name);
@@ -266,8 +269,8 @@ pub fn read_for_file(
 // The packet may have been rewritten by another program: the prefix may differ, simple
 // properties may be attributes of `rdf:Description`, and quotes may be single or double.
 
-/// The prefix bound to `uri` by an `xmlns:` declaration, if any.
-pub(crate) fn prefix_for(xmp: &str, uri: &str) -> Option<String> {
+/// The prefix bound by an `xmlns:` declaration to an `http://` URI ending in `uri_end`, if any.
+pub(crate) fn prefix_for(xmp: &str, uri_end: &str) -> Option<String> {
     let mut rest = xmp;
     while let Some(i) = rest.find("xmlns:") {
         let after = &rest[i + 6..];
@@ -277,7 +280,8 @@ pub(crate) fn prefix_for(xmp: &str, uri: &str) -> Option<String> {
         let q = val.chars().next()?;
         if (q == '"' || q == '\'')
             && let Some(end) = val[1..].find(q)
-            && &val[1..1 + end] == uri
+            && val[1..1 + end].starts_with("http://")
+            && val[1..1 + end].ends_with(uri_end)
             && !name.is_empty()
         {
             return Some(name.to_string());
@@ -426,6 +430,25 @@ mod tests {
         let x = xmp_packet(None, Some(&f));
         assert!(!x.contains("scfilm:FilmBase>"));
         assert_eq!(FilmBaseXmp::from_xmp(&x, 3).unwrap(), f);
+    }
+
+    #[test]
+    fn files_saved_under_another_account_name_are_read() {
+        assert!(NS_URI.ends_with(NS_URI_END));
+        let x = xmp_packet(None, Some(&sample()));
+        let renamed = x.replace(NS_URI, &format!("http://someone-else{NS_URI_END}"));
+        assert_ne!(x, renamed);
+        assert_eq!(FilmBaseXmp::from_xmp(&renamed, 3).unwrap(), sample());
+        // another layout version or another namespace is not ours
+        for other in [
+            "http://a.github.io/scannercraft/ns/film/2.0/",
+            "http://a.b/film/1.0/",
+        ] {
+            assert!(matches!(
+                FilmBaseXmp::from_xmp(&x.replace(NS_URI, other), 3),
+                Err(ParseError::Absent)
+            ));
+        }
     }
 
     #[test]

@@ -1,7 +1,9 @@
 # Session handoff (2026-12-29, release readiness)
 
-**State.** The release-readiness work is on `main`, together with
-`claude/linux-flatpak-build-test-fa357a` (PR #1). Version still 0.1.0, nothing published.
+**State.** Everything is on `main` of the repository `ScannerCraft`, created on 2026-12-29 with
+a rewritten history (new account name everywhere, so commit hashes differ from older copies).
+The private predecessor `epson-scanner-project` stays as it was; do not push to it or merge from
+it. The GitHub runs named below ran there. Version still 0.1.0, nothing published.
 Release steps: [packaging guide](packaging/README.md#release-checklist).
 
 **0.1.0 is prepared, not published:** `RELEASE-NOTES.md` is written and the Flatpak metadata

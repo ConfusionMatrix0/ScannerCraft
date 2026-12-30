@@ -35,7 +35,7 @@ to build and launch the desktop app.
 
 ```sh
 git clone https://github.com/ConfusionMatrix0/ScannerCraft.git
-cd epson-scanner-project
+cd ScannerCraft
 cargo run --release -p gui
 ```
 

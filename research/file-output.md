@@ -452,8 +452,9 @@ writer puts a ScannerCraft XMP block with the frame's film base into the XMP pac
 | Preferred prefix | `scfilm` |
 
 The URI follows the app's ID (`io.github.confusionmatrix0.ScannerCraft`). It need not resolve;
-it only has to be unique and must never change. A new incompatible layout gets a new URI
-(`.../2.0/`). Readers match on the URI, never on the prefix.
+it only has to be unique. A new incompatible layout gets a new URI (`.../2.0/`). Readers match
+on the part from `.github.io/scannercraft/` on, never on the prefix: the account name in front
+of it changed before the first release, and files saved earlier carry another one.
 
 **Properties** (all simple properties of the top-level `rdf:Description`):
 
@@ -580,8 +581,8 @@ is not turned (angle 0).
 | Namespace URI | `http://confusionmatrix0.github.io/scannercraft/ns/scan/1.0/` |
 | Preferred prefix | `scscan` |
 
-Same rules as §5f: readers match on the URI, never on the prefix; a new incompatible
-layout gets a new URI.
+Same rules as §5f: readers match on the end of the URI, never on the prefix; a new
+incompatible layout gets a new URI.
 
 **Properties** (simple properties of the top-level `rdf:Description`):
 

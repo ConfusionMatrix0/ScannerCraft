@@ -12,8 +12,10 @@ use std::path::Path;
 
 use crate::film_base::{prefix_for, property};
 
-/// Namespace URI (output spec §5g). Readers match on the URI, never on the prefix.
+/// Namespace URI (output spec §5g). Readers match on [`NS_URI_END`], never on the prefix.
 pub const NS_URI: &str = "http://confusionmatrix0.github.io/scannercraft/ns/scan/1.0/";
+/// The part of the URI that identifies it (see [`crate::film_base::NS_URI_END`]).
+pub const NS_URI_END: &str = ".github.io/scannercraft/ns/scan/1.0/";
 /// Preferred prefix for [`NS_URI`].
 pub const NS_PREFIX: &str = "scscan";
 /// Layout version written by this build.
@@ -141,7 +143,7 @@ impl ScanAreaXmp {
     /// `(file_w, file_h)` as stored (output spec §5g, Reading on load). A block that fails
     /// any check is rejected whole.
     pub fn from_xmp(xmp: &str, file_w: u32, file_h: u32) -> Result<Self, ParseError> {
-        let Some(p) = prefix_for(xmp, NS_URI) else {
+        let Some(p) = prefix_for(xmp, NS_URI_END) else {
             return Err(ParseError::Absent);
         };
         let get = |name: &str| property(xmp, &p, name);
