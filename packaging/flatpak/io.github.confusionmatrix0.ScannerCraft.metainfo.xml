@@ -24,6 +24,11 @@
   <url type="homepage">https://github.com/ConfusionMatrix0/ScannerCraft</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.1" date="2026-12-30">
+      <description>
+        <p>Custom film profiles keep the look of the film they were made from, and saved files name the scanner that was used.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-30">
       <description>
         <p>The first release of ScannerCraft.</p>

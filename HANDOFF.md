@@ -1,18 +1,25 @@
-# Session handoff (2026-12-29, release readiness)
+# Session handoff (2026-12-30, 0.1.1)
 
-**State.** Everything is on `main` of the repository `ScannerCraft`, created on 2026-12-29 with
-a cleaned history. Older private copies are frozen: do not push to them or merge from them. The
-GitHub runs named below ran on the same code before the history was cleaned; the commit hashes
-here are those of this repository. Version still 0.1.0, nothing published.
+**State.** Everything is on `main` of the public repository `ScannerCraft`, created on
+2026-12-29 with a cleaned history. Older private copies are frozen: do not push to them or merge
+from them. The GitHub runs named below ran on the same code before the history was cleaned; the
+commit hashes here are those of this repository.
 Release steps: [packaging guide](packaging/README.md#release-checklist).
 
-**0.1.0 is prepared, not published:** `RELEASE-NOTES.md` is written and the Flatpak metadata
-has the date 2026-12-29; change both if it is published on another day. No tag exists. The
-packages to publish must all be built from one commit, after the last change. The Flatpak
-bundle was not built and is not in the notes.
+**0.1.0 is published** (2026-12-30, tag `v0.1.0`), with the Windows, Linux and macOS packages.
+The Flatpak bundle was not built and is not in the notes.
 
-**Waiting for the user:** confirming version 0.1.0; making the repository public (needed to publish
-packages, because of the LGPL camera RAW decoder); code signing; the remaining
+**0.1.1 is prepared, not published:** version, `RELEASE-NOTES.md` and the Flatpak metadata are
+set, with the date 2026-12-30; change the date in both if it is published on another day. No tag
+exists. The packages to publish must all be built from one commit, after the last change.
+
+- [V] **Custom film profiles** (negative spec §4.2 "Custom profiles"): a copy without changes
+  converts like the original film, and changes saved under the generic film's name are used.
+  Tested for every included film and the two generic ones.
+- [V] **Make, Model and film tags** (file output spec): the scanner used, or what an opened file
+  names. Tested on saved files. [I] Not yet seen in a file from a real scan.
+
+**Waiting for the user:** code signing; the remaining
 [pending hardware checks](research/README.md#pending-hardware-checks) and the points below.
 
 ## Release readiness (2026-12-29)

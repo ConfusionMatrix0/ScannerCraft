@@ -1,5 +1,44 @@
 # Release notes
 
+## ScannerCraft 0.1.1 (2026-12-30)
+
+A small update that fixes custom film profiles and the information written into saved files.
+
+- **Film profiles:** a profile you make from an included film now looks like that film until you
+  change something. Before, it came out darker. Changes saved under the name of the generic film
+  are now used too.
+- **File information:** saved files name the scanner that was used. Pictures from a camera or
+  another scanner keep their own name and are no longer marked as Epson scans. Negatives without
+  a chosen film no longer get the film name `Other Other <Standard>`.
+- **Color depth menu:** the 16-bit options say "(B&W)".
+- **Help ▸ Shortcuts** explains each shortcut in plain words.
+- Clearer wording in several messages and tips.
+
+### Updating
+
+- **Windows installer:** run it; it replaces the old version.
+- **Other packages:** use the new files in place of the old ones.
+
+Your settings and film profiles are stored separately and are kept.
+
+### Downloads
+
+| System | File |
+|---|---|
+| Windows, installer | `ScannerCraft-0.1.1-windows-x86_64-setup.exe` |
+| Windows, no installation | `ScannerCraft-0.1.1-windows-x86_64.zip` |
+| Linux (x86-64, glibc 2.35 or newer) | `ScannerCraft-0.1.1-linux-x86_64.tar.gz` |
+| macOS 12 or newer (Apple Silicon) | `ScannerCraft-0.1.1-macos-arm64.dmg` |
+
+The programs don’t have a publisher’s certificate, so your system may warn you the first time:
+
+- **Windows:** choose **More info**, then **Run anyway**.
+- **macOS:** open the app once and dismiss the warning, then click **Open Anyway** in
+  **System Settings > Privacy & Security**. If it still won’t open, run
+  `xattr -cr /Applications/ScannerCraft.app` in Terminal.
+
+For scanner setup, tested systems and known limits, see the notes for 0.1.0.
+
 ## ScannerCraft 0.1.0 (2026-12-30)
 
 The first release of ScannerCraft, a desktop app and command-line tool for scanning film with

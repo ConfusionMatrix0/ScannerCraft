@@ -170,7 +170,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -540,7 +540,7 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
 name = "colormgmt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "imgproc",
  "lcms2",
@@ -995,7 +995,7 @@ checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 
 [[package]]
 name = "filein"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fileout",
  "imgproc",
@@ -1009,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "fileout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "filein",
  "image",
@@ -1270,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "gpu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "colormgmt",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "colormgmt",
@@ -1442,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "imgproc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "rayon",
@@ -2710,7 +2710,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pipeline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "colormgmt",
  "imgproc",
@@ -2868,7 +2868,7 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "raw-decoder"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3138,7 +3138,7 @@ dependencies = [
 
 [[package]]
 name = "scan-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "thiserror 2.0.21",
@@ -3146,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "scan-usb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "nusb",
@@ -3158,11 +3158,11 @@ dependencies = [
 
 [[package]]
 name = "scanner-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "scanners"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "imgproc",
