@@ -256,7 +256,8 @@ is removed, and its functions move to two places:
 
 - **Status bar** (new; under the preview, across its width):
   - left: the cursor position as **X, Y** (in that order; the reference software shows y then x), with
-    the **Unit** selector beside it;
+    the **Unit** selector beside it, under the title **Position** (approved by the user
+    2026-12-30);
   - right: the icons for the **Black point** and the **White point**, each group under its
     title with a press-and-hold **Show** button (§4.2a) and then a **Set** button, followed by
     the **Film base** group (negative spec §5.4b). The grouping by point is ours, approved by

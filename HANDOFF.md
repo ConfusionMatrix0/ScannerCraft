@@ -27,8 +27,8 @@ exists. The packages to publish must all be built from one commit, after the las
 - [V] **Start screen and Zoom In button** (UI layout spec §4a): `gui::app::start`. Seen in the
   app with and without a scanner and in a narrow window. [I] The buttons were not clicked: one
   opens a file dialog, the other starts the scanner.
-- [V] **Titles over the icons below the preview** (ui spec §5a), grouped by black point, white
-  point and film base. Each black and white point icon was pressed in the app.
+- [V] **Titles in the bar below the preview** (ui spec §5a): Position over the coordinates, and
+  the icons grouped by black point, white point and film base. Each black and white point icon was pressed in the app.
 - Four pictures in `docs/images` still show the 0.1.0 names (Auto, Preset, Edit / Save Custom
   Profile) and the icons without titles. Make them again when the names are final.
 

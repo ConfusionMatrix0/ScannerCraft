@@ -60,7 +60,7 @@ const WHITE_POINT: PointButtons = PointButtons {
     set_tip: "Set the white point by hand: click the pixel to use as white",
 };
 
-/// The title over a group of buttons that is already laid out in `buttons`.
+/// The title over a group that is already laid out in `buttons`.
 fn group_title(ui: &egui::Ui, buttons: Rect, title: &str, enabled: bool) {
     ui.painter().text(
         buttons.center_top() - Vec2::new(0.0, 2.0),
@@ -72,8 +72,8 @@ fn group_title(ui: &egui::Ui, buttons: Rect, title: &str, enabled: bool) {
 }
 
 impl App {
-    /// The status bar under the preview: X, Y and Unit at the left; at the right the buttons
-    /// for the black point, the white point and the film base, each group under its title.
+    /// The status bar under the preview: X, Y and Unit at the left, the buttons for the black
+    /// point, the white point and the film base at the right, each group under its title.
     pub(super) fn preview_status_bar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(TITLE_H);
         ui.horizontal(|ui| {
@@ -93,7 +93,7 @@ impl App {
                 _ => None,
             };
             let (x, y) = pos.unwrap_or_else(|| ("–".into(), "–".into()));
-            ui.label("X");
+            let mut position = ui.label("X").rect;
             ui.add_sized(
                 [56.0, 16.0],
                 egui::Label::new(egui::RichText::new(x).monospace()),
@@ -103,7 +103,7 @@ impl App {
                 [56.0, 16.0],
                 egui::Label::new(egui::RichText::new(y).monospace()),
             );
-            egui::ComboBox::from_id_salt("d_unit")
+            let unit = egui::ComboBox::from_id_salt("d_unit")
                 .selected_text(UNITS[self.densito_unit])
                 .width(56.0)
                 .show_ui(ui, |ui| {
@@ -113,6 +113,7 @@ impl App {
                 })
                 .response
                 .on_hover_text("Unit of the position");
+            position = position.union(unit.rect);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can = self.has_preview();
@@ -159,6 +160,9 @@ impl App {
                 self.base_mark = r.is_pointer_button_down_on() || r.dragged();
                 group = group.union(r.rect);
                 group_title(ui, group, "Film base", base_ok);
+                // on one line with the titles of the button groups, which are taller
+                position.min.y = group.top();
+                group_title(ui, position, "Position", true);
 
                 // the white point, then the black point: Set, Show.
                 // Set arms the Histogram's Highlight / Shadow pipette: the next click on the

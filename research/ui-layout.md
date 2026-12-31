@@ -397,7 +397,7 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
     preview is processed at preview resolution (USM spec §5), so zoom into a
     frame for the truest view.
   - **Preview status bar** under the preview: X and Y of the cursor or the selected point,
-    with the Unit; at the right three groups of icons under small titles: **Black point**
+    with the Unit, under the title **Position**; at the right three groups of icons under small titles: **Black point**
     (Show, Set), **White point** (Show, Set) and **Film base** (Show, Pick, Auto). Show is
     pressed and held (ui spec §4.2a, §5a; negative spec §5.4b).
   - Job Manager rows, ↑/↓ and Next/Previous Frame are locked while a zoom prescan runs.
