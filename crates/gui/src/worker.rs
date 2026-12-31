@@ -80,7 +80,7 @@ pub enum Task {
         with_long: bool,
         backdrop: Option<egui::ColorImage>,
     },
-    /// Infrared-only pass over an already-cached zoom region so "Scan IR Preview" does not
+    /// Infrared-only pass over an already-cached zoom region so "Scan Infrared Preview" does not
     /// repeat the RGB zoom prescan when a matching zoom cache is already on screen.
     ZoomIrOnly {
         holder: Holder,
@@ -1411,7 +1411,7 @@ fn zoom_prescan(
             .infrared
             .contains(&scanner::source(holder));
     rep.status.title = if do_ir {
-        format!("HQ Preview {dpi} PPI (+IR)")
+        format!("HQ Preview {dpi} PPI (+ infrared)")
     } else {
         format!("Zoom Prescan {dpi} PPI")
     };
@@ -1518,8 +1518,13 @@ fn zoom_extra_pass(
     let mut rep = Reporter::new(tx, ctx, stop, false, Orientation::default(), false, rect);
     rep.emit_live = false;
     let (title, label, infrared, gain) = match kind {
-        ExtraPass::Infrared => ("IR Preview", "Infrared Preview", true, 1.0),
-        ExtraPass::Long => ("ME Preview", "Long Exposure Preview", false, ME_GAIN),
+        ExtraPass::Infrared => ("Infrared Preview", "Infrared Preview", true, 1.0),
+        ExtraPass::Long => (
+            "Exposure Merge Preview",
+            "Long Exposure Preview",
+            false,
+            ME_GAIN,
+        ),
     };
     rep.status.title = format!("{title} {dpi} PPI");
     rep.send(0.0, "Opening scanner");

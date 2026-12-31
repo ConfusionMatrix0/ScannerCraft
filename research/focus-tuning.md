@@ -38,8 +38,7 @@ Setup ──Start──▶ Prompt(k=0) ──Scan──▶ Scanning(k) ──don
 ```
 
 1. **Setup.** Requirements, checked before Start is enabled:
-   - the scan mode is *Transparency: Holder* (the glass and reflective modes have no
-     height adjusters);
+   - the Scan Source is *Film in holder* (the other two have no height adjusters);
    - a prescan from the scanner is loaded (the spots are placed on it, §4);
    - no other scanner task is running.
    The setup text asks the user to load film near all four corners of the holder (a single

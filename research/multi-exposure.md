@@ -119,7 +119,8 @@ The merge writes into the **normal** image in place.
   ×4 pass measured 4.000 and merged back to the normal pass bit for bit.
 - **Scanning:** `scannercraft-cli scan --multi-exposure G` makes the second color pass with gain G
   on the linear tables and saves it as "<name>-long.tif". Not yet run on the scanner.
-- **On the scanner, desktop app, 2026-11-21 [HW]:** "Scan ME Preview" on a dense frame of
+- **On the scanner, desktop app, 2026-11-21 [HW]:** "Scan Exposure Merge Preview" (then
+  called "Scan ME Preview") on a dense frame of
   Ektachrome E100 pushed two stops (1600 ppi zoom preview, gain 4). The normal pass, then
   the long pass, arrived (≈ 105 s together); "ME ready" showed with a **measured factor of
   4.10**, consistent with protocol spec §6.2 (4.07). The merged preview showed shadow

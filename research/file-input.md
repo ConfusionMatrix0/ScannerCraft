@@ -31,7 +31,7 @@ Every input decoder — built-in or external — produces a `LoadedImage`:
   - The CLI looks only for `<stem>-ir`, or takes `--ir`, and the dust stage rejects an
     infrared image that is not single-channel and the same size (`dust::Error::Shape`).
     The GPU preview skips IR Dust in that case instead of reading the data.
-  - **Image ▸ Load IR Channel…** is an explicit choice: a 3-channel file there is averaged
+  - **Image ▸ Load Infrared Channel…** is an explicit choice: a 3-channel file there is averaged
     to one channel, `(R + G + B) / 3` with integer truncation.
 - **Resolution (`Option<u32>`)**: horizontal DPI from TIFF `XResolution` / `ResolutionUnit`
   (cm converted via `× 2.54`), or `None` when not recorded [V].

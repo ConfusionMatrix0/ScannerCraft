@@ -28,9 +28,13 @@ exists. The packages to publish must all be built from one commit, after the las
   app with and without a scanner and in a narrow window. [I] The buttons were not clicked: one
   opens a file dialog, the other starts the scanner.
 - [V] **Titles in the bar below the preview** (ui spec §5a): Position over the coordinates, and
-  the icons grouped by black point, white point and film base. Each black and white point icon was pressed in the app.
+  the icons grouped by black point, white point and film base. Each black and white point icon
+  was pressed in the app.
+- [V] **Clearer names** for Scan Source, Positive, B&W Mix, Software Dust, infrared and Exposure
+  Merge, and tips on the color depths (UI layout spec §4a).
 - Four pictures in `docs/images` still show the 0.1.0 names (Auto, Preset, Edit / Save Custom
-  Profile) and the icons without titles. Make them again when the names are final.
+  Profile) and the icons without titles. The user decided on
+  2026-12-30 to leave them as they are.
 
 **Waiting for the user:** code signing; the remaining
 [pending hardware checks](research/README.md#pending-hardware-checks) and the points below.
@@ -842,7 +846,7 @@ checks".
 ### 5. IR Dust edge marks on color negative — infrared dust removal spec Q10
 
 1. Portra frame 1 (the bridge and glass canopy), IR Dust in **Mark** mode.
-2. Scan IR Preview at **1200 ppi**, then zoom to the canopy edge; then the same at
+2. Scan Infrared Preview at **1200 ppi**, then zoom to the canopy edge; then the same at
    **2400 ppi**. Record the "dust: offset" line for each.
 3. Record: whether edges are still marked at 2400 ppi, and whether the marks sit on
    **one** side of each edge (points to registration) or **both** (points to dye
@@ -883,7 +887,7 @@ those files afterwards.
 
 ### 10. Sheet film on the glass and reflective — frames spec Q4, README pending checks
 
-1. Sheet film: "Transparency: Glass" mode, a 4×5 (or 8×10) sheet on the glass. Prescan,
+1. Sheet film: Scan Source "Film on glass", a 4×5 (or 8×10) sheet on the glass. Prescan,
    Find Frames ▸ Sheet film 4 × 5 inch; record whether it is found. Then scan at
    1200 ppi and compare sharpness with a holder scan; record whether the glass needs a
    different focus.

@@ -371,8 +371,9 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
     16 → 8 Bit for JPEG), because the reference software's filter requires grey output (color spec
     §3), and restores the previous color depth when it is turned off. A color depth
     picked by hand while it is on is kept.
-  - **Exposure Merge** has "Scan ME Preview" (a long-exposure pass of the active frame's
-    zoom area) and a ready / "No ME pass yet" status, like IR Dust's "Scan IR Preview".
+  - **Exposure Merge** has "Scan Exposure Merge Preview" (a long-exposure pass of the active
+    frame's zoom area) and a "Ready" / "Not scanned yet" status, like IR Dust's "Scan Infrared
+    Preview" with "Infrared ready" / "No infrared yet".
   - **Loupe** (replaces the Densitometer panel and the Sharpening panel's own loupe; ui spec
     §5a): embedded flush in the lower-left corner of the preview (fixed size, panel
     colors, separator lines on the sides facing the preview), with the magnified view on
@@ -481,8 +482,22 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
   A new frame is drawn only after 8 px of travel, never while zoomed in, and never when
   the press is within reach of the active frame's edges.
 - **Descriptive names** replace trademarks: Negative (negative conversion), IR Dust and Scratch
-  Removal (infrared dust removal), Software Dust Removal (software dust removal), Shadow Recovery (shadow recovery), Grain Reduction
+  Removal (infrared dust removal), Software Dust (software dust removal), Shadow Recovery (shadow recovery), Grain Reduction
   (Grain reduction), Exposure Merge (Multi-Exposure), USM kept as the generic term.
+- **Scan Source, Image Type and Color Depth (approved by the user, 2026-12-30).** These differ
+  from the observed names in §3a:
+  - Image ▸ **Scan Source ▸** and its button list **Prints and paper**, **Film in holder** and
+    **Film on glass** (observed: Scanmode with Reflective, Transparency: Holder and
+    Transparency: Glass). The button shows the full name where it fits, otherwise "Prints" or
+    "Film".
+  - The Image Type menus say **Positive (slides, prints)**. The button and the status bar keep
+    "Positive".
+  - Every option in the Color Depth menus has a tip that says what it saves.
+  - "IR" and "ME" are written out as "infrared" and "Exposure Merge" on buttons and in messages.
+    The tool name IR Dust and the depth name 48 Bit RAW + IR stay.
+  - The panels and menu items are called **B&W Mix** and **Software Dust**, like their buttons.
+    The tool strip is too narrow for "Software Dust": the button there says "Dust (SW)", and its
+    tip gives the full name.
 - **One name for one thing (approved by the user, 2026-12-30).** Where the observed layout in §3a
   uses other words, these are ours:
   | Ours | Instead of |
@@ -503,7 +518,7 @@ output name. [Bug 2026-11-22: the row was an editable box holding that fallback 
 - **Icons:** our own vector drawings (`gui::icons`).
 - **Find Frames:** Frame ▸ Find Frames ▸ All frames (Ctrl+F), the film-format entries
   (35 mm, 6×4.5 to 6×17), sheet film 4×5 and 8×10 inch, and a custom size; runs
-  automatically after a scanner prescan. Scan mode adds **Transparency: Glass** (sheets
+  automatically after a scanner prescan. Scan Source adds **Film on glass** (sheets
   on the glass).
 - **Frame rotation:** the active frame has four rotation handles (semicircles at the
   side midpoints, frames spec §3.5); dragging one turns the frame about its centre and

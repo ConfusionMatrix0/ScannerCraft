@@ -10,7 +10,7 @@ A small update that fixes custom film profiles and the information written into 
 - **File information:** saved files name the scanner that was used. Pictures from a camera or
   another scanner keep their own name and are no longer marked as Epson scans. Negatives without
   a chosen film no longer get the film name `Other Other <Standard>`.
-- **Color depth menu:** the 16-bit options say "(B&W)".
+- **Color depth menu:** the 16-bit options say "(B&W)", and a tip explains each option.
 - **Start screen:** two large buttons, **Open Picture** and **Prescan**, explain how to begin.
 - **Zoom In button:** Sharpening, Grain Reduction and Software Dust can only be seen when you
   zoom in. Their panels now have a button for it.
@@ -35,6 +35,14 @@ A small update that fixes custom film profiles and the information written into 
   | Resolution | Preset and Res. |
   | Auto Fit (Frame menu) | Fit & Straighten Frame |
   | Preferences (window) | Options |
+  | Scan Source | Scanmode |
+  | Prints and paper | Reflective |
+  | Film in holder, Film on glass | Transparency: Holder, Transparency: Glass |
+  | Positive (slides, prints) | Positive |
+  | B&W Mix (panel and menu) | Color to Gray |
+  | Software Dust (panel and menu) | Software Dust Removal |
+  | Scan Infrared Preview | Scan IR Preview |
+  | Scan Exposure Merge Preview | Scan ME Preview |
 
 - **Help ▸ Shortcuts** explains each shortcut in plain words.
 - More tips, and clearer wording in several messages.

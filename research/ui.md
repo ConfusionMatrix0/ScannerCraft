@@ -406,7 +406,7 @@ need the scanner make no sense. The app tells three states apart:
 | **Scan** (toolbar, Image menu, Ctrl+S) | labelled **Save**; saves the active frame from the file | **Save** |
 | **Batch Scan** (toolbar, Image menu, Job Manager, Ctrl+Alt+S) | hidden; the shortcut only shows a status message | labelled **Batch Save**; saves each queued frame from the file |
 | **Exp. Merge** (tool strip, Tools ▸ Scanner) | hidden; the tool does not apply | hidden |
-| **Transparency** (the Scanmode drop-down button, Image ▸ Scanmode) | hidden | hidden; the holder is set from the file |
+| **Scan Source** (the drop-down button, Image ▸ Scan Source) | hidden | hidden; the holder is set from the file |
 | **Frame** (drop-down button, Frame menu) | hidden | kept |
 | **Scan Dimensions** panel | titled **Image Dimensions**; see below | the same |
 | **Navigator** panel | hidden | kept |
@@ -437,7 +437,7 @@ The panel's Reset leaves the resolution alone on an opened file.
 set to the file's and Zoom % to 100.
 
 **On opening a full-bed file**, it stands in for a prescan of its holder:
-- The holder (Scanmode) is set to the area the file covers. With the marker, Rot/Flip is
+- The Scan Source (the holder) is set to the area the file covers. With the marker, Rot/Flip is
   set to the turn recorded in it, and the image is turned back into the scanner's
   orientation first, so the screen shows it as it was saved and frames are found as on a
   prescan. Without the marker (recognised by size) the image is used as stored and Rot/Flip

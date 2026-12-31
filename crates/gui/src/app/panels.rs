@@ -457,12 +457,15 @@ impl App {
             let n = 2.0 + f32::from(u8::from(show_holder)) + f32::from(u8::from(show_frame));
             let w = ((ui.available_width() - (n - 1.0) * sp) / n).max(52.0);
             if show_holder {
-                let r = self.icon_button(
-                    ui,
-                    Icon::Holder,
-                    self.holder.label().split(':').next().unwrap_or(""),
-                    w,
-                );
+                let font = FontId::proportional(11.0);
+                let full = self.holder.label().to_owned();
+                let text = ui.painter().layout_no_wrap(full, font, Color32::WHITE);
+                let label = if text.size().x + 4.0 <= w {
+                    self.holder.label()
+                } else {
+                    self.holder.short_label()
+                };
+                let r = self.icon_button(ui, Icon::Holder, label, w);
                 egui::Popup::menu(&r).show(|ui| self.holder_menu(ui));
             }
             let r = self.icon_button(ui, Icon::ImageType, self.settings().image_type.label(), w);
@@ -2026,16 +2029,16 @@ impl App {
                 ui.horizontal(|ui| {
                     if from_scanner {
                         if ui
-                            .add_enabled(can_scan_ir, egui::Button::new("Scan IR Preview"))
+                            .add_enabled(can_scan_ir, egui::Button::new("Scan Infrared Preview"))
                             .on_hover_text(
-                                "Scan the active frame with infrared so IR Dust Removal and masks preview live",
+                                "Scan the active frame with infrared so IR Dust and its masks preview live",
                             )
                             .clicked()
                         {
                             self.scan_active_frame_ir_preview();
                         }
                     } else if ui
-                        .add_enabled(!self.busy, egui::Button::new("Load IR…"))
+                        .add_enabled(!self.busy, egui::Button::new("Load Infrared…"))
                         .on_hover_text(
                             "Load a separate 16-bit infrared TIFF file matching this image",
                         )
@@ -2044,9 +2047,9 @@ impl App {
                         self.do_action(super::Action::LoadIr, ui.ctx());
                     }
                     if has_ir {
-                        ui.colored_label(Color32::from_rgb(100, 215, 130), "IR ready");
+                        ui.colored_label(Color32::from_rgb(100, 215, 130), "Infrared ready");
                     } else {
-                        ui.weak("No IR pass yet");
+                        ui.weak("No infrared yet");
                     }
                 });
                 let mut mask_edit = self.mask_edit;
@@ -2091,7 +2094,7 @@ impl App {
                 if self.is_scanner_overview() {
                     overview_zoom_note(
                         ui,
-                        "Zoom in or click Scan IR Preview to preview IR Dust (applies on the final scan).",
+                        "Zoom in or click Scan Infrared Preview to preview IR Dust (applies on the final scan).",
                     );
                 }
             }
@@ -2230,12 +2233,12 @@ impl App {
                 ui.weak("19 smooths the grain the most. Higher values bring it back.");
             }
             Tool::MultiExposure => {
-                // like IR Dust's "Scan IR Preview": scan a long pass for the live preview
+                // like IR Dust's "Scan Infrared Preview": scan a long pass for the live preview
                 let has_long = self.has_live_long();
                 let can_scan = self.source.as_ref().is_some_and(|s| s.from_scanner) && !self.busy;
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(can_scan, egui::Button::new("Scan ME Preview"))
+                        .add_enabled(can_scan, egui::Button::new("Scan Exposure Merge Preview"))
                         .on_hover_text(
                             "Scan the active frame again with a longer exposure so the merge previews live",
                         )
@@ -2247,15 +2250,15 @@ impl App {
                         self.scan_active_frame_me_preview();
                     }
                     if has_long {
-                        ui.colored_label(Color32::from_rgb(100, 215, 130), "ME ready");
+                        ui.colored_label(Color32::from_rgb(100, 215, 130), "Ready");
                     } else {
-                        ui.weak("No ME pass yet");
+                        ui.weak("Not scanned yet");
                     }
                 });
                 if self.is_scanner_overview() {
                     overview_zoom_note(
                         ui,
-                        "Zoom in or click Scan ME Preview to preview Exposure Merge (applies on the final scan).",
+                        "Zoom in or click Scan Exposure Merge Preview to see the effect (applies on the final scan).",
                     );
                 }
                 match (has_long, self.me_factor) {

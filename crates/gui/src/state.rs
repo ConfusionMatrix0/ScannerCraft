@@ -28,6 +28,14 @@ impl ImageType {
             ImageType::Negative => "Negative",
         }
     }
+    /// The label in the Image Type menus, which say what Positive is for. The short
+    /// [`Self::label`] stays on the button and in the status bar.
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            ImageType::Positive => "Positive (slides, prints)",
+            ImageType::Negative => "Negative",
+        }
+    }
 }
 
 /// Default Vendor value for the Slide Film panel (disables dye-spectra processing).
@@ -87,6 +95,24 @@ impl Depth {
             format!("{} (B&W)", self.label())
         } else {
             self.label().into()
+        }
+    }
+    /// What the option means, shown as a tip in the Color Depth menus (ui-layout spec §2).
+    pub fn tip(self) -> &'static str {
+        match self {
+            Depth::To24 => "Works in 48 bit, saves 8 bits per color. Smaller files.",
+            Depth::Bits48 => "Saves 16 bits per color. Best for editing the file later.",
+            Depth::Gray8 => "Black and white. Works in 16 bit, saves 8 bit. Smaller files.",
+            Depth::Gray16 => "Black and white. Saves 16 bit. Best for editing the file later.",
+            Depth::Raw48 => {
+                "Saves the scan as the scanner delivers it. Open it in ScannerCraft later to edit it."
+            }
+            Depth::GrayRaw16 => {
+                "Black and white. Saves the scan as the scanner delivers it, to edit later."
+            }
+            Depth::Raw48Ir => {
+                "Like 48 Bit RAW, plus the infrared scan in a second file for removing dust later."
+            }
         }
     }
     pub fn is_raw(self) -> bool {
@@ -214,9 +240,16 @@ impl Holder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Holder::Reflective => "Reflective",
-            Holder::Film => "Transparency: Holder",
-            Holder::Glass => "Transparency: Glass",
+            Holder::Reflective => "Prints and paper",
+            Holder::Film => "Film in holder",
+            Holder::Glass => "Film on glass",
+        }
+    }
+    /// The label of the Scan Source button where the full one does not fit.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Holder::Reflective => "Prints",
+            Holder::Film | Holder::Glass => "Film",
         }
     }
 }
@@ -400,10 +433,10 @@ impl Tool {
     pub fn title(self) -> &'static str {
         match self {
             Tool::Histogram => "Input Histogram",
-            Tool::ColorToGray => "Color to Gray",
+            Tool::ColorToGray => "B&W Mix",
             Tool::Usm => "Sharpening",
             Tool::IrDust => "IR Dust and Scratch Removal",
-            Tool::SoftDust => "Software Dust Removal",
+            Tool::SoftDust => "Software Dust",
             Tool::Clone => "Spot Retouch",
             Tool::Shadows => "Shadow Recovery",
             Tool::Grain => "Grain Reduction",

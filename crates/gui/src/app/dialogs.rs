@@ -903,7 +903,7 @@ impl App {
                         ui.label("Infrared");
                         ui.checkbox(
                             &mut self.slide_ed_ir_absorbs,
-                            "IR-absorbing dyes (Kodachrome IR dust mode)",
+                            "Infrared-absorbing dyes (Kodachrome mode in IR Dust)",
                         );
                         ui.end_row();
                     });

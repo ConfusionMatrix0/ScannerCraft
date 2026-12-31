@@ -2024,9 +2024,9 @@ impl App {
                         st.text = "Finished".into();
                     }
                     self.status = if zc.ir.is_some() {
-                        format!("IR preview ready ({} ppi + IR)", zc.dpi)
+                        format!("Infrared preview ready ({} ppi)", zc.dpi)
                     } else if zc.long.is_some() {
-                        format!("ME preview ready ({} ppi + long exposure)", zc.dpi)
+                        format!("Exposure Merge preview ready ({} ppi)", zc.dpi)
                     } else {
                         format!("Zoom prescan done ({} ppi)", zc.dpi)
                     };
@@ -2049,7 +2049,7 @@ impl App {
                     if let Some(zc) = self.zoom_cache.as_mut() {
                         self.me_factor = Some(build::me_factor(&zc.raw, &long));
                         zc.long = Some(long);
-                        self.status = format!("ME preview ready ({} ppi + long exposure)", zc.dpi);
+                        self.status = format!("Exposure Merge preview ready ({} ppi)", zc.dpi);
                     }
                     self.dirty = true;
                 }
@@ -2063,7 +2063,7 @@ impl App {
                     }
                     if let Some(zc) = self.zoom_cache.as_mut() {
                         zc.ir = Some(ir);
-                        self.status = format!("IR preview ready ({} ppi + IR)", zc.dpi);
+                        self.status = format!("Infrared preview ready ({} ppi)", zc.dpi);
                     }
                     self.dirty = true;
                 }
@@ -2364,15 +2364,16 @@ impl App {
             }
             Action::LoadIr => {
                 let Some(src) = self.source.as_mut() else {
-                    self.status = "Open an image file first before loading an IR channel.".into();
+                    self.status =
+                        "Open an image file first before loading an infrared channel.".into();
                     return;
                 };
                 if src.from_scanner {
-                    self.status = "Use Scan IR Preview for scanner prescans.".into();
+                    self.status = "Use Scan Infrared Preview for scanner prescans.".into();
                     return;
                 }
                 if let Some(p) = rfd::FileDialog::new()
-                    .set_title("Load separate IR channel TIFF")
+                    .set_title("Load a separate infrared TIFF")
                     .add_filter("TIFF", &["tif", "tiff"])
                     .pick_file()
                 {
@@ -2393,14 +2394,14 @@ impl App {
                                     .unwrap()
                             } else {
                                 self.status = format!(
-                                    "IR file {} has unsupported channel count.",
+                                    "The infrared file {} has an unsupported channel count.",
                                     p.display()
                                 );
                                 return;
                             };
                             if (ir.width(), ir.height()) != (src.full.width(), src.full.height()) {
                                 self.status = format!(
-                                    "IR file size ({}×{}) does not match image ({}×{}).",
+                                    "The infrared file ({}×{}) and the picture ({}×{}) differ in size.",
                                     ir.width(),
                                     ir.height(),
                                     src.full.width(),
@@ -2415,10 +2416,11 @@ impl App {
                                 self.zoom_cache = Some(src.crop_zoom(rect));
                             }
                             self.dirty = true;
-                            self.status = format!("Loaded IR channel from {}.", p.display());
+                            self.status =
+                                format!("Loaded the infrared channel from {}.", p.display());
                         }
                         Err(e) => {
-                            self.status = format!("Failed to load IR file: {e}");
+                            self.status = format!("Could not load the infrared file: {e}");
                         }
                     }
                 }
@@ -2570,7 +2572,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|s| !s.from_scanner && s.ir.is_none())
                 {
-                    self.status = "IR Dust Removal requires an infrared channel (use Image ▸ Load IR Channel… to attach one).".into();
+                    self.status = "IR Dust needs an infrared channel (use Image ▸ Load Infrared Channel… to attach one).".into();
                 } else {
                     self.status = format!("{} is not available for RAW scans.", t.title());
                 }
@@ -2942,7 +2944,7 @@ impl App {
                         backdrop,
                     },
                     if with_ir {
-                        "HQ preview (+IR)…"
+                        "HQ preview (+ infrared)…"
                     } else if with_long {
                         "Zoom prescan (+ long exposure)…"
                     } else {
@@ -2969,7 +2971,7 @@ impl App {
     /// cached on screen, runs an IR-only pass instead of repeating the RGB zoom scan.
     pub(super) fn scan_active_frame_ir_preview(&mut self) {
         let Some(src) = &self.source else {
-            self.status = "Make a prescan first before scanning an IR preview.".into();
+            self.status = "Make a prescan first before scanning an infrared preview.".into();
             return;
         };
         if !self
@@ -2995,7 +2997,7 @@ impl App {
                     rect,
                     target_size,
                 },
-                "Scanning IR preview…",
+                "Scanning infrared preview…",
             );
             return;
         }
@@ -3010,7 +3012,7 @@ impl App {
     /// prescan runs with a long pass added.
     pub(super) fn scan_active_frame_me_preview(&mut self) {
         let Some(src) = &self.source else {
-            self.status = "Make a prescan first before scanning an ME preview.".into();
+            self.status = "Make a prescan first before scanning an Exposure Merge preview.".into();
             return;
         };
         if !src.from_scanner {
@@ -3025,7 +3027,7 @@ impl App {
             if zc.long.is_some() {
                 // Already cached for this unchanged frame — no need to re-scan.
                 self.dirty = true;
-                self.status = "ME preview is already cached for this frame.".into();
+                self.status = "The Exposure Merge preview of this frame is already there.".into();
                 return;
             }
             let holder = self.holder;
@@ -3039,7 +3041,7 @@ impl App {
                     rect,
                     target_size,
                 },
-                "Scanning ME preview…",
+                "Scanning Exposure Merge preview…",
             );
             return;
         }
@@ -3442,7 +3444,7 @@ impl App {
                 self.menu_item(ui, "Open…", Action::Open);
                 let can_load_ir = self.source.as_ref().is_some_and(|s| !s.from_scanner);
                 ui.add_enabled_ui(can_load_ir, |ui| {
-                    self.menu_item(ui, "Load IR Channel…", Action::LoadIr);
+                    self.menu_item(ui, "Load Infrared Channel…", Action::LoadIr);
                 });
                 ui.separator();
                 self.menu_item(ui, "Prescan", Action::Prescan);
@@ -3464,13 +3466,13 @@ impl App {
                         self.frames = vec![Frame::default_for_area()];
                         self.active = 0;
                     }
-                    self.status = format!("Cleared cached {} prescan.", self.holder.label());
+                    self.status = format!("Cleared the cached prescan ({}).", self.holder.label());
                     ui.close();
                 }
                 ui.separator();
                 // the holder belongs to the scanner: hidden for an opened file (ui spec §5g)
                 if !self.source_kind().is_file() {
-                    ui.menu_button("Scanmode", |ui| self.holder_menu(ui));
+                    ui.menu_button("Scan Source", |ui| self.holder_menu(ui));
                 }
                 ui.menu_button("Image Type", |ui| self.type_menu(ui));
                 ui.menu_button("Color Depth", |ui| self.depth_menu(ui));
@@ -3498,7 +3500,7 @@ impl App {
                 ui.add_enabled_ui(hist_ok, |ui| {
                     self.menu_item(ui, "Histogram", Action::OpenTool(Tool::Histogram));
                 });
-                self.menu_item(ui, "Color to Gray", Action::OpenTool(Tool::ColorToGray));
+                self.menu_item(ui, "B&W Mix", Action::OpenTool(Tool::ColorToGray));
                 ui.separator();
                 if ui.button("Metadata (IPTC/XMP)…").clicked() {
                     self.show_metadata = true;
@@ -3538,11 +3540,7 @@ impl App {
             }
             ui.menu_button("Tools", |ui| {
                 ui.menu_button("Filters", |ui| {
-                    self.menu_item(
-                        ui,
-                        "Software Dust Removal",
-                        Action::OpenTool(Tool::SoftDust),
-                    );
+                    self.menu_item(ui, "Software Dust", Action::OpenTool(Tool::SoftDust));
                     self.menu_item(ui, "Spot Retouch (Clone)", Action::OpenTool(Tool::Clone));
                     self.menu_item(ui, "Grain Reduction", Action::OpenTool(Tool::Grain));
                     self.menu_item(ui, "Curves", Action::OpenTool(Tool::Curves));
@@ -3746,7 +3744,7 @@ impl App {
 
     fn type_menu(&mut self, ui: &mut egui::Ui) {
         for t in ImageType::ALL {
-            let b = egui::Button::new(t.label())
+            let b = egui::Button::new(t.menu_label())
                 .selected(self.settings().image_type == t)
                 .shortcut_text(shortcut_text(Action::SetType(t)));
             if ui.add(b).clicked() {
@@ -3782,6 +3780,13 @@ impl App {
                 } else {
                     "Not applicable to an already-loaded file"
                 });
+            // beside the menu, so it does not cover the other options
+            let mut tip = egui::Tooltip::for_enabled(&resp);
+            tip.popup = tip
+                .popup
+                .align(egui::RectAlign::LEFT)
+                .align_alternatives(&[egui::RectAlign::RIGHT]);
+            tip.show(|ui| ui.label(d.tip()));
             if resp.clicked() {
                 self.settings_mut().set_depth(d);
                 self.dirty = true;
@@ -3814,6 +3819,19 @@ impl App {
         ui: &mut egui::Ui,
         glyph: Icon,
         label: &str,
+        width: f32,
+        active: bool,
+    ) -> egui::Response {
+        self.icon_button_tip(ui, glyph, label, label, width, active)
+    }
+
+    /// An icon button whose tip says more than its label.
+    fn icon_button_tip(
+        &self,
+        ui: &mut egui::Ui,
+        glyph: Icon,
+        label: &str,
+        tip: &str,
         width: f32,
         active: bool,
     ) -> egui::Response {
@@ -3869,7 +3887,7 @@ impl App {
                 c,
             );
         }
-        resp.on_hover_text(label)
+        resp.on_hover_text(tip)
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -4065,12 +4083,18 @@ impl App {
                 let avail = self.tool_available(t);
                 let open = avail && self.settings().tools.contains(&t);
                 let tip = if t == Tool::IrDust && !avail {
-                    "No infrared channel loaded (use Image ▸ Load IR Channel… to attach one)"
+                    "No infrared channel loaded (use Image ▸ Load Infrared Channel… to attach one)"
                 } else {
                     ""
                 };
+                // the panel's name where the button has room for a short form only
+                let name = if t.title().starts_with(l) {
+                    l
+                } else {
+                    t.title()
+                };
                 let resp = ui
-                    .add_enabled_ui(avail, |ui| self.icon_button_active(ui, g, l, sw, open))
+                    .add_enabled_ui(avail, |ui| self.icon_button_tip(ui, g, l, name, sw, open))
                     .inner;
                 let resp = if !tip.is_empty() {
                     resp.on_disabled_hover_text(tip)
@@ -5003,7 +5027,7 @@ impl App {
             self.refresh_all_negative_levels();
             self.dirty = true;
             self.status = format!(
-                "Restored cached {} prescan ({} frame{}).",
+                "Restored the cached prescan ({}, {} frame{}).",
                 self.holder.label(),
                 self.frames.len(),
                 if self.frames.len() == 1 { "" } else { "s" }

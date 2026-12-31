@@ -376,9 +376,7 @@ impl App {
     /// Why Start cannot run yet (spec §3 step 1), if it cannot.
     fn focus_blocked(&self) -> Option<&'static str> {
         if self.holder != Holder::Film {
-            return Some(
-                "Set Scanmode to Transparency: Holder; only holders have height adjusters.",
-            );
+            return Some("Set Scan Source to Film in holder; only holders have height adjusters.");
         }
         if !self.source.as_ref().is_some_and(|s| s.from_scanner) {
             return Some(

@@ -263,8 +263,8 @@ frames are then widened by the outset (same margin on every side, from the longe
 reduced 1 % at a time until the frame fits) and numbered by the frame-sorting order
 (frames/prescan spec §3.6a).
 
-**Sheet film on the glass (our design, for frames spec Q4)** — scan mode "Transparency:
-Glass" or the sheet entries (4×5 in: 102 × 127 mm; 8×10 in: 203 × 254 mm):
+**Sheet film on the glass (our design, for frames spec Q4)** — Scan Source "Film on
+glass" or the sheet entries (4×5 in: 102 × 127 mm; 8×10 in: 203 × 254 mm):
 1. Film = pixels lit above 1 % but below 75 % of the open-light level.
 2. 4-connected regions of film at about 100 ppi; keep those at least 25 mm on the short
    side that fill at least 60 % of their bounding box.

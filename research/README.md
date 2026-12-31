@@ -133,8 +133,8 @@ when done and record the result in the relevant spec.
   *Done 2026-11-21:* negatives fine; the slide strip was missed entirely. Fixed with
   per-strip polarity and a pitch fit for slides; 18 of 18 frames found on a mixed holder
   (frame-finding spec §3a).
-- [ ] **Sheet film on the glass:** a 4×5 and an 8×10 sheet in "Transparency: Glass"
-  mode: does Find Frames get them, and does the glass need a different focus than the
+- [ ] **Sheet film on the glass:** a 4×5 and an 8×10 sheet with Scan Source
+  "Film on glass": does Find Frames get them, and does the glass need a different focus than the
   holder?
 - [ ] **Turned frames on hardware:** scan a frame turned a few degrees from the scanner
   and check that it comes out straight.

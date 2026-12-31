@@ -38,7 +38,7 @@ Highlights) with three movable split points. LightCraft has both kinds.
 - **Channel row, in the Input Histogram's style [O, 2026-11-28]:** 22 × 18 boxes, each a
   filled swatch with a 1.5 px blue (90, 160, 255) outline when chosen: **Region** (a curve
   icon on grey), **RGB** (grey), **Red**, **Green**, **Blue** (the histogram's channel
-  colors). A grey frame (grey depth, or Color to Gray on) shows only Region and RGB, and
+  colors). A grey frame (grey depth, or B&W Mix on) shows only Region and RGB, and
   its channel curves are not applied [O]. At the right of the row, a **targeted
   adjustment** toggle (§2c). A double-click on a box resets that curve (as LightCraft does, and as
   the Input Histogram's handles reset); the graph's right-click menu also resets a channel.
